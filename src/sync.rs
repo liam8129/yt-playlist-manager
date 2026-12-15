@@ -1,0 +1,1717 @@
+//! Playlist connect and sync workflows powered by external `yt-dlp`.
+//! Pulls playlist items, updates `.md`, downloads missing `.opus` tracks, and writes `.m3u8`s.
+
+use crate::cache::{self, Manifest, TrackCache};
+use crate::config::{self, Config, PlaylistConfig, sanitize_name};
+use crate::markdown::{self, PlaylistDoc, RemoteTrack};
+use crate::tools;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs;
+use std::io::Read;
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::thread;
+use std::time::Duration;
+
+struct RemotePlaylist {
+    id: String,
+    title: String,
+    owner_name: String,
+    owner_url: String,
+    avatar_url: String,
+    cover_url: String,
+    remote_count: Option<usize>,
+    tracks: Vec<RemoteTrack>,
+    durations: HashMap<String, Option<u64>>,
+}
+
+/// Progress event streamed from `sync` to callers like the GUI console.
+#[derive(Debug, Clone)]
+pub enum SyncEvent {
+    Log(String),
+    TrackDownloading { video_id: String, text: String },
+    TrackDownloaded { video_id: String },
+    TrackFailed { text: String },
+    NetworkLost,
+}
+
+fn emit(tx: Option<&Sender<SyncEvent>>, msg: impl Into<String>) {
+    let line = msg.into();
+    println!("{line}");
+    if let Some(sender) = tx {
+        let _ = sender.send(SyncEvent::Log(line));
+    }
+}
+
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+/// Fast non-HTTP connectivity check (1.5s TCP connect probe to public DNS over TLS ports).
+pub fn has_internet() -> bool {
+    let endpoints: [SocketAddr; 2] = [
+        ([1, 1, 1, 1], 443).into(),
+        ([8, 8, 8, 8], 443).into(),
+    ];
+    let timeout = Duration::from_millis(1500);
+    endpoints
+        .iter()
+        .any(|addr| TcpStream::connect_timeout(addr, timeout).is_ok())
+}
+
+pub fn is_unavailable_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("private video")
+        || lower.contains("this video is private")
+        || lower.contains("video unavailable")
+        || lower.contains("this video is unavailable")
+        || lower.contains("this video has been removed")
+        || lower.contains("account associated with this video has been terminated")
+        || lower.contains("sign in if you've been granted access")
+}
+
+/// Links a remote playlist URL or valid existing `.md` file into `config.toml` and syncs it.
+pub fn connect(home: &Path, cfg: &mut Config, raw_input: &str) -> Result<Vec<String>, String> {
+    connect_with_logs(home, cfg, raw_input, None, None)
+}
+
+/// Validates an existing `.md` playlist file and returns `(playlist_name, canonical_url, config_md_file)`.
+pub fn validate_existing_md_file(
+    home: &Path,
+    cfg: &Config,
+    path: &Path,
+) -> Result<(String, String, String), String> {
+    if !path.is_file() {
+        return Err(format!("Markdown file not found: {}", path.display()));
+    }
+    let is_md = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"));
+    if !is_md {
+        return Err("Selected file must be a .md Markdown file.".to_string());
+    }
+
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Playlist")
+        .trim();
+    let doc = markdown::parse(&raw, stem, "");
+    let raw_url = doc.url.trim();
+    let has_http = raw_url.starts_with("http://") || raw_url.starts_with("https://");
+    let has_playlist_id = markdown::extract_playlist_id(raw_url).is_some();
+    if !has_http || (!has_playlist_id && doc.all_tracks().is_empty()) {
+        return Err(format!(
+            "Invalid playlist .md file: missing playlist URL in '# [Title](url)' header ({}).",
+            path.display()
+        ));
+    }
+
+    let url = normalize_playlist_url(raw_url);
+    let name = if doc.title.trim().is_empty() {
+        stem.to_string()
+    } else {
+        doc.title.trim().to_string()
+    };
+
+    let playlists_root = config::resolve_path(home, &cfg.playlists_dir);
+    let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let abs_root = fs::canonicalize(&playlists_root).unwrap_or(playlists_root);
+    let md_file_setting = if abs_path.parent() == Some(abs_root.as_path()) {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| path.display().to_string())
+    } else {
+        path.display().to_string()
+    };
+
+    Ok((name, url, md_file_setting))
+}
+
+pub fn looks_like_local_md_input(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www.") {
+        return false;
+    }
+    Path::new(trimmed).exists()
+        || lower.ends_with(".md")
+        || trimmed.contains('\\')
+        || trimmed.contains('/')
+        || (trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':')
+}
+
+/// Validates and registers (or updates) an existing `.md` file in `config.toml` immediately.
+pub fn register_existing_md(
+    home: &Path,
+    cfg: &mut Config,
+    md_path: &Path,
+) -> Result<(PlaylistConfig, String), String> {
+    let (name, url, md_file_setting) = validate_existing_md_file(home, cfg, md_path)?;
+
+    if let Some(idx) = cfg.playlists.iter().position(|p| p.url == url) {
+        cfg.playlists[idx].md_file = md_file_setting;
+        config::save(home, cfg)?;
+        let msg = format!(
+            "Linked '{}' to {}",
+            cfg.playlists[idx].name,
+            md_path.display()
+        );
+        Ok((cfg.playlists[idx].clone(), msg))
+    } else {
+        let entry = PlaylistConfig {
+            name,
+            url,
+            md_file: md_file_setting,
+            number_files: false,
+        };
+        cfg.playlists.push(entry.clone());
+        config::save(home, cfg)?;
+        let msg = format!("Added '{}' from {}", entry.name, md_path.display());
+        Ok((entry, msg))
+    }
+}
+
+/// Same as `connect`, optionally streaming live progress events and checking `cancel`.
+pub fn connect_with_logs(
+    home: &Path,
+    cfg: &mut Config,
+    raw_input: &str,
+    log_tx: Option<&Sender<SyncEvent>>,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<String>, String> {
+    if is_cancelled(cancel) {
+        return Ok(vec!["Paused before connecting playlist.".to_string()]);
+    }
+    let cleaned = raw_input.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    if cleaned.is_empty() {
+        return Err("Enter a playlist URL or choose a valid .md file.".to_string());
+    }
+
+    if looks_like_local_md_input(cleaned) {
+        return connect_existing_md_with_logs(home, cfg, Path::new(cleaned), log_tx, cancel);
+    }
+
+    let url = normalize_playlist_url(cleaned);
+    let ytdlp = require_ytdlp(home, cfg)?;
+    let ffmpeg_dir = find_ffmpeg_dir(home, cfg);
+
+    emit(log_tx, "Fetching playlist metadata...");
+    let remote = match fetch_remote_playlist(&ytdlp, &cfg.cookies_from_browser, &url, cancel) {
+        Ok(r) => r,
+        Err(_) if is_cancelled(cancel) => {
+            emit(log_tx, "Connect paused.");
+            return Ok(vec!["Connect paused.".to_string()]);
+        }
+        Err(e) => {
+            if !has_internet() {
+                if let Some(sender) = log_tx {
+                    let _ = sender.send(SyncEvent::NetworkLost);
+                }
+                return Err("No internet connection.".to_string());
+            }
+            return Err(e);
+        }
+    };
+    let name = choose_playlist_name(&remote.title, &remote.id);
+
+    if let Some(existing) = cfg.playlists.iter().find(|p| p.url == url) {
+        emit(
+            log_tx,
+            format!("Playlist '{}' already connected; syncing...", existing.name),
+        );
+        let pl = existing.clone();
+        let line = sync_with_remote(home, cfg, &pl, &ytdlp, ffmpeg_dir.as_deref(), remote, log_tx, cancel)?;
+        return Ok(vec![line]);
+    }
+
+    let entry = PlaylistConfig {
+        name,
+        url,
+        md_file: String::new(),
+        number_files: false,
+    };
+    cfg.playlists.push(entry.clone());
+    config::save(home, cfg)?;
+    let added_msg = format!("Added '{}' to config.toml.", entry.name);
+    emit(log_tx, &added_msg);
+
+    let sync_msg = sync_with_remote(home, cfg, &entry, &ytdlp, ffmpeg_dir.as_deref(), remote, log_tx, cancel)?;
+    Ok(vec![added_msg, sync_msg])
+}
+
+fn connect_existing_md_with_logs(
+    home: &Path,
+    cfg: &mut Config,
+    md_path: &Path,
+    log_tx: Option<&Sender<SyncEvent>>,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<String>, String> {
+    let (pl, added_msg) = register_existing_md(home, cfg, md_path)?;
+    emit(log_tx, &added_msg);
+
+    let Ok(ytdlp) = require_ytdlp(home, cfg) else {
+        emit(log_tx, "yt-dlp not found; linked .md without syncing yet.");
+        return Ok(vec![added_msg]);
+    };
+    if !has_internet() {
+        if let Some(sender) = log_tx {
+            let _ = sender.send(SyncEvent::NetworkLost);
+        }
+        return Ok(vec![added_msg]);
+    }
+
+    let ffmpeg_dir = find_ffmpeg_dir(home, cfg);
+    emit(log_tx, format!("[{}] Fetching remote playlist...", pl.name));
+    match fetch_remote_playlist(&ytdlp, &cfg.cookies_from_browser, &pl.url, cancel) {
+        Ok(remote) => {
+            let sync_msg = sync_with_remote(home, cfg, &pl, &ytdlp, ffmpeg_dir.as_deref(), remote, log_tx, cancel)?;
+            Ok(vec![added_msg, sync_msg])
+        }
+        Err(_) if is_cancelled(cancel) => {
+            emit(log_tx, "Connect paused.");
+            Ok(vec![added_msg])
+        }
+        Err(e) => {
+            emit(log_tx, format!("Initial sync skipped ({e}); .md file remains linked."));
+            Ok(vec![added_msg])
+        }
+    }
+}
+
+/// Syncs either one named playlist or every playlist in `config.toml`.
+pub fn sync_all(home: &Path, cfg: &Config, target: Option<&str>) -> Result<Vec<String>, String> {
+    sync_all_with_logs(home, cfg, target, None, None)
+}
+
+/// Same as `sync_all`, optionally streaming live progress events and checking `cancel`.
+pub fn sync_all_with_logs(
+    home: &Path,
+    cfg: &Config,
+    target: Option<&str>,
+    log_tx: Option<&Sender<SyncEvent>>,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<String>, String> {
+    if cfg.playlists.is_empty() {
+        return Err("No playlists configured yet. Run `ypm connect <url>` first.".to_string());
+    }
+
+    let selected: Vec<&PlaylistConfig> = match target {
+        Some(name) => {
+            let found = config::find_playlist(cfg, name)
+                .ok_or_else(|| format!("No playlist matching '{name}' found in config.toml."))?;
+            vec![found]
+        }
+        None => cfg.playlists.iter().collect(),
+    };
+
+    let ytdlp = require_ytdlp(home, cfg)?;
+    let ffmpeg_dir = find_ffmpeg_dir(home, cfg);
+
+    if !has_internet() {
+        if let Some(sender) = log_tx {
+            let _ = sender.send(SyncEvent::NetworkLost);
+        }
+        return Ok(vec!["Offline: waiting for internet connection.".to_string()]);
+    }
+
+    let mut logs = Vec::new();
+    for pl in selected {
+        if is_cancelled(cancel) {
+            emit(log_tx, "Sync paused.");
+            break;
+        }
+        emit(log_tx, format!("[{}] Fetching remote playlist...", pl.name));
+        let remote = match fetch_remote_playlist(&ytdlp, &cfg.cookies_from_browser, &pl.url, cancel) {
+            Ok(r) => r,
+            Err(_) if is_cancelled(cancel) => {
+                emit(log_tx, format!("[{}] Sync paused.", pl.name));
+                break;
+            }
+            Err(e) => {
+                if !has_internet() {
+                    if let Some(sender) = log_tx {
+                        let _ = sender.send(SyncEvent::NetworkLost);
+                    }
+                    break;
+                }
+                return Err(e);
+            }
+        };
+        logs.push(sync_with_remote(
+            home,
+            cfg,
+            pl,
+            &ytdlp,
+            ffmpeg_dir.as_deref(),
+            remote,
+            log_tx,
+            cancel,
+        )?);
+        if is_cancelled(cancel) || !has_internet() {
+            break;
+        }
+    }
+    Ok(logs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_with_remote(
+    home: &Path,
+    cfg: &Config,
+    pl: &PlaylistConfig,
+    ytdlp: &Path,
+    ffmpeg_dir: Option<&Path>,
+    remote: RemotePlaylist,
+    log_tx: Option<&Sender<SyncEvent>>,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, String> {
+    let md_path = config::resolve_playlist_md_path(home, cfg, pl);
+    let mut track_cache: TrackCache = cache::load_track_cache(home, &pl.name);
+    // Do not overwrite/wipe a renamed or moved `.md` if the playlist already has linked history.
+    if !md_path.is_file() && (!pl.md_file.trim().is_empty() || !track_cache.tracks.is_empty()) {
+        return Err(format!(
+            "Playlist file not found for '{}' at {}. Use File Location to locate it.",
+            pl.name,
+            md_path.display()
+        ));
+    }
+    if let Some(parent) = md_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
+    }
+
+    let mut doc = if md_path.is_file() {
+        let raw = fs::read_to_string(&md_path)
+            .map_err(|e| format!("Failed reading {}: {e}", md_path.display()))?;
+        markdown::parse(&raw, &pl.name, &pl.url)
+    } else {
+        PlaylistDoc {
+            title: pl.name.clone(),
+            url: pl.url.clone(),
+            root_tracks: Vec::new(),
+            sections: Vec::new(),
+        }
+    };
+    // Preserve any real titles/uploaders already recorded in `.md` before syncing remote placeholders.
+    for t in doc.all_tracks() {
+        if !is_unavailable_title(&t.title) {
+            let entry = track_cache
+                .tracks
+                .entry(t.id.clone())
+                .or_insert_with(|| cache::CachedTrack {
+                    id: t.id.clone(),
+                    ..Default::default()
+                });
+            if entry.raw_title.trim().is_empty() || is_unavailable_title(&entry.raw_title) {
+                entry.raw_title = t.title.clone();
+            }
+            if entry.uploader.trim().is_empty() && !t.uploader.trim().is_empty() {
+                entry.uploader = t.uploader.clone();
+            }
+        }
+    }
+
+    let prev_remote_set: std::collections::HashSet<&str> = track_cache
+        .remote_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let prev_base = (!prev_remote_set.is_empty()).then_some(&prev_remote_set);
+    let diff = markdown::apply_remote_sync(&mut doc, &remote.tracks, prev_base, cfg.archive_missing);
+
+    track_cache.playlist_id = remote.id;
+    track_cache.title = remote.title;
+    track_cache.owner_name = remote.owner_name;
+    track_cache.owner_url = remote.owner_url;
+    if remote.remote_count.is_some() {
+        track_cache.remote_count = remote.remote_count;
+    }
+    track_cache.remote_ids = remote.tracks.iter().map(|t| t.id.clone()).collect();
+    cache::upsert_remote_tracks(&mut track_cache, &remote.tracks);
+    for (id, dur) in remote.durations {
+        if let Some(entry) = track_cache.tracks.get_mut(&id) {
+            entry.duration = dur;
+        }
+    }
+    restore_cached_titles(&mut doc, &track_cache);
+
+    let serialized = markdown::serialize(&doc);
+    let needs_write = !md_path.is_file() || fs::read_to_string(&md_path).ok().as_deref() != Some(&serialized);
+    if needs_write {
+        fs::write(&md_path, serialized)
+            .map_err(|e| format!("Failed writing {}: {e}", md_path.display()))?;
+    }
+
+    cache_playlist_images(
+        home,
+        &pl.name,
+        &pl.url,
+        &remote.avatar_url,
+        &remote.cover_url,
+        &mut track_cache,
+    );
+    cache::save_track_cache(home, &pl.name, &track_cache)?;
+
+    let downloads_root = config::resolve_path(home, &cfg.downloads_dir);
+    let playlist_dl_dir = downloads_root.join(sanitize_name(&pl.name));
+    fs::create_dir_all(&playlist_dl_dir)
+        .map_err(|e| format!("Failed creating {}: {e}", playlist_dl_dir.display()))?;
+
+    let mut manifest = cache::load_manifest(home);
+    let (newly_downloaded, failed_now, network_lost) = download_missing_tracks(
+        home,
+        &pl.name,
+        &doc,
+        &downloads_root,
+        &playlist_dl_dir,
+        pl.number_files,
+        ytdlp,
+        ffmpeg_dir,
+        &cfg.cookies_from_browser,
+        cfg.download_concurrency,
+        &mut manifest,
+        &mut track_cache,
+        log_tx,
+        cancel,
+    );
+    cache::save_manifest(home, &manifest)?;
+    let _ = cache::save_track_cache(home, &pl.name, &track_cache);
+
+    let downloaded_map = collect_downloaded_paths(&doc, &downloads_root, &manifest);
+    emit(
+        log_tx,
+        format!("[{}] Organizing .m3u8 playlists...", pl.name),
+    );
+    let m3u8_files = markdown::write_m3u8_files(&doc, &downloads_root, &downloaded_map)?;
+
+    if is_cancelled(cancel) || network_lost {
+        let reason = if network_lost { "offline" } else { "paused" };
+        let msg = format!("[{}] Sync {reason} ({newly_downloaded} downloaded).", pl.name);
+        emit(log_tx, &msg);
+        return Ok(msg);
+    }
+
+    let summary = format!(
+        "[{}] .md: +{} added, {} archived, {} removed | audio: {} downloaded, {} failed | {} .m3u8 file(s)",
+        pl.name,
+        diff.added,
+        diff.archived,
+        diff.removed,
+        newly_downloaded,
+        failed_now,
+        m3u8_files.len()
+    );
+    emit(log_tx, &summary);
+    Ok(summary)
+}
+
+fn restore_cached_titles(doc: &mut PlaylistDoc, track_cache: &TrackCache) {
+    let restore = |tracks: &mut Vec<markdown::Track>| {
+        for t in tracks.iter_mut() {
+            if let Some(cached) = track_cache.tracks.get(&t.id) {
+                if is_unavailable_title(&t.title)
+                    && !cached.raw_title.trim().is_empty()
+                    && !is_unavailable_title(&cached.raw_title)
+                {
+                    t.title = cached.raw_title.clone();
+                }
+                if t.uploader.trim().is_empty() && !cached.uploader.trim().is_empty() {
+                    t.uploader = cached.uploader.clone();
+                }
+            }
+        }
+    };
+    restore(&mut doc.root_tracks);
+    for sec in &mut doc.sections {
+        restore(&mut sec.tracks);
+    }
+}
+
+struct PendingDownload {
+    id: String,
+    title: String,
+    uploader: String,
+    template: PathBuf,
+}
+
+fn build_download_queue(
+    doc: &PlaylistDoc,
+    playlist_dl_dir: &Path,
+    number_files: bool,
+    manifest: &Manifest,
+    track_cache: &TrackCache,
+    skip_ids: &HashSet<String>,
+) -> VecDeque<PendingDownload> {
+    let mut fresh = Vec::new();
+    let mut failed_retries = Vec::new();
+    let mut seen = HashSet::new();
+
+    for (idx, track) in doc.all_tracks().into_iter().enumerate() {
+        if track.archived || skip_ids.contains(&track.id) || !seen.insert(track.id.clone()) {
+            continue;
+        }
+        if is_unavailable_title(&track.title)
+            || track_cache
+                .tracks
+                .get(&track.id)
+                .is_some_and(|c| c.unavailable)
+        {
+            continue;
+        }
+        let template = if number_files {
+            playlist_dl_dir.join(format!("{:04} - %(title).120B [%(id)s].%(ext)s", idx + 1))
+        } else {
+            playlist_dl_dir.join("%(title).120B [%(id)s].%(ext)s")
+        };
+        let item = PendingDownload {
+            id: track.id.clone(),
+            title: track.title.clone(),
+            uploader: track.uploader.clone(),
+            template,
+        };
+        if manifest.failed.contains_key(&track.id) {
+            failed_retries.push(item);
+        } else {
+            fresh.push(item);
+        }
+    }
+
+    let mut combined = VecDeque::with_capacity(fresh.len() + failed_retries.len());
+    combined.extend(fresh);
+    combined.extend(failed_retries);
+    combined
+}
+
+#[allow(clippy::too_many_arguments)]
+fn download_missing_tracks(
+    home: &Path,
+    playlist_name: &str,
+    doc: &PlaylistDoc,
+    downloads_root: &Path,
+    playlist_dl_dir: &Path,
+    number_files: bool,
+    ytdlp: &Path,
+    ffmpeg_dir: Option<&Path>,
+    browser: &str,
+    concurrency: usize,
+    manifest: &mut Manifest,
+    track_cache: &mut TrackCache,
+    log_tx: Option<&Sender<SyncEvent>>,
+    cancel: Option<&AtomicBool>,
+) -> (usize, usize, bool) {
+    let mut adopted_any = false;
+    let mut skip_ids = HashSet::new();
+
+    for track in doc.all_tracks() {
+        if track.archived {
+            continue;
+        }
+        if let Some(rel) = manifest.tracks.get(&track.id) {
+            if downloads_root.join(rel).is_file() {
+                skip_ids.insert(track.id.clone());
+                continue;
+            }
+        }
+        // Adopt files already saved on disk matching `[<id>]` (e.g. from interrupted runs)
+        if let Some(existing) = find_downloaded_by_id(playlist_dl_dir, &track.id) {
+            let rel = existing
+                .strip_prefix(downloads_root)
+                .unwrap_or(&existing)
+                .to_string_lossy()
+                .replace('\\', "/");
+            manifest.tracks.insert(track.id.clone(), rel);
+            manifest.failed.remove(&track.id);
+            adopted_any = true;
+            skip_ids.insert(track.id.clone());
+            if let Some(sender) = log_tx {
+                let _ = sender.send(SyncEvent::TrackDownloaded {
+                    video_id: track.id.clone(),
+                });
+            }
+        }
+    }
+
+    let queue = build_download_queue(
+        doc,
+        playlist_dl_dir,
+        number_files,
+        manifest,
+        track_cache,
+        &skip_ids,
+    );
+    if queue.is_empty() {
+        if adopted_any {
+            let _ = cache::save_manifest(home, manifest);
+        }
+        return (0, 0, false);
+    }
+
+    struct SharedState<'a> {
+        queue: VecDeque<PendingDownload>,
+        manifest: &'a mut Manifest,
+        track_cache: &'a mut TrackCache,
+        downloaded: usize,
+        failed: usize,
+        network_lost: bool,
+    }
+
+    let worker_count = concurrency.clamp(1, 4).min(queue.len());
+    let shared = Mutex::new(SharedState {
+        queue,
+        manifest,
+        track_cache,
+        downloaded: 0,
+        failed: 0,
+        network_lost: false,
+    });
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                loop {
+                    if is_cancelled(cancel) {
+                        break;
+                    }
+                    let task = {
+                        let Ok(mut guard) = shared.lock() else {
+                            break;
+                        };
+                        if guard.network_lost {
+                            break;
+                        }
+                        guard.queue.pop_front()
+                    };
+                    let Some(item) = task else {
+                        break;
+                    };
+
+                    let downloading_msg =
+                        format!("[{playlist_name}] Downloading: {} ({})", item.title, item.id);
+                    println!("{downloading_msg}");
+                    if let Some(sender) = log_tx {
+                        let _ = sender.send(SyncEvent::TrackDownloading {
+                            video_id: item.id.clone(),
+                            text: downloading_msg,
+                        });
+                    }
+
+                    let outcome = download_single_track(
+                        ytdlp,
+                        ffmpeg_dir,
+                        browser,
+                        &item.id,
+                        &item.template,
+                        cancel,
+                    );
+
+                    match outcome {
+                        Ok(abs_path) => {
+                            let rel = abs_path
+                                .strip_prefix(downloads_root)
+                                .unwrap_or(&abs_path)
+                                .to_string_lossy()
+                                .replace('\\', "/");
+                            if let Ok(mut guard) = shared.lock() {
+                                guard.manifest.tracks.insert(item.id.clone(), rel);
+                                guard.manifest.failed.remove(&item.id);
+                                guard.downloaded += 1;
+                                // Save incrementally so closing mid-sync preserves finished downloads.
+                                let _ = cache::save_manifest(home, guard.manifest);
+                            }
+                            println!("[{playlist_name}] Downloaded: {} ({})", item.title, item.id);
+                            if let Some(sender) = log_tx {
+                                let _ = sender.send(SyncEvent::TrackDownloaded {
+                                    video_id: item.id.clone(),
+                                });
+                            }
+                        }
+                        Err(_) if is_cancelled(cancel) => break,
+                        Err(err) => {
+                            if !has_internet() {
+                                let notify = if let Ok(mut guard) = shared.lock() {
+                                    let first = !guard.network_lost;
+                                    guard.network_lost = true;
+                                    first
+                                } else {
+                                    false
+                                };
+                                if notify {
+                                    if let Some(sender) = log_tx {
+                                        let _ = sender.send(SyncEvent::NetworkLost);
+                                    }
+                                }
+                                break;
+                            }
+                            let msg = format!(
+                                "[{playlist_name}] [failed] {} ({}): {err}",
+                                item.title, item.id
+                            );
+                            eprintln!("  {msg}");
+                            if let Some(sender) = log_tx {
+                                let _ = sender.send(SyncEvent::TrackFailed { text: msg });
+                            }
+                            if let Ok(mut guard) = shared.lock() {
+                                if is_unavailable_error(&err) {
+                                    let entry = guard
+                                        .track_cache
+                                        .tracks
+                                        .entry(item.id.clone())
+                                        .or_insert_with(|| cache::CachedTrack {
+                                            id: item.id.clone(),
+                                            raw_title: item.title.clone(),
+                                            uploader: item.uploader.clone(),
+                                            ..Default::default()
+                                        });
+                                    entry.unavailable = true;
+                                    let _ = cache::save_track_cache(
+                                        home,
+                                        playlist_name,
+                                        guard.track_cache,
+                                    );
+                                }
+                                guard.manifest.failed.insert(item.id.clone(), err);
+                                guard.failed += 1;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let guard = shared.into_inner().expect("sync worker mutex poisoned");
+    if adopted_any && guard.downloaded == 0 {
+        let _ = cache::save_manifest(home, guard.manifest);
+    }
+    (guard.downloaded, guard.failed, guard.network_lost)
+}
+
+pub fn is_unavailable_title(title: &str) -> bool {
+    let t = title.trim();
+    t.eq_ignore_ascii_case("Private video")
+        || t.eq_ignore_ascii_case("[Private video]")
+        || t.eq_ignore_ascii_case("[Deleted video]")
+}
+
+/// Downloads or retries a single pending track and updates `<home>/cache/manifest.json`.
+#[allow(clippy::too_many_arguments)]
+pub fn download_one_track(
+    home: &Path,
+    cfg: &Config,
+    playlist_name: &str,
+    track_id: &str,
+    track_title: &str,
+    track_pos_1based: usize,
+    number_files: bool,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, String> {
+    if is_unavailable_title(track_title) {
+        return Err(format!("'{track_title}' is unavailable on YouTube."));
+    }
+    let ytdlp = require_ytdlp(home, cfg)?;
+    let ffmpeg_dir = find_ffmpeg_dir(home, cfg);
+    let downloads_root = config::resolve_path(home, &cfg.downloads_dir);
+    let playlist_dl_dir = downloads_root.join(sanitize_name(playlist_name));
+    fs::create_dir_all(&playlist_dl_dir)
+        .map_err(|e| format!("Failed creating {}: {e}", playlist_dl_dir.display()))?;
+
+    let template = if number_files {
+        playlist_dl_dir.join(format!("{:04} - %(title).120B [%(id)s].%(ext)s", track_pos_1based))
+    } else {
+        playlist_dl_dir.join("%(title).120B [%(id)s].%(ext)s")
+    };
+
+    let mut manifest = cache::load_manifest(home);
+    match download_single_track(&ytdlp, ffmpeg_dir.as_deref(), &cfg.cookies_from_browser, track_id, &template, cancel) {
+        Ok(abs_path) => {
+            let rel = abs_path
+                .strip_prefix(&downloads_root)
+                .unwrap_or(&abs_path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            manifest.tracks.insert(track_id.to_string(), rel);
+            manifest.failed.remove(track_id);
+            cache::save_manifest(home, &manifest)?;
+            println!("[{playlist_name}] Downloaded: {track_title} ({track_id})");
+            Ok(track_id.to_string())
+        }
+        Err(_) if is_cancelled(cancel) => Err("Download paused.".to_string()),
+        Err(err) => {
+            if is_unavailable_error(&err) {
+                let mut tc = cache::load_track_cache(home, playlist_name);
+                let entry = tc
+                    .tracks
+                    .entry(track_id.to_string())
+                    .or_insert_with(|| cache::CachedTrack {
+                        id: track_id.to_string(),
+                        raw_title: track_title.to_string(),
+                        ..Default::default()
+                    });
+                entry.unavailable = true;
+                let _ = cache::save_track_cache(home, playlist_name, &tc);
+            }
+            manifest.failed.insert(track_id.to_string(), err.clone());
+            let _ = cache::save_manifest(home, &manifest);
+            Err(format!("[{playlist_name}] [failed] {track_title} ({track_id}): {err}"))
+        }
+    }
+}
+
+/// Scans `downloads_root` and immediate playlist subfolders for completed audio files ending in `[<id>]`.
+pub fn scan_downloaded_files(downloads_root: &Path) -> HashMap<String, String> {
+    let mut found = HashMap::new();
+    let Ok(entries) = fs::read_dir(downloads_root) else {
+        return found;
+    };
+    let mut dirs = vec![downloads_root.to_path_buf()];
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            dirs.push(p);
+        }
+    }
+    for dir in dirs {
+        let Ok(files) = fs::read_dir(dir) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let p = file.path();
+            if !p.is_file() {
+                continue;
+            }
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.ends_with(".part") || name.ends_with(".m3u8") || name.ends_with(".json") {
+                continue;
+            }
+            if let Some(id) = extract_bracketed_id(&p) {
+                let rel = p
+                    .strip_prefix(downloads_root)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                found.entry(id).or_insert(rel);
+            }
+        }
+    }
+    found
+}
+
+fn extract_bracketed_id(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    let inner = stem.strip_suffix(']')?;
+    let open = inner.rfind('[')?;
+    let id = &inner[open + 1..];
+    if !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        Some(id.to_string())
+    } else {
+        None
+    }
+}
+
+fn download_single_track(
+    ytdlp: &Path,
+    ffmpeg_dir: Option<&Path>,
+    browser: &str,
+    video_id: &str,
+    out_template: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<PathBuf, String> {
+    let url = format!("https://www.youtube.com/watch?v={video_id}");
+    let out_tmpl = out_template.to_string_lossy().to_string();
+
+    let mut args = vec![
+        "--no-playlist",
+        "-x",
+        "--audio-format",
+        "opus",
+        "--audio-quality",
+        "0",
+        "--print",
+        "after_move:filepath",
+        "-o",
+        &out_tmpl,
+    ];
+
+    let ffmpeg_loc_str;
+    if let Some(dir) = ffmpeg_dir {
+        ffmpeg_loc_str = dir.to_string_lossy().to_string();
+        args.push("--ffmpeg-location");
+        args.push(&ffmpeg_loc_str);
+    }
+    args.push(&url);
+
+    let out = run_ytdlp_with_cookie_fallback(ytdlp, browser, &args, cancel)?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let file_line = stdout
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| PathBuf::from(l.trim()))
+        .ok_or_else(|| "yt-dlp finished without printing output filepath".to_string())?;
+
+    if file_line.is_file() {
+        return Ok(file_line);
+    }
+    if let Some(parent) = out_template.parent() {
+        if let Some(found) = find_downloaded_by_id(parent, video_id) {
+            return Ok(found);
+        }
+    }
+    Err(format!("Expected downloaded file missing: {}", file_line.display()))
+}
+
+fn find_downloaded_by_id(dir: &Path, video_id: &str) -> Option<PathBuf> {
+    let needle = format!("[{video_id}]");
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.contains(&needle) && !name.ends_with(".part") {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn collect_downloaded_paths(
+    doc: &PlaylistDoc,
+    downloads_root: &Path,
+    manifest: &Manifest,
+) -> HashMap<String, PathBuf> {
+    let mut map = HashMap::new();
+    for t in doc.all_tracks() {
+        if let Some(rel) = manifest.tracks.get(&t.id) {
+            let full = downloads_root.join(rel);
+            if full.is_file() {
+                map.insert(t.id.clone(), full);
+            }
+        }
+    }
+    map
+}
+
+fn fetch_remote_playlist(
+    ytdlp: &Path,
+    browser: &str,
+    url: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<RemotePlaylist, String> {
+    let args = ["--flat-playlist", "-J", url];
+    let out = run_ytdlp_with_cookie_fallback(ytdlp, browser, &args, cancel)?;
+    let json_text = String::from_utf8_lossy(&out.stdout);
+    parse_ytdlp_playlist_json(&json_text, url)
+}
+
+enum CmdOutcome {
+    Done(Output),
+    Cancelled,
+}
+
+fn kill_process_tree(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        let pid = child.id().to_string();
+        let _ = tools::hidden_command("taskkill")
+            .args(["/F", "/T", "/PID", &pid])
+            .output();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn run_command_cancellable(
+    mut cmd: Command,
+    cancel: Option<&AtomicBool>,
+) -> Result<CmdOutcome, String> {
+    if is_cancelled(cancel) {
+        return Ok(CmdOutcome::Cancelled);
+    }
+    let Some(flag) = cancel else {
+        let out = cmd.output().map_err(|e| format!("Failed spawning yt-dlp: {e}"))?;
+        return Ok(CmdOutcome::Done(out));
+    };
+
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed spawning yt-dlp: {e}"))?;
+
+    // Drain pipes concurrently so large yt-dlp output never blocks `try_wait`.
+    let out_reader = child.stdout.take().map(|mut s| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let err_reader = child.stderr.take().map(|mut s| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if flag.load(Ordering::Relaxed) {
+                    kill_process_tree(&mut child);
+                    if let Some(h) = out_reader {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = err_reader {
+                        let _ = h.join();
+                    }
+                    return Ok(CmdOutcome::Cancelled);
+                }
+                thread::sleep(Duration::from_millis(80));
+            }
+            Err(e) => {
+                kill_process_tree(&mut child);
+                return Err(format!("Failed waiting on yt-dlp: {e}"));
+            }
+        }
+    };
+
+    let stdout = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    Ok(CmdOutcome::Done(Output {
+        status,
+        stdout,
+        stderr,
+    }))
+}
+
+/// Runs yt-dlp without browser cookies first; if that fails and Firefox is installed, retries
+/// with `--cookies-from-browser` so public playlists work without requiring Firefox.
+fn run_ytdlp_with_cookie_fallback(
+    ytdlp: &Path,
+    browser: &str,
+    base_args: &[&str],
+    cancel: Option<&AtomicBool>,
+) -> Result<Output, String> {
+    let program = ytdlp.to_string_lossy();
+    let mut plain_cmd = tools::hidden_command(&program);
+    plain_cmd
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        .args(base_args);
+    let plain = match run_command_cancellable(plain_cmd, cancel)? {
+        CmdOutcome::Done(out) => out,
+        CmdOutcome::Cancelled => return Err("Paused by user".to_string()),
+    };
+
+    if plain.status.success() {
+        return Ok(plain);
+    }
+    if is_cancelled(cancel) {
+        return Err("Paused by user".to_string());
+    }
+
+    let plain_err = String::from_utf8_lossy(&plain.stderr).trim().to_string();
+    let trimmed_browser = browser.trim();
+    let cookie_browser = if trimmed_browser.is_empty() || trimmed_browser.eq_ignore_ascii_case("auto") {
+        "firefox"
+    } else {
+        trimmed_browser
+    };
+
+    if cookie_browser.eq_ignore_ascii_case("firefox") && tools::find_firefox().is_none() {
+        return Err(format!(
+            "yt-dlp failed ({plain_err}). If this playlist requires authentication or hits bot checks, install Firefox and sign in to YouTube."
+        ));
+    }
+
+    let mut cookie_args = vec!["--cookies-from-browser", cookie_browser];
+    cookie_args.extend_from_slice(base_args);
+
+    let mut cookie_cmd = tools::hidden_command(&program);
+    cookie_cmd
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        .args(&cookie_args);
+    let with_cookies = match run_command_cancellable(cookie_cmd, cancel)
+        .map_err(|e| format!("Failed spawning yt-dlp with cookies: {e}"))?
+    {
+        CmdOutcome::Done(out) => out,
+        CmdOutcome::Cancelled => return Err("Paused by user".to_string()),
+    };
+
+    if with_cookies.status.success() {
+        Ok(with_cookies)
+    } else {
+        let cookie_err = String::from_utf8_lossy(&with_cookies.stderr)
+            .trim()
+            .to_string();
+        Err(format!("yt-dlp failed: {cookie_err}"))
+    }
+}
+
+fn parse_ytdlp_playlist_json(raw: &str, fallback_url: &str) -> Result<RemotePlaylist, String> {
+    let val: Value =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid JSON from yt-dlp: {e}"))?;
+
+    let id = val
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .or_else(|| markdown::extract_playlist_id(fallback_url))
+        .unwrap_or_default();
+
+    let title = val
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Playlist")
+        .trim()
+        .to_string();
+
+    let owner_name = val
+        .get("channel")
+        .or_else(|| val.get("uploader"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let owner_url = val
+        .get("channel_url")
+        .or_else(|| val.get("uploader_url"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let avatar_url = val
+        .get("thumbnails")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find(|t| t.get("id").and_then(|s| s.as_str()) == Some("avatar_uncropped"))
+                .and_then(|t| t.get("url").and_then(|u| u.as_str()))
+        })
+        .unwrap_or("")
+        .to_string();
+
+    let mut cover_url = pick_playlist_thumb_url(val.get("thumbnails"));
+    let entry_count = val
+        .get("entries")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    let remote_count = val
+        .get("playlist_count")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .filter(|&n| n > 0)
+        .or((entry_count > 1).then_some(entry_count));
+
+    let mut tracks = Vec::new();
+    let mut durations = HashMap::new();
+    if let Some(entries) = val.get("entries").and_then(|v| v.as_array()) {
+        for item in entries {
+            let Some(vid) = item.get("id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let raw_title = item
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let track_title = if raw_title.is_empty() {
+                "Private video"
+            } else {
+                raw_title
+            };
+            if cover_url.is_empty() && !is_unavailable_title(track_title) {
+                cover_url = format!("https://i.ytimg.com/vi/{vid}/mqdefault.jpg");
+            }
+            let uploader = item
+                .get("channel")
+                .or_else(|| item.get("uploader"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let dur = item
+                .get("duration")
+                .and_then(|v| v.as_f64())
+                .map(|d| d.max(0.0).round() as u64);
+
+            durations.insert(vid.to_string(), dur);
+            tracks.push(RemoteTrack {
+                id: vid.to_string(),
+                title: track_title.to_string(),
+                uploader,
+            });
+        }
+    }
+
+    Ok(RemotePlaylist {
+        id,
+        title,
+        owner_name,
+        owner_url,
+        avatar_url,
+        cover_url,
+        remote_count,
+        tracks,
+        durations,
+    })
+}
+
+/// Fetches a playlist's sidebar cover thumbnail and owner avatar on demand (used by sync and GUI backfill).
+pub fn refresh_playlist_images(home: &Path, cfg: &Config, pl: &PlaylistConfig) -> Result<(), String> {
+    let mut track_cache = cache::load_track_cache(home, &pl.name);
+    let ytdlp = require_ytdlp(home, cfg)?;
+    let url = normalize_playlist_url(&pl.url);
+    let out = run_ytdlp_with_cookie_fallback(
+        &ytdlp,
+        &cfg.cookies_from_browser,
+        &["--flat-playlist", "--playlist-items", "1", "-J", &url],
+        None,
+    )?;
+    let remote = parse_ytdlp_playlist_json(&String::from_utf8_lossy(&out.stdout), &url)?;
+    if track_cache.owner_name.is_empty() {
+        track_cache.owner_name = remote.owner_name;
+    }
+    if track_cache.owner_url.is_empty() {
+        track_cache.owner_url = remote.owner_url;
+    }
+    if remote.remote_count.is_some() {
+        track_cache.remote_count = remote.remote_count;
+    }
+    cache_playlist_images(
+        home,
+        &pl.name,
+        &url,
+        &remote.avatar_url,
+        &remote.cover_url,
+        &mut track_cache,
+    );
+    cache::save_track_cache(home, &pl.name, &track_cache)
+}
+
+/// Fetches title, uploader, and duration for a single video ID via `yt-dlp`.
+pub fn fetch_single_track_info(
+    home: &Path,
+    cfg: &Config,
+    video_id: &str,
+) -> Result<(RemoteTrack, Option<u64>), String> {
+    let ytdlp = require_ytdlp(home, cfg)?;
+    let url = format!("https://www.youtube.com/watch?v={video_id}");
+    let out = run_ytdlp_with_cookie_fallback(
+        &ytdlp,
+        &cfg.cookies_from_browser,
+        &["--no-playlist", "--dump-single-json", &url],
+        None,
+    )?;
+    let val: Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("Invalid track JSON from yt-dlp: {e}"))?;
+    let title = val
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(video_id)
+        .to_string();
+    let uploader = val
+        .get("channel")
+        .or_else(|| val.get("uploader"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let duration = val
+        .get("duration")
+        .and_then(Value::as_f64)
+        .map(|d| d.max(0.0).round() as u64);
+
+    Ok((
+        RemoteTrack {
+            id: video_id.to_string(),
+            title,
+            uploader,
+        },
+        duration,
+    ))
+}
+
+/// Downloads a 16:9 `mqdefault.jpg` (falling back to `default.jpg`) into `<home>/cache/thumbs/<id>.jpg`.
+pub fn ensure_track_thumb(home: &Path, video_id: &str) -> Option<Vec<u8>> {
+    let thumbs_dir = home.join("cache").join("thumbs");
+    let path = thumbs_dir.join(format!("{}.jpg", sanitize_name(video_id)));
+    if path.is_file() {
+        return fs::read(&path).ok();
+    }
+    let _ = fs::create_dir_all(&thumbs_dir);
+    for variant in ["mqdefault.jpg", "default.jpg"] {
+        let url = format!("https://i.ytimg.com/vi/{video_id}/{variant}");
+        if download_image_to(&url, &path) {
+            return fs::read(&path).ok();
+        }
+    }
+    None
+}
+
+fn cache_playlist_images(
+    home: &Path,
+    playlist_name: &str,
+    playlist_url: &str,
+    avatar_hint: &str,
+    cover_hint: &str,
+    track_cache: &mut TrackCache,
+) {
+    let safe = sanitize_name(playlist_name);
+    let mut avatar_url = avatar_hint.to_string();
+
+    if (avatar_url.is_empty() || track_cache.owner_url.is_empty())
+        && (playlist_url.contains("youtube.com") || playlist_url.contains("youtu.be"))
+    {
+        let normalized = normalize_playlist_url(playlist_url);
+        if let Ok(out) = tools::hidden_command(tools::curl_bin())
+            .args([
+                "-sSL",
+                "--max-time",
+                "12",
+                "-H",
+                "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0",
+                &normalized,
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let html = String::from_utf8_lossy(&out.stdout);
+                if let Some(init) = extract_var_json_object(&html, "var ytInitialData = ") {
+                    if let Some(meta) = init
+                        .get("header")
+                        .and_then(|h| h.get("pageHeaderRenderer"))
+                        .and_then(|p| p.get("content"))
+                        .and_then(|c| c.get("pageHeaderViewModel"))
+                        .and_then(|m| m.get("metadata"))
+                    {
+                        let meta_str = meta.to_string();
+                        if avatar_url.is_empty() {
+                            if let Some(u) = extract_first_yt3_url(&meta_str) {
+                                avatar_url = u.replace("=s48-", "=s96-");
+                            }
+                        }
+                        if track_cache.owner_url.is_empty() {
+                            if let Some(rel) = extract_first_channel_rel_url(&meta_str) {
+                                track_cache.owner_url = format!("https://www.youtube.com{rel}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !avatar_url.is_empty() {
+        let rel = format!("avatars/{safe}.jpg");
+        let abs = home.join("cache").join(&rel);
+        if abs.is_file() || download_image_to(&avatar_url, &abs) {
+            track_cache.avatar_file = rel;
+        }
+    }
+
+    if !cover_hint.is_empty() {
+        let rel = format!("covers/{safe}.jpg");
+        let abs = home.join("cache").join(&rel);
+        if abs.is_file() || download_image_to(cover_hint, &abs) {
+            track_cache.cover_file = rel;
+        }
+    }
+}
+
+fn download_image_to(url: &str, dest: &Path) -> bool {
+    if let Some(parent) = dest.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    tools::hidden_command(tools::curl_bin())
+        .args(["-sSL", "--max-time", "12", "-o", &dest.to_string_lossy(), url])
+        .output()
+        .is_ok_and(|o| o.status.success() && dest.is_file() && fs::metadata(dest).map(|m| m.len() > 100).unwrap_or(false))
+}
+
+fn pick_playlist_thumb_url(thumbs: Option<&Value>) -> String {
+    let Some(arr) = thumbs.and_then(Value::as_array) else {
+        return String::new();
+    };
+    let candidate = arr
+        .iter()
+        .filter(|t| t.get("id").and_then(Value::as_str) != Some("avatar_uncropped"))
+        .find(|t| t.get("width").and_then(Value::as_u64).unwrap_or(0) >= 180)
+        .or_else(|| {
+            arr.iter()
+                .find(|t| t.get("id").and_then(Value::as_str) != Some("avatar_uncropped"))
+        });
+    candidate
+        .and_then(|t| t.get("url").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string()
+}
+
+fn extract_var_json_object(html: &str, marker: &str) -> Option<Value> {
+    let start = html.find(marker)? + marker.len();
+    let slice = &html[start..];
+    if !slice.starts_with('{') {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut esc = false;
+    for (idx, ch) in slice.char_indices() {
+        if esc {
+            esc = false;
+            continue;
+        }
+        if ch == '\\' && in_str {
+            esc = true;
+            continue;
+        }
+        if ch == '"' {
+            in_str = !in_str;
+            continue;
+        }
+        if !in_str {
+            if ch == '{' {
+                depth += 1;
+            } else if ch == '}' {
+                depth -= 1;
+                if depth == 0 {
+                    return serde_json::from_str(&slice[..=idx]).ok();
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_first_yt3_url(s: &str) -> Option<String> {
+    for prefix in ["https://yt3.ggpht.com/", "https://yt3.googleusercontent.com/"] {
+        if let Some(pos) = s.find(prefix) {
+            let rest = &s[pos..];
+            let end = rest.find('"').unwrap_or(rest.len());
+            return Some(rest[..end].to_string());
+        }
+    }
+    None
+}
+
+fn extract_first_channel_rel_url(s: &str) -> Option<String> {
+    for marker in ["\"/@", "\"/channel/"] {
+        if let Some(pos) = s.find(marker) {
+            let rest = &s[pos + 1..];
+            let end = rest.find('"').unwrap_or(rest.len());
+            return Some(rest[..end].to_string());
+        }
+    }
+    None
+}
+
+fn require_ytdlp(home: &Path, cfg: &Config) -> Result<PathBuf, String> {
+    tools::find_binary(home, &cfg.ytdlp_path).ok_or_else(|| {
+        format!(
+            "yt-dlp not found. Run `ypm check` or place yt-dlp in {}.",
+            home.join("tools").display()
+        )
+    })
+}
+
+fn find_ffmpeg_dir(home: &Path, cfg: &Config) -> Option<PathBuf> {
+    tools::find_binary(home, &cfg.ffmpeg_path).and_then(|p| p.parent().map(Path::to_path_buf))
+}
+
+pub fn normalize_playlist_url(input: &str) -> String {
+    let trimmed = input.trim();
+    if let Some(id) = markdown::extract_playlist_id(trimmed) {
+        return format!("https://www.youtube.com/playlist?list={id}");
+    }
+    trimmed.to_string()
+}
+
+fn choose_playlist_name(title: &str, id: &str) -> String {
+    let trimmed = title.trim();
+    if !trimmed.is_empty() {
+        trimmed.to_string()
+    } else if !id.is_empty() {
+        id.to_string()
+    } else {
+        "Playlist".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_playlist_links_to_canonical_playlist_url() {
+        assert_eq!(
+            normalize_playlist_url("https://example.com/watch?v=test_vid_001&list=PL_TEST_01"),
+            "https://www.youtube.com/playlist?list=PL_TEST_01"
+        );
+        assert_eq!(
+            normalize_playlist_url("https://example.com/custom"),
+            "https://example.com/custom"
+        );
+    }
+
+    #[test]
+    fn parses_ytdlp_json_and_keeps_private_entries() {
+        let raw = r#"{
+            "id": "PL_TEST_01",
+            "title": "Sample Mix",
+            "channel": "Sample Creator",
+            "channel_url": "https://example.com/@sample",
+            "entries": [
+                {"id": "test_vid_001", "title": "First Track", "uploader": "Artist A", "duration": 185.4},
+                {"id": "test_vid_002", "title": "[Private video]", "uploader": null},
+                {"id": "test_vid_003", "title": null, "uploader": null},
+                {"id": "test_vid_004", "title": "Second Track", "channel": "Artist B", "duration": 92.0}
+            ]
+        }"#;
+
+        let parsed = parse_ytdlp_playlist_json(raw, "https://example.com/playlist?list=PL_TEST_01")
+            .expect("should parse synthetic playlist JSON");
+        assert_eq!(parsed.title, "Sample Mix");
+        assert_eq!(parsed.owner_name, "Sample Creator");
+        assert_eq!(parsed.tracks.len(), 4);
+        assert_eq!(parsed.tracks[0].id, "test_vid_001");
+        assert_eq!(parsed.tracks[1].title, "[Private video]");
+        assert_eq!(parsed.tracks[2].title, "Private video");
+        assert_eq!(parsed.tracks[3].uploader, "Artist B");
+        assert_eq!(parsed.durations["test_vid_001"], Some(185));
+    }
+
+    #[test]
+    fn stops_cancellable_command_when_flag_is_set() {
+        let cancel = AtomicBool::new(true);
+        assert!(is_cancelled(Some(&cancel)));
+        let cmd = tools::hidden_command("should-not-spawn-when-cancelled");
+        let outcome = run_command_cancellable(cmd, Some(&cancel)).expect("cancelled before spawn");
+        assert!(matches!(outcome, CmdOutcome::Cancelled));
+    }
+
+    #[test]
+    fn validates_existing_md_file_for_connect() {
+        let dir = std::env::temp_dir().join(format!("ypm_validate_md_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = config::load_or_create(&dir).expect("create temp cfg");
+
+        let valid_md = dir.join("playlists").join("Sample Mix.md");
+        fs::write(
+            &valid_md,
+            "# [Sample Mix](https://example.com/playlist?list=PL_TEST_01)\n\n## Alpha\n* [Song](https://youtu.be/test_vid_001)\n",
+        )
+        .unwrap();
+        let (name, url, rel) =
+            validate_existing_md_file(&dir, &cfg, &valid_md).expect("valid .md should pass");
+        assert_eq!(name, "Sample Mix");
+        assert_eq!(url, "https://www.youtube.com/playlist?list=PL_TEST_01");
+        assert_eq!(rel, "Sample Mix.md");
+
+        let bad_md = dir.join("playlists").join("NoHeaderUrl.md");
+        fs::write(&bad_md, "# Just a heading without url\n").unwrap();
+        assert!(validate_existing_md_file(&dir, &cfg, &bad_md).is_err());
+
+        let wrong_ext = dir.join("playlists").join("notes.txt");
+        fs::write(&wrong_ext, "# [X](https://example.com/playlist?list=PL_TEST_01)\n").unwrap();
+        assert!(validate_existing_md_file(&dir, &cfg, &wrong_ext).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn errors_when_linked_md_file_was_moved_or_renamed() {
+        let dir = std::env::temp_dir().join(format!("ypm_missing_md_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = config::load_or_create(&dir).expect("create temp cfg");
+        let pl = PlaylistConfig {
+            name: "Sample Mix".to_string(),
+            url: "https://example.com/playlist?list=PL_TEST_01".to_string(),
+            md_file: "RenamedAway.md".to_string(),
+            number_files: true,
+        };
+        let remote = RemotePlaylist {
+            id: "PL_TEST_01".to_string(),
+            title: "Sample Mix".to_string(),
+            owner_name: "Sample Creator".to_string(),
+            owner_url: String::new(),
+            avatar_url: String::new(),
+            cover_url: String::new(),
+            remote_count: Some(1),
+            tracks: vec![RemoteTrack {
+                id: "test_vid_001".to_string(),
+                title: "First Track".to_string(),
+                uploader: "Artist A".to_string(),
+            }],
+            durations: HashMap::new(),
+        };
+
+        let err = sync_with_remote(
+            &dir,
+            &cfg,
+            &pl,
+            Path::new("yt-dlp"),
+            None,
+            remote,
+            None,
+            None,
+        )
+        .expect_err("missing linked .md should error instead of overwriting with Root-only doc");
+        assert!(err.contains("Playlist file not found"));
+        assert!(!config::resolve_playlist_md_path(&dir, &cfg, &pl).exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prioritizes_unattempted_tracks_before_failed_tracks() {
+        let md = "# [Mix](https://example.com/playlist?list=PL_TEST_01)\n\
+                  * [Failed One](https://youtu.be/test_vid_fail)\n\
+                  * [Fresh One](https://youtu.be/test_vid_new1)\n\
+                  * [Unavailable](https://youtu.be/test_vid_priv)\n\
+                  * [Fresh Two](https://youtu.be/test_vid_new2)\n";
+        let doc = markdown::parse(md, "Mix", "https://example.com/playlist?list=PL_TEST_01");
+        let mut manifest = Manifest::default();
+        manifest
+            .failed
+            .insert("test_vid_fail".to_string(), "transient error".to_string());
+        let mut tc = TrackCache::default();
+        tc.tracks.insert(
+            "test_vid_priv".to_string(),
+            cache::CachedTrack {
+                id: "test_vid_priv".to_string(),
+                unavailable: true,
+                ..Default::default()
+            },
+        );
+
+        let queue = build_download_queue(
+            &doc,
+            Path::new("downloads"),
+            false,
+            &manifest,
+            &tc,
+            &HashSet::new(),
+        );
+        let ids: Vec<String> = queue.into_iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec!["test_vid_new1", "test_vid_new2", "test_vid_fail"]);
+    }
+}

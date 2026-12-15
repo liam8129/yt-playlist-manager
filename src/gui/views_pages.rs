@@ -1,0 +1,880 @@
+//! Push diff preview page and Settings + collapsible Credits page.
+
+use super::style;
+use super::{AppState, Message, NavPage};
+use iced::alignment::{Horizontal, Vertical};
+use iced::widget::{
+    Column, Row, button, column, container, pick_list, row, rule, scrollable, space, svg, text,
+    text_input,
+};
+use iced::{ContentFit, Element, Length, Padding};
+
+pub fn view_push_page(state: &AppState) -> Element<'_, Message> {
+    let p = style::palette(state.settings.light_mode);
+    let Some(pl) = state.playlists.get(state.active_pl) else {
+        return container(text("Select or connect a playlist first.").color(p.muted))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into();
+    };
+
+    let header = row![
+        column![
+            text(format!("Push: {}", pl.name)).size(22).color(p.text),
+            text("Compare your local .md against the live remote playlist before applying edits.")
+                .size(12)
+                .color(p.muted),
+        ]
+        .spacing(3),
+        space::horizontal(),
+        button(text("Preview Diff").size(12).color(p.text))
+            .padding([7, 13])
+            .on_press_maybe((!state.busy).then_some(Message::PreviewPush))
+            .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+        button(text("Push to Remote").size(12).color(p.primary_text))
+            .padding([7, 14])
+            .on_press_maybe((!state.busy && state.push_preview.is_some()).then_some(Message::ExecutePush))
+            .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
+    ]
+    .spacing(10)
+    .align_y(Vertical::Center);
+
+    let body: Element<'_, Message> = match &state.push_preview {
+        None => container(
+            text("Click \"Preview Diff\" to check additions, deletions, and reorder moves.")
+                .size(13)
+                .color(p.muted),
+        )
+        .padding(20)
+        .width(Length::Fill)
+        .style(move |_| style::panel(p, p.tray_bg, 10.0))
+        .into(),
+        Some(plan) => {
+            let summary = row![
+                stat_card(state, p, "Remote", plan.remote_count.to_string()),
+                stat_card(state, p, "Local Active", plan.local_count.to_string()),
+                stat_card(state, p, "Delete", plan.to_delete.len().to_string()),
+                stat_card(state, p, "Add", plan.to_add.len().to_string()),
+                stat_card(state, p, "Reorder Moves", plan.reorder_moves.to_string()),
+            ]
+            .spacing(10);
+
+            let mut list = Column::new().spacing(6).padding(Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 14.0,
+                left: 0.0,
+            });
+            for d in &plan.to_delete {
+                list = list.push(
+                    row![
+                        container(space())
+                            .width(2)
+                            .height(18)
+                            .style(move |_| style::pane_bg(p.maroon_border)),
+                        text(format!("- {} ({})", d.title, d.id))
+                            .size(12)
+                            .color(p.red_text),
+                    ]
+                    .spacing(8)
+                    .align_y(Vertical::Center)
+                    .padding([4, 6]),
+                );
+            }
+            for a in &plan.to_add {
+                list = list.push(
+                    row![
+                        container(space())
+                            .width(2)
+                            .height(18)
+                            .style(move |_| style::pane_bg(p.border_strong)),
+                        text(format!("+ {} ({})", a.title, a.id))
+                            .size(12)
+                            .color(p.text),
+                    ]
+                    .spacing(8)
+                    .align_y(Vertical::Center)
+                    .padding([4, 6]),
+                );
+            }
+            if plan.to_delete.is_empty() && plan.to_add.is_empty() && plan.reorder_moves == 0 {
+                list = list.push(text("Already 100% in sync.").size(13).color(p.text));
+            }
+
+            column![
+                summary,
+                scrollable(list)
+                    .height(Length::Fill)
+                    .direction(scrollable::Direction::Vertical(
+                        scrollable::Scrollbar::new().width(6).scroller_width(6),
+                    ))
+                    .style(move |t, s| style::clean_scrollbar(p, t, s)),
+            ]
+            .spacing(12)
+            .height(Length::Fill)
+            .into()
+        }
+    };
+
+    container(column![header, body].spacing(18).height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 22.0,
+            right: 26.0,
+            bottom: 0.0,
+            left: 26.0,
+        })
+        .into()
+}
+
+fn stat_card<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    label: &'a str,
+    value: String,
+) -> Element<'a, Message> {
+    container(
+        column![
+            text(label).size(11).color(p.muted),
+            text(value).size(17).font(state.mono_font).color(p.text),
+        ]
+        .spacing(3),
+    )
+    .width(Length::FillPortion(1))
+    .padding([10, 12])
+    .style(move |_| style::panel(p, p.tray_bg, 9.0))
+    .into()
+}
+
+pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
+    let p = style::palette(state.settings.light_mode);
+    let s = &state.settings;
+
+    let header = row![
+        column![
+            text("Settings").size(22).color(p.text),
+            row![
+                text("Data Folder:").size(12).color(p.muted),
+                button(
+                    row![
+                        super::tint_svg(&state.icons.folder, 12.0, p.muted),
+                        text(state.home.display().to_string()).size(12).color(p.text),
+                    ]
+                    .spacing(5)
+                    .align_y(Vertical::Center),
+                )
+                .padding([1, 4])
+                .on_press(Message::OpenPath(state.home.clone()))
+                .style(move |_, st| style::flat_link_button(p, matches!(st, button::Status::Hovered))),
+            ]
+            .spacing(4)
+            .align_y(Vertical::Center),
+        ]
+        .spacing(3),
+    ]
+    .align_y(Vertical::Center);
+
+    let mut credits_col = column![
+        button(
+            row![
+                text("Credits").size(15).color(p.text),
+                space::horizontal(),
+                text(if state.credits_open { "Hide" } else { "Show" })
+                    .size(12)
+                    .color(p.muted),
+            ]
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .padding([2, 0])
+        .on_press(Message::ToggleCredits)
+        .style(move |_, st| style::flat_link_button(p, matches!(st, button::Status::Hovered))),
+    ]
+    .spacing(8);
+
+    if state.credits_open {
+        let icon_credits = [
+            ("App logo: Download icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/download"),
+            ("Playlists icon: Songs folder icons created by smashingstocks - Flaticon", "https://www.flaticon.com/free-icons/songs-folder"),
+            ("Settings icon: Settings icons created by Pixel perfect - Flaticon", "https://www.flaticon.com/free-icons/settings"),
+            ("Play icon: Play icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/play"),
+            ("Pause icon: Pause button icons created by inkubators - Flaticon", "https://www.flaticon.com/free-icons/pause-button"),
+            ("Checkmark icon: Tick icons created by Pixel perfect - Flaticon", "https://www.flaticon.com/free-icons/tick"),
+            ("Reload icon: Refresh icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/refresh"),
+            ("Folder icon: Folder icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/folder"),
+            ("Archive icon: Box icons created by Maxim Basinski Premium - Flaticon", "https://www.flaticon.com/free-icons/box"),
+            ("Tools / Wrench icon: Wrench icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/wrench"),
+            ("Sync icon: Cloud sync icons created by yaicon - Flaticon", "https://www.flaticon.com/free-icons/cloud-sync"),
+            ("AI icon: Robot icons created by MetamorphLab - Flaticon", "https://www.flaticon.com/free-icons/robot"),
+            ("Delete icon: Trash can icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/trash-can"),
+            ("X / Unavailable icon: Close icons created by ariefstudio - Flaticon", "https://www.flaticon.com/free-icons/close"),
+            ("Search icon: Search icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/search"),
+            ("Grid icon: Smart grid icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/smart-grid"),
+            ("List icon: Menu icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/menu"),
+            ("Console icon: Terminal icons created by GCONS - Flaticon", "https://www.flaticon.com/free-icons/terminal"),
+        ];
+        credits_col = credits_col.push(
+            text("Attribution links stated as required by flaticon.com (see CREDITS.md for <a href> tags)")
+                .size(11.5)
+                .color(p.dim),
+        );
+        for (label, url) in icon_credits {
+            credits_col = credits_col.push(credit_link(p, label, url));
+        }
+    }
+
+    let mono = state.mono_font;
+    let general_shortcuts: &[(&str, &[&str])] = &[
+        ("Focus search bar", &["Ctrl + F"]),
+        ("Toggle or focus Console", &["Ctrl + `"]),
+        ("Undo change", &["Ctrl + Z"]),
+        ("Redo change", &["Ctrl + Y", "Ctrl + Shift + Z"]),
+        ("Cancel active modal, menu, or reorder", &["Esc"]),
+    ];
+    let editor_shortcuts: &[(&str, &[&str])] = &[
+        ("Save raw Markdown edits", &["Ctrl + S"]),
+        ("Duplicate line (Raw view)", &["Ctrl + Shift + D"]),
+        ("Delete line (Raw view)", &["Ctrl + Shift + K"]),
+        ("Move line up or down (Raw view)", &["Alt + Up / Down"]),
+        ("Indent / Outdent line (Raw view)", &["Tab", "Shift + Tab"]),
+    ];
+    let shortcuts_col = column![
+        column![
+            text("Keyboard Shortcuts").size(15).color(p.text),
+            text("App & Editor shortcuts").size(11.5).color(p.dim),
+        ]
+        .spacing(2),
+        row![
+            shortcut_group_col(p, mono, "GENERAL", general_shortcuts),
+            shortcut_group_col(p, mono, "RAW EDITOR", editor_shortcuts),
+        ]
+        .spacing(32)
+        .width(Length::Fill)
+        .align_y(Vertical::Top),
+    ]
+    .spacing(12);
+
+    let deps_card = view_settings_dependencies_card(state, p);
+
+    let sync_card = settings_section_card(
+        p,
+        "Sync & Downloads",
+        column![
+            setting_dropdown_row(
+                p,
+                "Sync interval",
+                "How often automatic background sync checks playlists for new tracks (10 min minimum protects against rate limits).",
+                &[
+                    "10 minutes (Minimum Safe)",
+                    "15 minutes",
+                    "30 minutes (Default)",
+                    "60 minutes",
+                    "120 minutes",
+                ],
+                Some(match s.sync_interval.trim().parse::<u64>().unwrap_or(30) {
+                    ..=10 => "10 minutes (Minimum Safe)",
+                    11..=20 => "15 minutes",
+                    21..=45 => "30 minutes (Default)",
+                    46..=90 => "60 minutes",
+                    _ => "120 minutes",
+                }),
+                |chosen| {
+                    let mins = match chosen {
+                        "10 minutes (Minimum Safe)" => "10",
+                        "15 minutes" => "15",
+                        "60 minutes" => "60",
+                        "120 minutes" => "120",
+                        _ => "30",
+                    };
+                    Message::EditInterval(mins.to_string())
+                },
+            ),
+            setting_dropdown_row(
+                p,
+                "Download threads",
+                "Parallel yt-dlp workers during sync (1 = lowest CPU/RAM/network, 2 = balanced default, 3-4 = faster downloads but higher YouTube rate-limit risk).",
+                &[
+                    "1 (Low Usage)",
+                    "2 (Balanced - Default)",
+                    "3 (Fast)",
+                    "4 (Max Speed)",
+                ],
+                Some(match s.download_concurrency {
+                    1 => "1 (Low Usage)",
+                    3 => "3 (Fast)",
+                    4 => "4 (Max Speed)",
+                    _ => "2 (Balanced - Default)",
+                }),
+                |chosen| {
+                    let mapped = match chosen {
+                        "1 (Low Usage)" => 1,
+                        "3 (Fast)" => 3,
+                        "4 (Max Speed)" => 4,
+                        _ => 2,
+                    };
+                    Message::EditConcurrency(mapped)
+                },
+            ),
+            setting_dropdown_row(
+                p,
+                "Archive tracks",
+                "Keep deleted or missing remote tracks marked ARCHIVED in their section instead of removing them.",
+                &["True", "False"],
+                Some(if s.archive_missing { "True" } else { "False" }),
+                |chosen| Message::ToggleArchiveMissing(chosen == "True"),
+            ),
+            setting_dropdown_row(
+                p,
+                "Browser for YouTube login",
+                "Uses unauthenticated access first, switching to Firefox automatically whenever Firefox is installed.",
+                &["Automatic", "Firefox"],
+                Some(match s.cookies_browser.trim().to_ascii_lowercase().as_str() {
+                    "firefox" => "Firefox",
+                    _ => "Automatic",
+                }),
+                |chosen| {
+                    let mapped = if chosen == "Firefox" { "firefox" } else { "auto" };
+                    Message::EditBrowser(mapped.to_string())
+                },
+            ),
+        ]
+        .spacing(14),
+    );
+
+    let paths_card = settings_section_card(
+        p,
+        "Paths & Tools",
+        column![
+            setting_row(
+                p,
+                "Downloads folder",
+                "Where downloaded .opus audio files and .m3u8 playlists are saved.",
+                "",
+                &s.downloads_dir,
+                Some((
+                    &state.icons.folder,
+                    Message::OpenPath(std::path::PathBuf::from(s.downloads_dir.trim())),
+                )),
+                Message::EditDownloadsDir,
+            ),
+            setting_row(
+                p,
+                "Playlists .md folder",
+                "Default folder where Markdown playlist files are created.",
+                "",
+                &s.playlists_dir,
+                Some((
+                    &state.icons.folder,
+                    Message::OpenPath(std::path::PathBuf::from(s.playlists_dir.trim())),
+                )),
+                Message::EditPlaylistsDir,
+            ),
+            setting_row(
+                p,
+                "yt-dlp path",
+                "Executable used to fetch playlist info and audio (auto-detected on PATH when available).",
+                "[Installed on System PATH]",
+                &s.ytdlp_path,
+                Some((
+                    &state.icons.folder,
+                    Message::OpenToolPath(s.ytdlp_path.clone()),
+                )),
+                Message::EditYtdlp,
+            ),
+            setting_row(
+                p,
+                "ffmpeg path",
+                "Audio converter used to remux downloaded streams to .opus (auto-detected on PATH when available).",
+                "[Installed on System PATH]",
+                &s.ffmpeg_path,
+                Some((
+                    &state.icons.folder,
+                    Message::OpenToolPath(s.ffmpeg_path.clone()),
+                )),
+                Message::EditFfmpeg,
+            ),
+        ]
+        .spacing(14),
+    );
+
+    let personalization_card = settings_section_card(
+        p,
+        "Personalization",
+        column![
+            setting_dropdown_row(
+                p,
+                "Appearance",
+                "Choose Light or Dark theme for the desktop interface.",
+                &["Dark", "Light"],
+                Some(if s.light_mode { "Light" } else { "Dark" }),
+                |chosen| Message::ToggleLightMode(chosen == "Light"),
+            ),
+            setting_dropdown_row(
+                p,
+                "Console opens in",
+                "Choose how the sidebar Console opens: docked at the bottom (drag its header to pop into a separate window), a separate window, or your system terminal.",
+                &["In-App Dock", "Separate Window", "System Terminal"],
+                Some(match s.console_mode.as_str() {
+                    "window" => "Separate Window",
+                    "terminal" => "System Terminal",
+                    _ => "In-App Dock",
+                }),
+                |chosen| {
+                    let mapped = match chosen {
+                        "Separate Window" => "window",
+                        "System Terminal" => "terminal",
+                        _ => "in_app",
+                    };
+                    Message::EditConsoleMode(mapped.to_string())
+                },
+            ),
+        ]
+        .spacing(14),
+    );
+
+    let form = column![
+        deps_card,
+        sync_card,
+        paths_card,
+        personalization_card,
+        container(shortcuts_col)
+            .width(Length::Fill)
+            .padding(16)
+            .style(move |_| style::panel(p, p.tray_bg, 10.0)),
+        container(credits_col)
+            .width(Length::Fill)
+            .padding(16)
+            .style(move |_| style::panel(p, p.tray_bg, 10.0)),
+    ]
+    .spacing(16)
+    .padding(Padding {
+        top: 0.0,
+        right: 12.0,
+        bottom: 14.0,
+        left: 0.0,
+    });
+
+    let body = scrollable(form)
+        .id(state.settings_scroll_id.clone())
+        .on_scroll(|vp| {
+            Message::Scrolled(super::ScrollTarget::Settings, vp.absolute_offset().y)
+        })
+        .height(Length::Fill)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new().width(6).scroller_width(6),
+        ))
+        .style(move |t, st| style::clean_scrollbar(p, t, st));
+
+    container(column![header, body].spacing(18).height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 22.0,
+            right: 26.0,
+            bottom: 0.0,
+            left: 26.0,
+        })
+        .into()
+}
+
+fn credit_link<'a>(p: style::Palette, label: &'a str, url: &'a str) -> Element<'a, Message> {
+    button(text(label).size(12).color(p.muted))
+        .padding([2, 0])
+        .on_press(Message::OpenUrl(url.to_string()))
+        .style(move |_, s| style::flat_link_button(p, matches!(s, button::Status::Hovered)))
+        .into()
+}
+
+fn setting_row<'a>(
+    p: style::Palette,
+    label: &'a str,
+    description: &'a str,
+    placeholder: &'a str,
+    val: &'a str,
+    folder_btn: Option<(&'a svg::Handle, Message)>,
+    on_change: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
+    let icon_slot: Element<'a, Message> = match folder_btn {
+        Some((icon, msg)) => button(super::tint_svg(icon, 15.0, p.text))
+            .width(34)
+            .padding([7, 9])
+            .on_press(msg)
+            .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered)))
+            .into(),
+        None => space().width(34).into(),
+    };
+
+    // Keep description aligned cleanly beneath the pill: 190 (label) + 10 (spacing) + 34 (icon) + 10 (spacing) = 244px.
+    let input_row = row![
+        text(label).size(13).color(p.text).width(190),
+        icon_slot,
+        text_input(placeholder, val)
+            .on_input(on_change)
+            .padding([6, 10])
+            .size(13)
+            .width(Length::Fill)
+            .style(move |_, s| style::search_input(p, s)),
+    ]
+    .spacing(10)
+    .align_y(Vertical::Center);
+
+    column![
+        input_row,
+        row![
+            space().width(244),
+            text(description).size(11).color(p.dim),
+        ],
+    ]
+    .spacing(3)
+    .into()
+}
+
+fn setting_dropdown_row<'a, T: ToString + PartialEq + Clone + 'a>(
+    p: style::Palette,
+    label: &'a str,
+    description: &'a str,
+    options: &'a [T],
+    selected: Option<T>,
+    on_select: impl Fn(T) -> Message + 'a,
+) -> Element<'a, Message> {
+    let input_row = row![
+        text(label).size(13).color(p.text).width(190),
+        space().width(34),
+        pick_list(options, selected, on_select)
+            .padding([6, 10])
+            .text_size(13)
+            .width(Length::Fill)
+            .style(move |_, s| style::dropdown_style(p, s))
+            .menu_style(move |_| style::dropdown_menu_style(p)),
+    ]
+    .spacing(10)
+    .align_y(Vertical::Center);
+
+    column![
+        input_row,
+        row![
+            space().width(244),
+            text(description).size(11).color(p.dim),
+        ],
+    ]
+    .spacing(3)
+    .into()
+}
+
+fn shortcut_group_col<'a>(
+    p: style::Palette,
+    mono: iced::Font,
+    title: &'a str,
+    items: &[(&'a str, &[&'a str])],
+) -> Element<'a, Message> {
+    let mut col = column![text(title).size(10.5).color(p.dim)].spacing(6);
+    for (idx, (desc, keys)) in items.iter().enumerate() {
+        if idx > 0 {
+            col = col.push(rule::horizontal(1).style(move |_| style::divider_rule(p)));
+        }
+        let mut key_row = Row::new().spacing(5).align_y(Vertical::Center);
+        for (k_idx, key_label) in keys.iter().enumerate() {
+            if k_idx > 0 {
+                key_row = key_row.push(text("/").size(11).color(p.dim));
+            }
+            key_row = key_row.push(
+                container(
+                    text(*key_label)
+                        .size(11)
+                        .font(mono)
+                        .color(p.text)
+                        .wrapping(text::Wrapping::None),
+                )
+                .padding([2, 7])
+                .style(move |_| style::panel(p, p.console_dark_bg, 4.0)),
+            );
+        }
+        col = col.push(
+            row![
+                text(*desc).size(12).color(p.muted).width(Length::Fill),
+                key_row,
+            ]
+            .spacing(10)
+            .padding([3, 0])
+            .align_y(Vertical::Center),
+        );
+    }
+    col.width(Length::FillPortion(1)).into()
+}
+
+fn settings_section_card<'a>(
+    p: style::Palette,
+    title: &'a str,
+    body: Column<'a, Message>,
+) -> Element<'a, Message> {
+    container(
+        column![
+            text(title).size(15).color(p.text),
+            rule::horizontal(1).style(move |_| style::divider_rule(p)),
+            body,
+        ]
+        .spacing(12),
+    )
+    .width(Length::Fill)
+    .padding(16)
+    .style(move |_| style::panel(p, p.tray_bg, 10.0))
+    .into()
+}
+
+fn view_settings_dependencies_card<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+) -> Element<'a, Message> {
+    let r = &state.tool_report;
+    let subtitle = if r.ytdlp.is_none() || r.ffmpeg.is_none() {
+        "Required tools are missing. Download them here or point to custom executables below."
+    } else if r.firefox.is_none() {
+        "Required tools are ready. Firefox is recommended for signed-in YouTube cookies."
+    } else {
+        "All required and recommended dependencies are installed."
+    };
+
+    let mut content = column![
+        column![
+            text("Dependencies").size(15).color(p.text),
+            text(subtitle).size(11.5).color(p.dim),
+        ]
+        .spacing(2),
+        rule::horizontal(1).style(move |_| style::divider_rule(p)),
+        view_deps_list(state, p),
+        view_deps_actions(state, p, false),
+    ]
+    .spacing(10);
+
+    if let Some(status) = &state.deps_status {
+        content = content.push(text(status).size(12).color(p.yellow_text));
+    }
+    if let Some(err) = &state.deps_error {
+        content = content.push(text(err).size(12).color(p.red_text));
+    }
+
+    container(content)
+        .width(Length::Fill)
+        .padding(16)
+        .style(move |_| style::panel(p, p.tray_bg, 10.0))
+        .into()
+}
+
+pub fn view_missing_dependencies_page<'a>(state: &'a AppState) -> Element<'a, Message> {
+    let p = style::palette(state.settings.light_mode);
+    let r = &state.tool_report;
+    let missing_required = r.ytdlp.is_none() || r.ffmpeg.is_none();
+
+    let subtitle = if missing_required {
+        "yt-dlp and ffmpeg are required to fetch playlists and convert audio. Firefox is recommended for YouTube cookie authentication."
+    } else {
+        "Required tools are ready. Firefox is recommended so yt-dlp can read signed-in YouTube cookies reliably."
+    };
+
+    let deps_list = container(view_deps_list(state, p))
+        .width(440)
+        .padding([12, 14])
+        .style(move |_| style::panel(p, p.tray_bg, 10.0));
+
+    let mut card = column![
+        text(":(").size(52).color(p.text),
+        text("Missing dependencies").size(20).color(p.text),
+        container(text(subtitle).size(12).color(p.muted).align_x(Horizontal::Center))
+            .max_width(440),
+        deps_list,
+        view_deps_actions(state, p, true),
+    ]
+    .spacing(12)
+    .align_x(Horizontal::Center);
+
+    if let Some(status) = &state.deps_status {
+        card = card.push(text(status).size(12).color(p.yellow_text));
+    }
+    if let Some(err) = &state.deps_error {
+        card = card.push(
+            container(text(err).size(12).color(p.red_text).align_x(Horizontal::Center))
+                .max_width(460),
+        );
+    }
+
+    container(card)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .padding(24)
+        .style(move |_| style::pane_bg(p.main_bg))
+        .into()
+}
+
+fn view_deps_list<'a>(state: &'a AppState, p: style::Palette) -> Element<'a, Message> {
+    let r = &state.tool_report;
+    column![
+        dep_status_row(
+            p,
+            "yt-dlp",
+            "Required · Fetch playlists & audio",
+            &state.icons.ytdlp,
+            "https://github.com/yt-dlp/yt-dlp/releases",
+            r.ytdlp.is_some(),
+            true,
+        ),
+        rule::horizontal(1).style(move |_| style::divider_rule(p)),
+        dep_status_row(
+            p,
+            "ffmpeg",
+            "Required · Convert audio to .opus",
+            &state.icons.ffmpeg,
+            "https://ffmpeg.org/download.html",
+            r.ffmpeg.is_some(),
+            true,
+        ),
+        rule::horizontal(1).style(move |_| style::divider_rule(p)),
+        dep_status_row(
+            p,
+            "Firefox",
+            "Recommended · Signed-in YouTube cookies",
+            &state.icons.firefox,
+            "https://www.mozilla.org/firefox/new/",
+            r.firefox.is_some(),
+            false,
+        ),
+    ]
+    .spacing(8)
+    .into()
+}
+
+fn view_deps_actions<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    onboarding: bool,
+) -> Element<'a, Message> {
+    let r = &state.tool_report;
+    let missing_required = r.ytdlp.is_none() || r.ffmpeg.is_none();
+    let missing_firefox = r.firefox.is_none();
+    let busy = state.installing_deps || state.installing_firefox;
+    let mut actions = Row::new().spacing(10).align_y(Vertical::Center);
+
+    if missing_required {
+        let label = if state.installing_deps {
+            "Downloading..."
+        } else {
+            "Download Dependencies"
+        };
+        actions = actions.push(
+            button(
+                row![
+                    super::tint_svg(&state.icons.reload, 14.0, p.primary_text),
+                    text(label).size(12.5).color(p.primary_text),
+                ]
+                .spacing(7)
+                .align_y(Vertical::Center),
+            )
+            .padding([8, 16])
+            .on_press_maybe((!busy).then_some(Message::InstallRequiredDeps))
+            .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
+        );
+    }
+
+    if missing_firefox {
+        let label = if state.installing_firefox {
+            "Downloading Firefox..."
+        } else {
+            "Install Firefox"
+        };
+        actions = actions.push(
+            button(text(label).size(12.5).color(if missing_required {
+                p.text
+            } else {
+                p.primary_text
+            }))
+            .padding([8, 16])
+            .on_press_maybe((!busy).then_some(Message::InstallFirefox))
+            .style(move |_, s| {
+                let hov = matches!(s, button::Status::Hovered);
+                if missing_required {
+                    style::soft_button(p, hov)
+                } else {
+                    style::primary_button(p, hov)
+                }
+            }),
+        );
+    }
+
+    actions = actions.push(
+        button(text("Refresh").size(12).color(p.muted))
+            .padding([8, 12])
+            .on_press_maybe((!busy).then_some(Message::RecheckDeps))
+            .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+    );
+
+    if onboarding {
+        if missing_required {
+            actions = actions.push(
+                button(text("Open Settings").size(12).color(p.muted))
+                    .padding([8, 12])
+                    .on_press(Message::SelectPage(NavPage::Settings))
+                    .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+            );
+        } else {
+            actions = actions.push(
+                button(text("Continue without Firefox").size(12).color(p.muted))
+                    .padding([8, 12])
+                    .on_press(Message::DismissDepsPrompt)
+                    .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+            );
+        }
+    }
+
+    actions.into()
+}
+
+fn dep_status_row<'a>(
+    p: style::Palette,
+    name: &'a str,
+    desc: &'a str,
+    logo: &'a svg::Handle,
+    download_url: &'a str,
+    ready: bool,
+    required: bool,
+) -> Element<'a, Message> {
+    let (badge_text, badge_color) = if ready {
+        ("Installed", p.green_text)
+    } else if required {
+        ("Missing", p.red_text)
+    } else {
+        ("Missing", p.yellow_text)
+    };
+
+    let lead_icon: Element<'a, Message> = button(
+        container(
+            svg(logo.clone())
+                .width(18)
+                .height(18)
+                .content_fit(ContentFit::Contain),
+        )
+        .width(22)
+        .center_x(22),
+    )
+    .padding(2)
+    .on_press(Message::OpenUrl(download_url.to_string()))
+    .style(move |_, s| style::flat_link_button(p, matches!(s, button::Status::Hovered)))
+    .into();
+
+    row![
+        lead_icon,
+        column![
+            text(name).size(13).color(p.text),
+            text(desc).size(11).color(p.dim),
+        ]
+        .spacing(1)
+        .width(Length::Fill),
+        text(badge_text).size(12).color(badge_color),
+    ]
+    .spacing(10)
+    .align_y(Vertical::Center)
+    .into()
+}

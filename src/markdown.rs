@@ -1,0 +1,679 @@
+//! Parses and serializes playlist `.md` files and generates `.m3u8` playlists.
+
+use crate::config::sanitize_name;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+/// Parsed representation of a playlist `.md` file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaylistDoc {
+    pub title: String,
+    pub url: String,
+    pub root_tracks: Vec<Track>,
+    pub sections: Vec<Section>,
+}
+
+impl PlaylistDoc {
+    /// Returns every track across root and all subsections in document order.
+    pub fn all_tracks(&self) -> Vec<&Track> {
+        self.root_tracks
+            .iter()
+            .chain(self.sections.iter().flat_map(|s| s.tracks.iter()))
+            .collect()
+    }
+}
+
+/// A `##`, `###`, etc. sub-playlist inside a Markdown file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    pub level: usize,
+    pub title: String,
+    pub url: Option<String>,
+    pub tracks: Vec<Track>,
+}
+
+/// One track entry (`* [Title](url) | Uploader`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Track {
+    pub id: String,
+    pub title: String,
+    pub uploader: String,
+    pub archived: bool,
+}
+
+/// Minimal track info returned by a remote playlist fetch before syncing `.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteTrack {
+    pub id: String,
+    pub title: String,
+    pub uploader: String,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SyncDiff {
+    pub added: usize,
+    pub archived: usize,
+    pub removed: usize,
+}
+
+/// Parses Markdown text into a `PlaylistDoc`.
+pub fn parse(text: &str, fallback_title: &str, fallback_url: &str) -> PlaylistDoc {
+    let mut doc = PlaylistDoc {
+        title: fallback_title.to_string(),
+        url: fallback_url.to_string(),
+        root_tracks: Vec::new(),
+        sections: Vec::new(),
+    };
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim_start_matches('\u{feff}').trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        if line.starts_with('#') {
+            let level = line.chars().take_while(|&c| c == '#').count();
+            let rest = line[level..].trim();
+            if rest.is_empty() {
+                continue;
+            }
+            let (title, url) = parse_header_link(rest);
+            if level == 1 {
+                doc.title = title;
+                if let Some(u) = url {
+                    doc.url = u;
+                }
+            } else {
+                doc.sections.push(Section {
+                    level,
+                    title,
+                    url,
+                    tracks: Vec::new(),
+                });
+            }
+            continue;
+        }
+
+        if let Some(track) = parse_track_line(line) {
+            if let Some(sec) = doc.sections.last_mut() {
+                sec.tracks.push(track);
+            } else {
+                doc.root_tracks.push(track);
+            }
+        }
+    }
+
+    doc
+}
+
+/// Serializes `doc` back to canonical Markdown (`#` root, `##` sections, `* [Title](url) | Uploader`).
+pub fn serialize(doc: &PlaylistDoc) -> String {
+    let mut out = String::new();
+    if doc.url.is_empty() {
+        out.push_str(&format!("# {}\n", doc.title));
+    } else {
+        out.push_str(&format!("# [{}]({})\n", doc.title, doc.url));
+    }
+
+    for track in &doc.root_tracks {
+        out.push_str(&format_track_line(track));
+        out.push('\n');
+    }
+
+    for sec in &doc.sections {
+        out.push('\n');
+        let hashes = "#".repeat(sec.level.max(2));
+        match &sec.url {
+            Some(url) if !url.is_empty() => out.push_str(&format!("{hashes} [{}]({url})\n", sec.title)),
+            _ => out.push_str(&format!("{hashes} {}\n", sec.title)),
+        }
+        for track in &sec.tracks {
+            out.push_str(&format_track_line(track));
+            out.push('\n');
+        }
+    }
+
+    out
+}
+
+/// Reconciles `doc` against live `remote` using optional `prev_remote_ids` as base.
+/// Unpushed local additions (`!prev_remote_ids`) stay unarchived; unpushed local deletions (`prev_remote_ids`) are not re-added.
+/// New tracks go straight under root if there are no sections yet, or into `## Uncategorized`.
+pub fn apply_remote_sync(
+    doc: &mut PlaylistDoc,
+    remote: &[RemoteTrack],
+    prev_remote_ids: Option<&HashSet<&str>>,
+    archive_missing: bool,
+) -> SyncDiff {
+    let mut diff = SyncDiff::default();
+    let remote_ids: HashSet<&str> = remote.iter().map(|t| t.id.as_str()).collect();
+
+    diff.archived += reconcile_track_list(
+        &mut doc.root_tracks,
+        &remote_ids,
+        prev_remote_ids,
+        archive_missing,
+        &mut diff.removed,
+    );
+    for sec in &mut doc.sections {
+        diff.archived += reconcile_track_list(
+            &mut sec.tracks,
+            &remote_ids,
+            prev_remote_ids,
+            archive_missing,
+            &mut diff.removed,
+        );
+    }
+
+    let mut existing_ids: HashSet<String> = doc.root_tracks.iter().map(|t| t.id.clone()).collect();
+    for sec in &doc.sections {
+        for t in &sec.tracks {
+            existing_ids.insert(t.id.clone());
+        }
+    }
+
+    let new_tracks: Vec<Track> = remote
+        .iter()
+        .filter(|t| {
+            let is_local_pending_delete = prev_remote_ids
+                .is_some_and(|prev| prev.contains(t.id.as_str()));
+            !is_local_pending_delete && existing_ids.insert(t.id.clone())
+        })
+        .map(|t| Track {
+            id: t.id.clone(),
+            title: t.title.clone(),
+            uploader: t.uploader.clone(),
+            archived: false,
+        })
+        .collect();
+
+    if new_tracks.is_empty() {
+        return diff;
+    }
+
+    diff.added = new_tracks.len();
+    if doc.sections.is_empty() {
+        doc.root_tracks.extend(new_tracks);
+    } else if let Some(uncat) = doc
+        .sections
+        .iter_mut()
+        .find(|s| s.title.eq_ignore_ascii_case("Uncategorized"))
+    {
+        uncat.tracks.extend(new_tracks);
+    } else {
+        doc.sections.push(Section {
+            level: 2,
+            title: "Uncategorized".to_string(),
+            url: None,
+            tracks: new_tracks,
+        });
+    }
+
+    diff
+}
+
+fn reconcile_track_list(
+    list: &mut Vec<Track>,
+    remote_ids: &HashSet<&str>,
+    prev_remote_ids: Option<&HashSet<&str>>,
+    archive_missing: bool,
+    removed_count: &mut usize,
+) -> usize {
+    let mut archived_now = 0;
+    let is_local_addition = |id: &str| {
+        prev_remote_ids.is_some_and(|prev| !prev.contains(id))
+    };
+
+    if archive_missing {
+        for t in list.iter_mut() {
+            if !remote_ids.contains(t.id.as_str()) {
+                if !is_local_addition(&t.id) && !t.archived {
+                    t.archived = true;
+                    archived_now += 1;
+                }
+            } else {
+                // clear ARCHIVED if a previously unavailable video returns
+                t.archived = false;
+            }
+        }
+    } else {
+        let before = list.len();
+        list.retain(|t| remote_ids.contains(t.id.as_str()) || is_local_addition(&t.id));
+        *removed_count += before - list.len();
+    }
+    archived_now
+}
+
+/// Writes `.m3u8` files for the root playlist and every sub-playlist section.
+/// Deeper subsections (`###`) are included in their parent (`##`) `.m3u8` automatically.
+/// Tracks without a downloaded file in `downloaded` are skipped.
+pub fn write_m3u8_files(
+    doc: &PlaylistDoc,
+    out_dir: &Path,
+    downloaded: &HashMap<String, PathBuf>,
+) -> Result<Vec<PathBuf>, String> {
+    fs::create_dir_all(out_dir)
+        .map_err(|e| format!("Failed creating m3u8 folder {}: {e}", out_dir.display()))?;
+
+    let mut written = Vec::new();
+
+    let all_tracks = doc.all_tracks();
+    let root_path = out_dir.join(format!("{}.m3u8", sanitize_name(&doc.title)));
+    write_single_m3u8(&root_path, out_dir, &all_tracks, downloaded)?;
+    written.push(root_path);
+
+    // each section gets its own tracks plus any immediately following deeper subsections
+    for (idx, sec) in doc.sections.iter().enumerate() {
+        let mut sec_tracks: Vec<&Track> = sec.tracks.iter().collect();
+        for child in &doc.sections[idx + 1..] {
+            if child.level <= sec.level {
+                break;
+            }
+            sec_tracks.extend(child.tracks.iter());
+        }
+        let sec_path = out_dir.join(format!("{}.m3u8", sanitize_name(&sec.title)));
+        write_single_m3u8(&sec_path, out_dir, &sec_tracks, downloaded)?;
+        written.push(sec_path);
+    }
+
+    Ok(written)
+}
+
+fn write_single_m3u8(
+    file_path: &Path,
+    m3u8_dir: &Path,
+    tracks: &[&Track],
+    downloaded: &HashMap<String, PathBuf>,
+) -> Result<(), String> {
+    let mut lines = vec!["#EXTM3U".to_string()];
+    for t in tracks {
+        let Some(audio_path) = downloaded.get(&t.id) else {
+            continue;
+        };
+        let duration = -1;
+        let label = if t.uploader.is_empty() {
+            t.title.clone()
+        } else {
+            format!("{} - {}", t.uploader, t.title)
+        };
+        lines.push(format!("#EXTINF:{duration},{label}"));
+        let rel = make_relative_path(m3u8_dir, audio_path);
+        lines.push(rel.to_string_lossy().replace('\\', "/"));
+    }
+
+    let mut body = lines.join("\n");
+    body.push('\n');
+    fs::write(file_path, body)
+        .map_err(|e| format!("Failed writing {}: {e}", file_path.display()))
+}
+
+fn make_relative_path(base_dir: &Path, target: &Path) -> PathBuf {
+    let b: Vec<Component<'_>> = base_dir.components().collect();
+    let t: Vec<Component<'_>> = target.components().collect();
+    let common = b.iter().zip(t.iter()).take_while(|(x, y)| x == y).count();
+    if common == 0 {
+        return target.to_path_buf();
+    }
+
+    let mut out = PathBuf::new();
+    for comp in &b[common..] {
+        if matches!(comp, Component::Normal(_)) {
+            out.push("..");
+        }
+    }
+    for comp in &t[common..] {
+        out.push(comp.as_os_str());
+    }
+    out
+}
+
+fn parse_header_link(raw: &str) -> (String, Option<String>) {
+    if raw.starts_with('[') {
+        if let Some(mid) = raw.find("](") {
+            if let Some(end) = raw[mid + 2..].find(')') {
+                let title = raw[1..mid].trim().to_string();
+                let url = raw[mid + 2..mid + 2 + end].trim().to_string();
+                return (title, (!url.is_empty()).then_some(url));
+            }
+        }
+    }
+    (raw.trim().to_string(), None)
+}
+
+fn parse_track_line(line: &str) -> Option<Track> {
+    let rest = line
+        .strip_prefix("* ")
+        .or_else(|| line.strip_prefix("- "))?
+        .trim();
+    if !rest.starts_with('[') {
+        return None;
+    }
+
+    // use rfind("](") so titles containing brackets still split cleanly at the link
+    let mid = rest.rfind("](")?;
+    let title = rest[1..mid].trim().to_string();
+    let after_link = &rest[mid + 2..];
+    let end_paren = after_link.find(')')?;
+    let url = &after_link[..end_paren];
+    let id = extract_video_id(url)?;
+
+    let mut tail = after_link[end_paren + 1..].trim();
+    let archived = tail.contains("`ARCHIVED`");
+    if let Some(stripped) = tail.strip_prefix('|') {
+        tail = stripped.trim();
+    }
+    let uploader = tail.replace("`ARCHIVED`", "").trim().to_string();
+
+    Some(Track {
+        id,
+        title,
+        uploader,
+        archived,
+    })
+}
+
+fn format_track_line(track: &Track) -> String {
+    let mut line = format!("* [{}](https://youtu.be/{})", track.title, track.id);
+    if !track.uploader.is_empty() {
+        line.push_str(&format!(" | {}", track.uploader));
+    }
+    if track.archived {
+        line.push_str(" `ARCHIVED`");
+    }
+    line
+}
+
+/// Inserts `track` at `item_idx` in root or the given section.
+pub fn insert_track_at(
+    doc: &mut PlaylistDoc,
+    section_idx: Option<usize>,
+    item_idx: usize,
+    track: Track,
+) {
+    match section_idx {
+        None => {
+            let pos = item_idx.min(doc.root_tracks.len());
+            doc.root_tracks.insert(pos, track);
+        }
+        Some(idx) => {
+            if let Some(sec) = doc.sections.get_mut(idx) {
+                let pos = item_idx.min(sec.tracks.len());
+                sec.tracks.insert(pos, track);
+            }
+        }
+    }
+}
+
+/// Removes and returns the track at `item_idx` in root or the given section.
+pub fn remove_track_at(
+    doc: &mut PlaylistDoc,
+    section_idx: Option<usize>,
+    item_idx: usize,
+) -> Option<Track> {
+    let list = match section_idx {
+        None => &mut doc.root_tracks,
+        Some(idx) => &mut doc.sections.get_mut(idx)?.tracks,
+    };
+    (item_idx < list.len()).then(|| list.remove(item_idx))
+}
+
+/// Moves a track from `(src_sec, src_idx)` to insertion index `(dst_sec, dst_idx)`.
+pub fn move_track_at(
+    doc: &mut PlaylistDoc,
+    src_sec: Option<usize>,
+    src_idx: usize,
+    dst_sec: Option<usize>,
+    dst_idx: usize,
+) -> bool {
+    if src_sec == dst_sec && (dst_idx == src_idx || dst_idx == src_idx + 1) {
+        return false;
+    }
+    let Some(track) = remove_track_at(doc, src_sec, src_idx) else {
+        return false;
+    };
+    let adjusted_idx = if src_sec == dst_sec && src_idx < dst_idx {
+        dst_idx.saturating_sub(1)
+    } else {
+        dst_idx
+    };
+    insert_track_at(doc, dst_sec, adjusted_idx, track);
+    true
+}
+
+/// Accepts either a raw video ID or a full watch/short URL and returns the extracted ID.
+pub fn parse_song_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(id) = extract_video_id(trimmed) {
+        return Some(id);
+    }
+    if let Some(pos) = trimmed.find("/shorts/") {
+        let id = trimmed[pos + 8..].split(['?', '&', '/']).next()?.trim();
+        if !id.is_empty() {
+            return Some(id.to_string());
+        }
+    }
+    if !trimmed.contains(['/', '?', '&', ' ', ':'])
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Some(trimmed.to_string());
+    }
+    None
+}
+
+fn extract_video_id(url: &str) -> Option<String> {
+    if let Some(pos) = url.find("youtu.be/") {
+        let id = url[pos + 9..].split(['?', '&', '/']).next()?.trim();
+        if !id.is_empty() {
+            return Some(id.to_string());
+        }
+    }
+    if let Some(pos) = url.find("v=") {
+        let id = url[pos + 2..].split(['&', '#']).next()?.trim();
+        if !id.is_empty() {
+            return Some(id.to_string());
+        }
+    }
+    None
+}
+
+/// Extracts `list=<id>` from a playlist URL.
+pub fn extract_playlist_id(url: &str) -> Option<String> {
+    if let Some(pos) = url.find("list=") {
+        let id = url[pos + 5..].split(['&', '#']).next()?.trim();
+        if !id.is_empty() {
+            return Some(id.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+
+    #[test]
+    fn parses_nested_sections_archived_and_roundtrips() {
+        let input = "\
+# [Sample Mix](https://example.com/playlist?list=TEST_01)
+* [Root Track](https://youtu.be/test_vid_001) | Artist One
+
+## Genre A
+* [Track [Remix]](https://youtu.be/test_vid_002) | Artist Two `ARCHIVED`
+
+### Subgenre A1
+* [Nested Track](https://youtu.be/test_vid_003) | Artist Three
+";
+        let doc = parse(input, "Fallback", "");
+        assert_eq!(doc.title, "Sample Mix");
+        assert_eq!(doc.root_tracks.len(), 1);
+        assert_eq!(doc.sections.len(), 2);
+        assert_eq!(doc.sections[0].tracks[0].title, "Track [Remix]");
+        assert!(doc.sections[0].tracks[0].archived);
+        assert_eq!(doc.sections[1].level, 3);
+        assert_eq!(serialize(&doc), input);
+    }
+
+    #[test]
+    fn sync_adds_to_uncategorized_when_sections_exist_and_archives_missing() {
+        let input = "\
+# [Sample Mix](https://example.com/playlist?list=TEST_01)
+
+## Genre A
+* [Track One](https://youtu.be/test_vid_001) | Artist A
+* [Gone Track](https://youtu.be/test_vid_002) | Artist B
+";
+        let mut doc = parse(input, "Sample Mix", "");
+        let remote = vec![
+            RemoteTrack {
+                id: "test_vid_001".to_string(),
+                title: "Track One".to_string(),
+                uploader: "Artist A".to_string(),
+            },
+            RemoteTrack {
+                id: "test_vid_003".to_string(),
+                title: "Fresh Track".to_string(),
+                uploader: "Artist C".to_string(),
+            },
+        ];
+
+        let diff = apply_remote_sync(&mut doc, &remote, None, true);
+        assert_eq!(
+            diff,
+            SyncDiff {
+                added: 1,
+                archived: 1,
+                removed: 0
+            }
+        );
+        assert!(doc.sections[0].tracks[1].archived);
+        assert_eq!(doc.sections[1].title, "Uncategorized");
+        assert_eq!(doc.sections[1].tracks[0].id, "test_vid_003");
+    }
+
+    #[test]
+    fn writes_hierarchical_m3u8_and_skips_undownloaded() {
+        let input = "\
+# [Hip-Hop](https://example.com/playlist?list=TEST_01)
+
+## Artist A
+* [Song One](https://youtu.be/test_vid_001) | Artist A
+
+### Album Alpha
+* [Song Two](https://youtu.be/test_vid_002) | Artist A
+* [Missing Song](https://youtu.be/test_vid_003) | Artist A
+";
+        let doc = parse(input, "Hip-Hop", "");
+        let tmp = env::temp_dir().join(format!("ypm_m3u8_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let out_dir = tmp.join("m3u8");
+        let dl_dir = tmp.join("downloads");
+
+        let mut downloaded = HashMap::new();
+        downloaded.insert("test_vid_001".to_string(), dl_dir.join("song1.opus"));
+        downloaded.insert("test_vid_002".to_string(), dl_dir.join("song2.opus"));
+
+        let files = write_m3u8_files(&doc, &out_dir, &downloaded).expect("write m3u8");
+        assert_eq!(files.len(), 3);
+
+        let artist_m3u8 = fs::read_to_string(out_dir.join("Artist A.m3u8")).unwrap();
+        assert!(artist_m3u8.contains("../downloads/song1.opus"));
+        assert!(artist_m3u8.contains("../downloads/song2.opus"));
+        assert!(!artist_m3u8.contains("Missing Song"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extracts_playlist_and_video_ids() {
+        assert_eq!(
+            extract_playlist_id("https://example.com/playlist?list=PL_TEST_01&si=abc"),
+            Some("PL_TEST_01".to_string())
+        );
+        assert_eq!(
+            extract_video_id("https://example.com/watch?v=test_vid_009&t=10s"),
+            Some("test_vid_009".to_string())
+        );
+        assert_eq!(
+            parse_song_id("test_vid_010"),
+            Some("test_vid_010".to_string())
+        );
+        assert_eq!(
+            parse_song_id("https://example.com/shorts/test_vid_011?feature=share"),
+            Some("test_vid_011".to_string())
+        );
+        assert_eq!(parse_song_id("not a valid id!"), None);
+    }
+
+    #[test]
+    fn inserts_track_into_section_at_index() {
+        let mut doc = parse(
+            "# Mix\n\n## Alpha\n* [First](https://youtu.be/test_vid_001)\n* [Third](https://youtu.be/test_vid_003)\n",
+            "Mix",
+            "",
+        );
+        insert_track_at(
+            &mut doc,
+            Some(0),
+            1,
+            Track {
+                id: "test_vid_002".to_string(),
+                title: "Second".to_string(),
+                uploader: "Artist".to_string(),
+                archived: false,
+            },
+        );
+        assert_eq!(doc.sections[0].tracks[1].id, "test_vid_002");
+    }
+
+    #[test]
+    fn moves_and_removes_tracks_by_coordinates() {
+        let mut doc = parse(
+            "# Mix\n\n## A\n* [One](https://youtu.be/v1)\n* [Two](https://youtu.be/v2)\n* [Three](https://youtu.be/v3)\n\n## B\n* [Four](https://youtu.be/v4)\n",
+            "Mix",
+            "",
+        );
+        // Move "One" after "Three" inside section A
+        assert!(move_track_at(&mut doc, Some(0), 0, Some(0), 3));
+        assert_eq!(doc.sections[0].tracks[0].id, "v2");
+        assert_eq!(doc.sections[0].tracks[2].id, "v1");
+
+        // Move "Three" (now idx 1 in A) to start of section B
+        assert!(move_track_at(&mut doc, Some(0), 1, Some(1), 0));
+        assert_eq!(doc.sections[1].tracks[0].id, "v3");
+
+        let removed = remove_track_at(&mut doc, Some(1), 0).unwrap();
+        assert_eq!(removed.id, "v3");
+    }
+
+    #[test]
+    fn three_way_sync_preserves_unpushed_local_edits() {
+        let mut doc = parse(
+            "# Mix\n\n## A\n* [Keep](https://youtu.be/v1)\n* [LocalAdd](https://youtu.be/v_local)\n",
+            "Mix",
+            "",
+        );
+        // Base remote had v1 and v_deleted (user deleted v_deleted locally before pushing).
+        let base: HashSet<&str> = ["v1", "v_deleted"].into_iter().collect();
+        // Remote now has v1, v_deleted, plus a new remote track v_remote.
+        let remote = vec![
+            RemoteTrack { id: "v1".into(), title: "Keep".into(), uploader: String::new() },
+            RemoteTrack { id: "v_deleted".into(), title: "Del".into(), uploader: String::new() },
+            RemoteTrack { id: "v_remote".into(), title: "Remote".into(), uploader: String::new() },
+        ];
+        let diff = apply_remote_sync(&mut doc, &remote, Some(&base), true);
+        assert_eq!(diff.archived, 0);
+        assert_eq!(diff.added, 1);
+        assert!(!doc.sections[0].tracks[1].archived);
+        let ids: Vec<String> = doc.all_tracks().into_iter().map(|t| t.id.clone()).collect();
+        assert!(ids.contains(&"v_local".to_string()));
+        assert!(ids.contains(&"v_remote".to_string()));
+        assert!(!ids.contains(&"v_deleted".to_string()));
+    }
+}

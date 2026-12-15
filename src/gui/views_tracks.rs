@@ -1,0 +1,2348 @@
+//! Playlist workspace: sections pane, track list/grid, hover `+` Add Song modal, and Raw editor.
+
+use super::highlight::{MarkdownHighlighter, PushDiffHighlighter, PushDiffSettings};
+use super::persist::StatusFilter;
+use super::style;
+use super::views;
+use super::views_home;
+use super::{AppState, DragPane, Message, ScrollTarget, TrackLayout, ViewMode};
+use crate::push::{DiffKind, DiffLine};
+use iced::alignment::{Horizontal, Vertical};
+use iced::widget::{
+    Column, Row, button, column, container, image, mouse_area, opaque, row, rule, scrollable,
+    space, stack, text, text_editor, text_input,
+};
+use iced::{Color, ContentFit, Element, Length, Padding, Pixels};
+
+struct TrackEntry<'a> {
+    num: usize,
+    section_idx: Option<usize>,
+    item_idx: usize,
+    sec_name: &'a str,
+    track: &'a crate::markdown::Track,
+}
+
+pub fn view_playlists_workspace(state: &AppState) -> Element<'_, Message> {
+    let p = style::palette(state.settings.light_mode);
+    let Some(pl) = state.playlists.get(state.active_pl) else {
+        return views_home::view_add_playlist_page(state);
+    };
+    if pl.file_missing || !pl.md_path.is_file() {
+        return view_missing_playlist_file(state, p, pl);
+    }
+
+    let sections_raw = view_sections_pane(state, p, pl);
+    let mut sections_ma = mouse_area(sections_raw);
+    if state.moving_track.is_some() {
+        sections_ma = sections_ma.on_press(Message::CancelChangePosition);
+    }
+    let sections_pane: Element<'_, Message> = sections_ma.into();
+    let sec_handle = views::resize_divider(DragPane::Sections, p);
+    let main_pane = view_playlist_main(state, p, pl);
+
+    row![sections_pane, sec_handle, main_pane]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn view_missing_playlist_file<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    pl: &'a super::LoadedPlaylist,
+) -> Element<'a, Message> {
+    let card = column![
+        text(":(").size(52).color(p.text),
+        text("Playlist file not found").size(20).color(p.text),
+        text(format!(
+            "Could not find \"{}\" at {}",
+            pl.name,
+            pl.md_path.display()
+        ))
+        .size(12)
+        .color(p.muted),
+        button(
+            row![
+                super::tint_svg(&state.icons.folder, 15.0, p.primary_text),
+                text("Locate Playlist File").size(12.5).color(p.primary_text),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        )
+        .padding([8, 16])
+        .on_press(Message::PickPlaylistFile)
+        .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
+    ]
+    .spacing(12)
+    .align_x(Horizontal::Center);
+
+    container(card)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .padding(24)
+        .style(move |_| style::pane_bg(p.main_bg))
+        .into()
+}
+
+fn view_sections_pane<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    pl: &'a super::LoadedPlaylist,
+) -> Element<'a, Message> {
+    let total = pl.total_count();
+    let downloaded = pl
+        .doc
+        .all_tracks()
+        .iter()
+        .filter(|t| state.downloaded_ids.contains(&t.id))
+        .count();
+
+    let inner_w = (state.sections_width - 24.0).max(150.0);
+
+    let title_col = container(
+        column![
+            text(&pl.name).size(18).color(p.text),
+            text(format!("{total} tracks · {downloaded} downloaded"))
+                .size(12)
+                .color(p.muted),
+        ]
+        .spacing(3),
+    )
+    .width(Length::Fill)
+    .clip(true);
+
+    let mut top_header_row = Row::new()
+        .push(title_col)
+        .spacing(10)
+        .align_y(Vertical::Center);
+
+    let owner_clean = pl.owner_name.trim();
+    if !owner_clean.is_empty() {
+        let mut owner_row = Row::new().spacing(6).align_y(Vertical::Center);
+        if let Some(av) = &pl.avatar_handle {
+            owner_row = owner_row.push(
+                image(av.clone())
+                    .width(18)
+                    .height(18)
+                    .border_radius(9.0)
+                    .content_fit(ContentFit::Cover),
+            );
+        }
+        let target_url = if !pl.owner_url.trim().is_empty() {
+            pl.owner_url.trim().to_string()
+        } else {
+            channel_search_url(owner_clean)
+        };
+        owner_row = owner_row.push(text(owner_clean).size(12).color(p.text));
+
+        let owner_el: Element<'_, Message> = button(owner_row)
+            .padding([2, 0])
+            .on_press(Message::OpenUrl(target_url))
+            .style(move |_, s| style::flat_link_button(p, matches!(s, button::Status::Hovered)))
+            .into();
+        top_header_row = top_header_row.push(owner_el);
+    }
+
+    let mut header_col = column![top_header_row].spacing(10);
+
+    let tools_toggle = button(
+        row![
+            super::tint_svg(&state.icons.wrench, 14.0, p.text),
+            text("Tools").size(12.5).color(p.text),
+            super::tint_svg(
+                if state.tools_open {
+                    &state.icons.chevron_up
+                } else {
+                    &state.icons.chevron_down
+                },
+                12.0,
+                p.muted,
+            ),
+        ]
+        .spacing(7)
+        .align_y(Vertical::Center),
+    )
+    .width(Length::Fill)
+    .padding([6, 8])
+    .on_press(Message::ToggleTools)
+    .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered)));
+    header_col = header_col.push(tools_toggle);
+
+    if state.tools_open {
+        let sync_btn = || {
+            centered_mgmt_btn(
+                p,
+                Some(&state.icons.sync),
+                "Sync",
+                (!state.busy && !state.updating_ytdlp).then_some(Message::RunSync),
+            )
+        };
+        let ai_btn = || {
+            centered_mgmt_btn(
+                p,
+                Some(&state.icons.ai),
+                "AI-Organize",
+                Some(Message::AiOrganizeNotice),
+            )
+        };
+        let file_btn = || {
+            centered_mgmt_btn(
+                p,
+                Some(&state.icons.folder),
+                "File Location",
+                Some(Message::PickPlaylistFile),
+            )
+        };
+        if inner_w >= 268.0 {
+            header_col = header_col.push(row![sync_btn(), ai_btn(), file_btn()].spacing(6));
+        } else {
+            header_col = header_col.push(
+                column![row![sync_btn(), ai_btn()].spacing(6), file_btn()].spacing(6),
+            );
+        }
+    }
+
+    let header_block = container(header_col).width(Length::Fill).padding(Padding {
+        top: 0.0,
+        right: 10.0,
+        bottom: 0.0,
+        left: 0.0,
+    });
+
+    let sections_toggle = container(
+        button(
+            row![
+                super::tint_svg(&state.icons.sections, 14.0, p.text),
+                text("Sections").size(12.5).color(p.text),
+                text(pl.doc.sections.len().to_string())
+                    .size(11)
+                    .font(state.mono_font)
+                    .color(p.dim),
+                super::tint_svg(
+                    if state.sections_open {
+                        &state.icons.chevron_up
+                    } else {
+                        &state.icons.chevron_down
+                    },
+                    12.0,
+                    p.muted,
+                ),
+            ]
+            .spacing(7)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .padding([6, 8])
+        .on_press(Message::ToggleSections)
+        .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+    )
+    .width(Length::Fill)
+    .padding(Padding {
+        top: 0.0,
+        right: 10.0,
+        bottom: 0.0,
+        left: 0.0,
+    });
+
+    let mut pane_col = column![header_block, sections_toggle]
+        .spacing(10)
+        .height(Length::Fill);
+
+    if state.sections_open {
+        let mut dl_count = 0usize;
+        let mut del_count = 0usize;
+        let mut pend_count = 0usize;
+        let mut arch_count = 0usize;
+        for t in pl.doc.all_tracks() {
+            match track_status(state.downloaded_ids.contains(&t.id), is_track_unavailable(pl, t)) {
+                StatusFilter::Downloaded => dl_count += 1,
+                StatusFilter::Deleted => del_count += 1,
+                StatusFilter::Pending => pend_count += 1,
+                StatusFilter::Archived => arch_count += 1,
+            }
+        }
+
+        let dl_btn = status_filter_btn(
+            state,
+            p,
+            StatusFilter::Downloaded,
+            &state.icons.checkmark,
+            "Downloaded",
+            dl_count,
+        );
+        let del_btn = status_filter_btn(
+            state,
+            p,
+            StatusFilter::Deleted,
+            &state.icons.x,
+            "Unavailable",
+            del_count,
+        );
+        let pend_btn = status_filter_btn(
+            state,
+            p,
+            StatusFilter::Pending,
+            &state.icons.reload,
+            "Pending",
+            pend_count,
+        );
+        let arch_btn = status_filter_btn(
+            state,
+            p,
+            StatusFilter::Archived,
+            &state.icons.archive,
+            "Archived",
+            arch_count,
+        );
+
+        let status_grid = if inner_w >= 256.0 {
+            column![
+                row![dl_btn, del_btn].spacing(6),
+                row![pend_btn, arch_btn].spacing(6),
+            ]
+        } else {
+            column![dl_btn, del_btn, pend_btn, arch_btn]
+        }
+        .spacing(6)
+        .padding(Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 6.0,
+            left: 0.0,
+        });
+
+        let mut sec_list = Column::new().spacing(2).padding(Padding {
+            top: 0.0,
+            right: 10.0,
+            bottom: 12.0,
+            left: 0.0,
+        });
+        sec_list = sec_list.push(status_grid);
+
+        let all_active = state.active_section.is_none() && state.active_status.is_none();
+        sec_list = sec_list.push(section_row_btn(state, p, "All", total, 0, all_active, None));
+
+        for (idx, sec) in pl.doc.sections.iter().enumerate() {
+            let indent = sec.level.saturating_sub(2) * 10;
+            let active = state.active_status.is_none() && state.active_section == Some(idx);
+            sec_list = sec_list.push(section_row_btn(
+                state,
+                p,
+                &sec.title,
+                sec.tracks.len(),
+                indent,
+                active,
+                Some(idx),
+            ));
+        }
+
+        pane_col = pane_col.push(
+            scrollable(sec_list)
+                .id(state.sections_scroll_id.clone())
+                .on_scroll(|vp| {
+                    Message::Scrolled(ScrollTarget::Sections, vp.absolute_offset().y)
+                })
+                .height(Length::Fill)
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new().width(5).scroller_width(5),
+                ))
+                .style(move |t, s| style::clean_scrollbar(p, t, s)),
+        );
+    }
+
+    container(pane_col)
+        .width(state.sections_width)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 16.0,
+            right: 2.0,
+            bottom: 0.0,
+            left: 12.0,
+        })
+        .style(move |_| style::pane_bg(p.main_bg))
+        .into()
+}
+
+fn channel_search_url(name: &str) -> String {
+    let encoded: String = name
+        .bytes()
+        .flat_map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
+                vec![b as char]
+            }
+            b' ' => vec!['+'],
+            other => format!("%{other:02X}").chars().collect(),
+        })
+        .collect();
+    format!("https://www.youtube.com/results?search_query={encoded}&sp=EgIQAg%3D%3D")
+}
+
+fn centered_mgmt_btn<'a>(
+    p: style::Palette,
+    icon: Option<&'a iced::widget::svg::Handle>,
+    label: &'a str,
+    on_press: Option<Message>,
+) -> Element<'a, Message> {
+    let mut inner = Row::new().spacing(5).align_y(Vertical::Center);
+    if let Some(handle) = icon {
+        inner = inner.push(super::tint_svg(handle, 12.0, p.text));
+    }
+    inner = inner.push(
+        text(label)
+            .size(11)
+            .color(p.text)
+            .wrapping(text::Wrapping::None)
+            .align_x(Horizontal::Center),
+    );
+
+    button(
+        container(inner)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .clip(true),
+    )
+    .width(Length::Fill)
+    .height(34)
+    .padding([4, 6])
+    .on_press_maybe(on_press)
+    .style(move |_, s| style::tray_nav_button(p, false, matches!(s, button::Status::Hovered)))
+    .into()
+}
+
+fn section_row_btn<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    title: &'a str,
+    count: usize,
+    indent: usize,
+    active: bool,
+    target: Option<usize>,
+) -> Element<'a, Message> {
+    button(
+        row![
+            space().width(indent as f32),
+            container(
+                text(title)
+                    .size(12.5)
+                    .color(if active { p.text } else { p.muted })
+                    .wrapping(text::Wrapping::None),
+            )
+            .width(Length::Fill)
+            .clip(true),
+            text(count.to_string())
+                .size(11)
+                .font(state.mono_font)
+                .color(if active { p.text } else { p.dim }),
+        ]
+        .spacing(7)
+        .align_y(Vertical::Center),
+    )
+    .width(Length::Fill)
+    .padding([6, 8])
+    .on_press(Message::SelectSection(target))
+    .style(move |_, s| style::nav_button(p, active, matches!(s, button::Status::Hovered)))
+    .into()
+}
+
+fn status_filter_btn<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    filter: StatusFilter,
+    icon: &'a iced::widget::svg::Handle,
+    label: &'a str,
+    count: usize,
+) -> Element<'a, Message> {
+    let active = state.active_status == Some(filter);
+    button(
+        row![
+            super::tint_svg(icon, 12.0, if active { p.text } else { p.muted }),
+            container(
+                text(label)
+                    .size(11.5)
+                    .color(if active { p.text } else { p.muted })
+                    .wrapping(text::Wrapping::None),
+            )
+            .width(Length::Fill)
+            .clip(true),
+            text(count.to_string())
+                .size(10.5)
+                .font(state.mono_font)
+                .color(if active { p.text } else { p.dim }),
+        ]
+        .spacing(6)
+        .align_y(Vertical::Center),
+    )
+    .width(Length::Fill)
+    .padding([6, 8])
+    .on_press(Message::SelectStatusFilter(filter))
+    .style(move |_, s| style::tray_nav_button(p, active, matches!(s, button::Status::Hovered)))
+    .into()
+}
+
+fn view_playlist_main<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    pl: &'a super::LoadedPlaylist,
+) -> Element<'a, Message> {
+    let body: Element<'_, Message> = match state.mode {
+        ViewMode::Visual => view_visual_tracks(state, p, pl),
+        ViewMode::Raw => view_raw_editor(state, p),
+    };
+
+    container(body)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 16.0,
+            right: 18.0,
+            bottom: 0.0,
+            left: 18.0,
+        })
+        .style(move |_| style::pane_bg(p.main_bg))
+        .into()
+}
+
+pub fn layout_icon_btn<'a>(
+    p: style::Palette,
+    icon: &'a iced::widget::svg::Handle,
+    active: bool,
+    msg: Message,
+) -> Element<'a, Message> {
+    button(super::tint_svg(icon, 14.0, if active { p.text } else { p.muted }))
+        .padding([5, 7])
+        .on_press(msg)
+        .style(move |_, s| style::nav_button(p, active, matches!(s, button::Status::Hovered)))
+        .into()
+}
+
+pub fn mode_btn<'a>(
+    p: style::Palette,
+    label: &'a str,
+    active: bool,
+    msg: Message,
+) -> Element<'a, Message> {
+    button(
+        text(label)
+            .size(12)
+            .color(if active { p.text } else { p.muted }),
+    )
+    .padding([4, 9])
+    .on_press(msg)
+    .style(move |_, s| style::nav_button(p, active, matches!(s, button::Status::Hovered)))
+    .into()
+}
+
+fn view_visual_tracks<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    pl: &'a super::LoadedPlaylist,
+) -> Element<'a, Message> {
+    let q = state.query.trim().to_lowercase();
+    let mut matching: Vec<TrackEntry<'a>> = Vec::new();
+    let mut track_num = 0usize;
+
+    let status_matches = |t: &crate::markdown::Track| {
+        let Some(want) = state.active_status else {
+            return true;
+        };
+        track_status(state.downloaded_ids.contains(&t.id), is_track_unavailable(pl, t)) == want
+    };
+
+    let active_sec = if state.active_status.is_some() {
+        None
+    } else {
+        state.active_section
+    };
+
+    match active_sec {
+        None => {
+            for (item_idx, t) in pl.doc.root_tracks.iter().enumerate() {
+                track_num += 1;
+                if status_matches(t) && track_matches_query(pl, "Root", t, &q) {
+                    matching.push(TrackEntry {
+                        num: track_num,
+                        section_idx: None,
+                        item_idx,
+                        sec_name: "Root",
+                        track: t,
+                    });
+                }
+            }
+            for (sec_idx, sec) in pl.doc.sections.iter().enumerate() {
+                for (item_idx, t) in sec.tracks.iter().enumerate() {
+                    track_num += 1;
+                    if status_matches(t) && track_matches_query(pl, &sec.title, t, &q) {
+                        matching.push(TrackEntry {
+                            num: track_num,
+                            section_idx: Some(sec_idx),
+                            item_idx,
+                            sec_name: &sec.title,
+                            track: t,
+                        });
+                    }
+                }
+            }
+        }
+        Some(idx) => {
+            track_num = pl.doc.root_tracks.len();
+            for (sec_idx, sec) in pl.doc.sections.iter().enumerate() {
+                if sec_idx < idx {
+                    track_num += sec.tracks.len();
+                } else if sec_idx == idx {
+                    for (item_idx, t) in sec.tracks.iter().enumerate() {
+                        track_num += 1;
+                        if track_matches_query(pl, &sec.title, t, &q) {
+                            matching.push(TrackEntry {
+                                num: track_num,
+                                section_idx: Some(idx),
+                                item_idx,
+                                sec_name: &sec.title,
+                                track: t,
+                            });
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    let unavail_in_view = matching
+        .iter()
+        .filter(|e| !state.downloaded_ids.contains(&e.track.id) && is_track_unavailable(pl, e.track))
+        .count();
+    let remote_gap = if active_sec.is_none() && state.active_status.is_none() && q.is_empty() {
+        pl.total_count().saturating_sub(pl.doc.all_tracks().len())
+    } else {
+        0
+    };
+    let shown = if state.active_status == Some(StatusFilter::Deleted) {
+        matching.len()
+    } else {
+        matching.len().saturating_sub(unavail_in_view)
+    };
+    let total_unavail = if state.active_status.is_some() {
+        0
+    } else {
+        unavail_in_view + remote_gap
+    };
+    let shown_label = if total_unavail > 0 {
+        format!("{shown} shown, {total_unavail} unavailable")
+    } else {
+        format!("{shown} shown")
+    };
+
+    let right_hint: Element<'_, Message> = if state.moving_track.is_some() {
+        text("Click outside or press Esc to cancel")
+            .size(11)
+            .color(p.dim)
+            .into()
+    } else {
+        text("Click a song to open its video - right click to edit")
+            .size(11)
+            .color(p.dim)
+            .into()
+    };
+
+    let count_header = row![
+        text(shown_label)
+            .size(11)
+            .font(state.mono_font)
+            .color(p.dim),
+        space::horizontal(),
+        right_hint,
+    ]
+    .align_y(Vertical::Center);
+
+    let show_reason = matches!(
+        state.active_status,
+        Some(StatusFilter::Pending) | Some(StatusFilter::Deleted)
+    );
+
+    let list_el: Element<'_, Message> = match state.track_layout {
+        TrackLayout::List => {
+            let mut rows = Column::new().spacing(0).padding(Padding {
+                top: 0.0,
+                right: 14.0,
+                bottom: 14.0,
+                left: 0.0,
+            });
+
+            if matching.is_empty() {
+                let (sec_opt, sec_name) = match state.active_section {
+                    Some(idx) => (
+                        Some(idx),
+                        pl.doc
+                            .sections
+                            .get(idx)
+                            .map(|s| s.title.as_str())
+                            .unwrap_or("Playlist"),
+                    ),
+                    None if !pl.doc.sections.is_empty() => {
+                        (Some(0), pl.doc.sections[0].title.as_str())
+                    }
+                    None => (None, "Root"),
+                };
+                rows = rows.push(insert_gap_slot(state, p, sec_opt, 0, sec_name));
+            } else {
+                // Virtualize List rows around the scroll viewport so large playlists stay instant per frame.
+                let item_stride = if show_reason { 88.0 } else { 62.0 };
+                let view_h = state.window_height.max(600.0);
+                let overscan = 6usize;
+                let vis_start = ((state.tracks_scroll_y - 22.0).max(0.0) / item_stride).floor() as usize;
+                let vis_count = (view_h / item_stride).ceil() as usize + 2;
+                let lo = vis_start.saturating_sub(overscan).min(matching.len());
+                let hi = (vis_start + vis_count + overscan).min(matching.len());
+
+                if lo > 0 {
+                    rows = rows.push(space().height(lo as f32 * item_stride));
+                }
+                if let Some(first) = matching.get(lo) {
+                    rows = rows.push(insert_gap_slot(
+                        state,
+                        p,
+                        first.section_idx,
+                        first.item_idx,
+                        first.sec_name,
+                    ));
+                }
+                for entry in &matching[lo..hi] {
+                    rows = rows.push(view_compact_track_row(state, p, pl, entry));
+                    rows = rows.push(insert_gap_slot(
+                        state,
+                        p,
+                        entry.section_idx,
+                        entry.item_idx + 1,
+                        entry.sec_name,
+                    ));
+                }
+                let rem = matching.len().saturating_sub(hi);
+                if rem > 0 {
+                    rows = rows.push(space().height(rem as f32 * item_stride));
+                }
+            }
+
+            scrollable(rows)
+                .id(state.tracks_scroll_id.clone())
+                .on_scroll(|vp| {
+                    Message::Scrolled(ScrollTarget::Tracks, vp.absolute_offset().y)
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new().width(6).scroller_width(6),
+                ))
+                .style(move |t, s| style::clean_scrollbar(p, t, s))
+                .into()
+        }
+        TrackLayout::Grid => view_track_grid(state, p, pl, &matching),
+    };
+
+    // Floating overlay keeps list and grid scroll positions untouched when Change Position opens.
+    let moving_overlay_slot: Element<'_, Message> = if let Some(moving) = &state.moving_track {
+        let thumb_el: Element<'_, Message> = match state.track_thumbs.get(&moving.id) {
+            Some(handle) => image(handle.clone())
+                .width(36)
+                .height(26)
+                .border_radius(4.0)
+                .content_fit(ContentFit::Cover)
+                .into(),
+            None => container(space())
+                .width(36)
+                .height(26)
+                .style(move |_| style::pane_bg(p.console_dark_bg))
+                .into(),
+        };
+        let card = opaque(
+            container(
+                row![
+                    thumb_el,
+                    column![
+                        text(truncate_title(&moving.title, 42))
+                            .size(12.5)
+                            .color(p.text)
+                            .wrapping(text::Wrapping::None),
+                        text("Click a + slot to insert")
+                            .size(11)
+                            .color(p.muted)
+                            .wrapping(text::Wrapping::None),
+                    ]
+                    .spacing(1)
+                    .width(Length::Fill),
+                    button(text("Cancel").size(11).color(p.muted))
+                        .padding([4, 10])
+                        .on_press(Message::CancelChangePosition)
+                        .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+                ]
+                .spacing(10)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Shrink)
+            .max_width(420)
+            .padding([8, 10])
+            .style(move |_| style::modal_card(p)),
+        );
+        container(card)
+            .width(Length::Fill)
+            .padding(Padding {
+                top: 4.0,
+                right: 16.0,
+                bottom: 0.0,
+                left: 8.0,
+            })
+            .align_x(Horizontal::Right)
+            .into()
+    } else {
+        container(space()).width(0).height(0).into()
+    };
+
+    let body_layer = stack![list_el, moving_overlay_slot]
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    column![count_header, body_layer]
+        .spacing(8)
+        .height(Length::Fill)
+        .into()
+}
+
+fn insert_gap_slot<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    section_idx: Option<usize>,
+    item_idx: usize,
+    sec_name: &'a str,
+) -> Element<'a, Message> {
+    let is_moving = state.moving_track.is_some();
+    let is_dragging = state.drag_track.as_ref().is_some_and(|d| d.active);
+    let show_slots = is_moving || is_dragging;
+    let is_drop_target = is_dragging && state.drag_target == Some((section_idx, item_idx));
+    let is_hovered = state.hovered_gap == Some((section_idx, item_idx));
+
+    let inner: Element<'_, Message> = if show_slots || is_hovered {
+        let press_msg = if is_moving {
+            Message::PlaceMovingTrack(section_idx, item_idx)
+        } else {
+            Message::OpenAddSongModal(section_idx, item_idx, sec_name.to_string())
+        };
+        let plus_btn = button(
+            container(super::tint_svg(&state.icons.plus, 12.0, p.text))
+                .width(22)
+                .height(22)
+                .center_x(22)
+                .center_y(22),
+        )
+        .width(22)
+        .height(22)
+        .padding(0)
+        .on_press_maybe((!is_dragging).then_some(press_msg))
+        .style(move |_, s| {
+            style::insert_plus_button(p, matches!(s, button::Status::Hovered) || is_drop_target)
+        });
+
+        container(plus_btn)
+            .width(Length::Fill)
+            .height(22)
+            .center_x(Length::Fill)
+            .center_y(22)
+            .into()
+    } else {
+        // Keep identical 22px height when unhovered so scrolling never shifts tracks down/up.
+        container(space()).width(Length::Fill).height(22).into()
+    };
+
+    mouse_area(inner)
+        .on_enter(Message::HoverGap(Some((section_idx, item_idx))))
+        .on_exit(Message::HoverGap(None))
+        .into()
+}
+
+fn display_track_title<'a>(
+    pl: &'a super::LoadedPlaylist,
+    t: &'a crate::markdown::Track,
+) -> &'a str {
+    if crate::sync::is_unavailable_title(&t.title) {
+        if let Some(cached) = pl.cached_titles.get(&t.id) {
+            return cached.as_str();
+        }
+    }
+    t.title.as_str()
+}
+
+fn is_track_unavailable(pl: &super::LoadedPlaylist, t: &crate::markdown::Track) -> bool {
+    t.archived
+        || pl.unavailable_ids.contains(&t.id)
+        || crate::sync::is_unavailable_title(&t.title)
+}
+
+fn track_uploader<'a>(pl: &'a super::LoadedPlaylist, t: &'a crate::markdown::Track) -> &'a str {
+    if !t.uploader.trim().is_empty() {
+        t.uploader.trim()
+    } else {
+        pl.uploaders.get(&t.id).map(String::as_str).unwrap_or("")
+    }
+}
+
+fn track_matches_query(
+    pl: &super::LoadedPlaylist,
+    sec_name: &str,
+    t: &crate::markdown::Track,
+    q: &str,
+) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    let up = track_uploader(pl, t);
+    let shown = display_track_title(pl, t);
+    shown.to_lowercase().contains(q)
+        || t.title.to_lowercase().contains(q)
+        || up.to_lowercase().contains(q)
+        || t.id.to_lowercase().contains(q)
+        || sec_name.to_lowercase().contains(q)
+}
+
+pub fn truncate_title(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars || s.trim_end().ends_with("...") {
+        return s.to_string();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let mut out: String = s.chars().take(keep).collect();
+    let trimmed_len = out.trim_end().len();
+    out.truncate(trimmed_len);
+    out.push_str("...");
+    out
+}
+
+fn is_track_selected(state: &AppState, entry: &TrackEntry<'_>) -> bool {
+    let moving = state.moving_track.as_ref().is_some_and(|m| {
+        m.playlist_idx == state.active_pl
+            && m.section_idx == entry.section_idx
+            && m.item_idx == entry.item_idx
+    });
+    let right_clicked = state.context_menu.as_ref().is_some_and(|m| {
+        m.playlist_idx == state.active_pl
+            && m.section_idx == entry.section_idx
+            && m.item_idx == entry.item_idx
+    });
+    moving || right_clicked
+}
+
+fn view_compact_track_row<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    pl: &'a super::LoadedPlaylist,
+    entry: &TrackEntry<'a>,
+) -> Element<'a, Message> {
+    let t = entry.track;
+    let is_selected = is_track_selected(state, entry);
+
+    let side_line = container(space())
+        .width(2)
+        .height(28)
+        .style(move |_| {
+            style::pane_bg(if is_selected {
+                p.red_text
+            } else {
+                p.border_strong
+            })
+        });
+
+    let thumb: Element<'_, Message> = match state.track_thumbs.get(&t.id) {
+        Some(handle) => image(handle.clone())
+            .width(42)
+            .height(32)
+            .border_radius(4.0)
+            .content_fit(ContentFit::Cover)
+            .into(),
+        None => container(text(""))
+            .width(42)
+            .height(32)
+            .style(move |_| style::pane_bg(p.tray_bg))
+            .into(),
+    };
+
+    let dur = pl
+        .durations
+        .get(&t.id)
+        .and_then(|d| *d)
+        .map(|sec| format!("{}:{:02}", sec / 60, sec % 60))
+        .unwrap_or_else(|| "--:--".to_string());
+    let uploader = track_uploader(pl, t);
+    let sub = if uploader.is_empty() {
+        dur
+    } else {
+        format!("{uploader} · {dur}")
+    };
+
+    let sec_w = (entry.sec_name.chars().count() as f32) * 6.4;
+    let status_w = if state.hovered_status_track.as_deref() == Some(t.id.as_str()) {
+        96.0
+    } else {
+        26.0
+    };
+    let fixed_overhead = 240.0 + sec_w + status_w;
+    let avail_w = (state.window_width - state.rail_width - state.sections_width - fixed_overhead).max(90.0);
+    let max_chars = ((avail_w / 7.5) as usize).clamp(12, 72);
+    let raw_title = display_track_title(pl, t);
+    let title_shown = truncate_title(raw_title, max_chars);
+
+    let status_item = view_status_pill(state, p, pl, t);
+    let section_label = text(entry.sec_name).size(11).color(p.dim);
+    let sec_folder_btn = button(
+        container(super::tint_svg(&state.icons.folder, 11.0, p.muted))
+            .width(22)
+            .height(22)
+            .center_x(22)
+            .center_y(22),
+    )
+    .width(22)
+    .height(22)
+    .padding(0)
+    .on_press(Message::OpenSectionM3u8(entry.sec_name.to_string()))
+    .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered)));
+
+    let is_pending = !state.downloaded_ids.contains(&t.id) && !is_track_unavailable(pl, t);
+    let is_hovered = state.hovered_grid_track.as_deref() == Some(t.id.as_str());
+    let track_url = format!("https://youtu.be/{}", t.id);
+
+    let row_card = container(
+        row![
+            side_line,
+            text(entry.num.to_string())
+                .size(11.5)
+                .font(state.mono_font)
+                .color(p.dim)
+                .width(28)
+                .align_x(Horizontal::Right),
+            thumb,
+            container(
+                column![
+                    text(title_shown)
+                        .size(13)
+                        .color(p.text)
+                        .wrapping(text::Wrapping::None),
+                    text(sub)
+                        .size(11)
+                        .color(p.muted)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(1),
+            )
+            .width(Length::Fill)
+            .clip(true),
+            section_label,
+        ]
+        .spacing(10)
+        .align_y(Vertical::Center),
+    )
+    .width(Length::Fill)
+    .padding([3, 6])
+    .style(move |_| style::grid_card_container(p, is_selected, is_hovered));
+
+    let full_row = row![row_card, sec_folder_btn, status_item]
+        .height(40)
+        .spacing(6)
+        .align_y(Vertical::Center);
+
+    let show_reason = matches!(
+        state.active_status,
+        Some(StatusFilter::Pending) | Some(StatusFilter::Deleted)
+    );
+    let row_content: Element<'_, Message> = if show_reason {
+        let reason = track_failure_description(pl, &t.id);
+        column![
+            full_row,
+            container(
+                text(reason)
+                    .size(11)
+                    .color(p.dim)
+                    .wrapping(text::Wrapping::None),
+            )
+            .height(24)
+            .clip(true)
+            .padding(Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 4.0,
+                left: 94.0,
+            }),
+        ]
+        .spacing(2)
+        .into()
+    } else {
+        full_row.into()
+    };
+
+    mouse_area(row_content)
+        .on_press(Message::TrackPressDown(
+            entry.section_idx,
+            entry.item_idx,
+            raw_title.to_string(),
+            track_url,
+        ))
+        .on_right_press(Message::OpenTrackContextMenu(
+            entry.section_idx,
+            entry.item_idx,
+            entry.num,
+            t.id.clone(),
+            raw_title.to_string(),
+            is_pending,
+        ))
+        .on_enter(Message::GridCardEnter(t.id.clone()))
+        .on_exit(Message::GridCardExit(t.id.clone()))
+        .into()
+}
+
+fn grid_layout_metrics(state: &AppState, show_reason: bool) -> (usize, f32, f32, f32) {
+    let avail_w = (state.window_width - state.rail_width - state.sections_width - 56.0).max(300.0);
+    let cols: usize = if avail_w >= 620.0 {
+        4
+    } else if avail_w >= 440.0 {
+        3
+    } else {
+        2
+    };
+    let show_slots = state.moving_track.is_some()
+        || state.drag_track.as_ref().is_some_and(|d| d.active);
+    let slot_reserve = if show_slots {
+        28.0 * (cols as f32 + 1.0)
+    } else {
+        14.0 * (cols.saturating_sub(1) as f32)
+    };
+    let card_w = ((avail_w - slot_reserve) / cols as f32).max(110.0);
+    let thumb_h = ((card_w - 12.0) * 9.0 / 16.0).clamp(84.0, 148.0);
+    let reason_h = if show_reason { 33.0 } else { 0.0 };
+    let grid_row_stride = thumb_h + 114.0 + reason_h;
+    (cols, card_w, thumb_h, grid_row_stride)
+}
+
+pub fn convert_tracks_scroll_y(
+    state: &AppState,
+    from: TrackLayout,
+    to: TrackLayout,
+    show_reason: bool,
+) -> f32 {
+    let y = state.tracks_scroll_y.max(0.0);
+    if from == to || y <= 1.0 {
+        return y;
+    }
+    let list_stride = if show_reason { 88.0 } else { 62.0 };
+    let (cols, _, _, grid_row_stride) = grid_layout_metrics(state, show_reason);
+    match (from, to) {
+        (TrackLayout::List, TrackLayout::Grid) => {
+            let item_idx = ((y - 22.0).max(0.0)) / list_stride;
+            let grid_row = item_idx / cols as f32;
+            2.0 + grid_row * grid_row_stride
+        }
+        (TrackLayout::Grid, TrackLayout::List) => {
+            let grid_row = (y - 2.0).max(0.0) / grid_row_stride;
+            let item_idx = grid_row * cols as f32;
+            if item_idx <= 0.0 {
+                0.0
+            } else {
+                22.0 + item_idx * list_stride
+            }
+        }
+        _ => y,
+    }
+}
+
+fn view_track_grid<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    pl: &'a super::LoadedPlaylist,
+    matching: &[TrackEntry<'a>],
+) -> Element<'a, Message> {
+    let show_reason = matches!(
+        state.active_status,
+        Some(StatusFilter::Pending) | Some(StatusFilter::Deleted)
+    );
+    let (cols, card_w, thumb_h, grid_row_stride) = grid_layout_metrics(state, show_reason);
+
+    let mut rows = Column::new().spacing(0).padding(Padding {
+        top: 2.0,
+        right: 14.0,
+        bottom: 14.0,
+        left: 0.0,
+    });
+
+    let is_dragging = state.drag_track.as_ref().is_some_and(|d| d.active);
+    let show_slots = state.moving_track.is_some() || is_dragging;
+    let grid_plus_btn = |sec_idx, item_idx| {
+        let is_drop_target = is_dragging && state.drag_target == Some((sec_idx, item_idx));
+        let slot: Element<'_, Message> = container(
+            button(
+                container(super::tint_svg(&state.icons.plus, 11.0, p.text))
+                    .width(22)
+                    .height(22)
+                    .center_x(22)
+                    .center_y(22),
+            )
+            .width(22)
+            .height(22)
+            .padding(0)
+            .on_press_maybe((!is_dragging).then_some(Message::PlaceMovingTrack(sec_idx, item_idx)))
+            .style(move |_, s| {
+                style::insert_plus_button(p, matches!(s, button::Status::Hovered) || is_drop_target)
+            }),
+        )
+        .height(thumb_h)
+        .center_y(thumb_h)
+        .into();
+
+        mouse_area(slot)
+            .on_enter(Message::HoverGap(Some((sec_idx, item_idx))))
+            .on_exit(Message::HoverGap(None))
+    };
+
+    // Virtualize Grid rows around the viewport so large playlists open and scroll smoothly.
+    let total_rows = matching.len().div_ceil(cols);
+    let vis_row = (state.tracks_scroll_y.max(0.0) / grid_row_stride).floor() as usize;
+    let vis_rows = (state.window_height.max(600.0) / grid_row_stride).ceil() as usize + 2;
+    let lo_row = vis_row.saturating_sub(2).min(total_rows);
+    let hi_row = (vis_row + vis_rows + 2).min(total_rows);
+
+    if lo_row > 0 {
+        rows = rows.push(space().height(lo_row as f32 * grid_row_stride));
+    }
+    for row_idx in lo_row..hi_row {
+        let start = row_idx * cols;
+        let end = (start + cols).min(matching.len());
+        let chunk = &matching[start..end];
+        let mut r = Row::new()
+            .spacing(if show_slots { 6 } else { 14 })
+            .align_y(Vertical::Top);
+        if show_slots {
+            if let Some(first) = chunk.first() {
+                r = r.push(grid_plus_btn(first.section_idx, first.item_idx));
+            }
+        }
+        for entry in chunk {
+            r = r.push(view_grid_track_card(state, p, pl, entry, thumb_h, card_w));
+            if show_slots {
+                r = r.push(grid_plus_btn(entry.section_idx, entry.item_idx + 1));
+            }
+        }
+        for _ in chunk.len()..cols {
+            r = r.push(space().width(Length::FillPortion(1)));
+            if show_slots {
+                r = r.push(space().width(22));
+            }
+        }
+        rows = rows.push(container(r).height(grid_row_stride));
+    }
+    let rem_rows = total_rows.saturating_sub(hi_row);
+    if rem_rows > 0 {
+        rows = rows.push(space().height(rem_rows as f32 * grid_row_stride));
+    }
+
+    scrollable(rows)
+        .id(state.tracks_scroll_id.clone())
+        .on_scroll(|vp| {
+            Message::Scrolled(ScrollTarget::Tracks, vp.absolute_offset().y)
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new().width(6).scroller_width(6),
+        ))
+        .style(move |t, s| style::clean_scrollbar(p, t, s))
+        .into()
+}
+
+fn view_grid_track_card<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    pl: &'a super::LoadedPlaylist,
+    entry: &TrackEntry<'a>,
+    thumb_h: f32,
+    card_w: f32,
+) -> Element<'a, Message> {
+    let t = entry.track;
+    let is_selected = is_track_selected(state, entry);
+    let is_hovered = state.hovered_grid_track.as_deref() == Some(t.id.as_str());
+
+    let thumb: Element<'_, Message> = match state.track_thumbs.get(&t.id) {
+        Some(handle) => image(handle.clone())
+            .width(Length::Fill)
+            .height(thumb_h)
+            .border_radius(8.0)
+            .content_fit(ContentFit::Cover)
+            .into(),
+        None => container(space())
+            .width(Length::Fill)
+            .height(thumb_h)
+            .style(move |_| style::panel(p, p.tray_bg, 8.0))
+            .into(),
+    };
+
+    let dur = pl
+        .durations
+        .get(&t.id)
+        .and_then(|d| *d)
+        .map(|sec| format!("{}:{:02}", sec / 60, sec % 60))
+        .unwrap_or_else(|| "--:--".to_string());
+    let uploader = track_uploader(pl, t);
+    let fixed_sub = format!("{} ·  · {dur}", entry.num).chars().count();
+    let total_sub_chars = ((card_w - 20.0) / 6.3).max(16.0) as usize;
+    let uploader_max = total_sub_chars.saturating_sub(fixed_sub).max(6);
+    let sub = if uploader.is_empty() {
+        format!("{} · {dur}", entry.num)
+    } else {
+        let up_shown = truncate_title(&uploader, uploader_max);
+        format!("{} · {up_shown} · {dur}", entry.num)
+    };
+
+    let raw_title = display_track_title(pl, t);
+    let line_chars = ((card_w - 18.0) / 7.0).max(12.0) as usize;
+    let grid_title = truncate_title(raw_title, (line_chars * 2).clamp(22, 54));
+
+    let mut card_col = Column::new().spacing(5);
+    card_col = card_col
+        .push(thumb)
+        .push(
+            container(text(grid_title).size(12.5).line_height(1.25).color(p.text))
+                .width(Length::Fill)
+                .height(34)
+                .clip(true),
+        )
+        .push(
+            container(
+                text(sub)
+                    .size(11)
+                    .color(p.muted)
+                    .wrapping(text::Wrapping::None),
+            )
+            .width(Length::Fill)
+            .height(16)
+            .clip(true),
+        );
+
+    if matches!(
+        state.active_status,
+        Some(StatusFilter::Pending) | Some(StatusFilter::Deleted)
+    ) {
+        let reason = truncate_title(&track_failure_description(pl, &t.id), 72);
+        card_col = card_col.push(
+            container(text(reason).size(10.5).line_height(1.25).color(p.dim))
+                .width(Length::Fill)
+                .height(28)
+                .clip(true),
+        );
+    }
+
+    let card_body = container(card_col).width(Length::Fill);
+
+    let status_item = view_status_pill(state, p, pl, t);
+    let sec_folder_btn = button(
+        container(super::tint_svg(&state.icons.folder, 11.0, p.muted))
+            .width(22)
+            .height(22)
+            .center_x(22)
+            .center_y(22),
+    )
+    .width(22)
+    .height(22)
+    .padding(0)
+    .on_press(Message::OpenSectionM3u8(entry.sec_name.to_string()))
+    .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered)));
+
+    let pill_expanded = state.hovered_status_track.as_deref() == Some(t.id.as_str());
+    let reserved_right = if pill_expanded { 106.0 } else { 28.0 };
+    let text_max_w = (card_w - 12.0 - reserved_right - 28.0).max(20.0);
+    let sec_max_chars = ((text_max_w / 6.2) as usize).clamp(6, 28);
+    let sec_shown = truncate_title(entry.sec_name, sec_max_chars);
+    let sec_label_el = container(
+        text(sec_shown)
+            .size(10.5)
+            .color(p.dim)
+            .wrapping(text::Wrapping::None),
+    )
+    .max_width(text_max_w)
+    .clip(true);
+    let left_footer = container(
+        row![sec_label_el, sec_folder_btn]
+            .spacing(4)
+            .align_y(Vertical::Center),
+    )
+    .width(Length::Fill);
+
+    let footer_row = row![left_footer, status_item]
+        .height(22)
+        .spacing(6)
+        .align_y(Vertical::Center);
+
+    let full_card = container(column![card_body, footer_row].spacing(4))
+        .width(Length::FillPortion(1))
+        .padding(6)
+        .style(move |_| style::grid_card_container(p, is_selected, is_hovered));
+
+    let is_pending = !state.downloaded_ids.contains(&t.id) && !is_track_unavailable(pl, t);
+    let track_url = format!("https://youtu.be/{}", t.id);
+
+    mouse_area(full_card)
+        .on_press(Message::TrackPressDown(
+            entry.section_idx,
+            entry.item_idx,
+            raw_title.to_string(),
+            track_url,
+        ))
+        .on_right_press(Message::OpenTrackContextMenu(
+            entry.section_idx,
+            entry.item_idx,
+            entry.num,
+            t.id.clone(),
+            raw_title.to_string(),
+            is_pending,
+        ))
+        .on_enter(Message::GridCardEnter(t.id.clone()))
+        .on_exit(Message::GridCardExit(t.id.clone()))
+        .into()
+}
+
+fn track_status(downloaded: bool, unavail: bool) -> StatusFilter {
+    if downloaded && unavail {
+        StatusFilter::Archived
+    } else if downloaded {
+        StatusFilter::Downloaded
+    } else if unavail {
+        StatusFilter::Deleted
+    } else {
+        StatusFilter::Pending
+    }
+}
+
+fn track_failure_description(pl: &super::LoadedPlaylist, id: &str) -> String {
+    match pl.failed_reasons.get(id) {
+        Some(reason) if !reason.trim().is_empty() => format!("Download Failure: {reason}"),
+        _ => "A download hasn't been attempted yet.".to_string(),
+    }
+}
+
+fn view_status_pill<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    pl: &'a super::LoadedPlaylist,
+    t: &'a crate::markdown::Track,
+) -> Element<'a, Message> {
+    let downloaded = state.downloaded_ids.contains(&t.id);
+    let unavail = is_track_unavailable(pl, t);
+
+    let (st_icon, st_label, st_color) = match track_status(downloaded, unavail) {
+        StatusFilter::Archived => (&state.icons.archive, "Archived", p.orange_text),
+        StatusFilter::Downloaded => (&state.icons.checkmark, "Downloaded", p.green_text),
+        StatusFilter::Deleted => (&state.icons.x, "Unavailable", p.red_text),
+        StatusFilter::Pending => (&state.icons.reload, "Pending", p.yellow_text),
+    };
+
+    let expanded = state.hovered_status_track.as_deref() == Some(t.id.as_str());
+    let bg = iced::Color::from_rgba(st_color.r, st_color.g, st_color.b, 0.16);
+
+    let pill = if expanded {
+        container(
+            row![
+                super::tint_svg(st_icon, 11.0, st_color),
+                text(st_label)
+                    .size(10.5)
+                    .color(st_color)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(5)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Shrink)
+        .height(22)
+        .padding([0, 9])
+        .align_y(Vertical::Center)
+        .style(move |_| iced::widget::container::Style {
+            background: Some(iced::Background::Color(bg)),
+            border: iced::Border {
+                radius: iced::border::Radius::from(999.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    } else {
+        container(super::tint_svg(st_icon, 11.0, st_color))
+            .width(22)
+            .height(22)
+            .center_x(22)
+            .center_y(22)
+            .style(move |_| iced::widget::container::Style {
+                background: Some(iced::Background::Color(bg)),
+                border: iced::Border {
+                    radius: iced::border::Radius::from(999.0),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+    };
+
+    mouse_area(pill)
+        .on_enter(Message::HoverTrackStatus(Some(t.id.clone())))
+        .on_exit(Message::HoverTrackStatus(None))
+        .into()
+}
+
+const CODE_LINE_H: f32 = 20.0;
+const CODE_VPAD: f32 = 8.0;
+
+fn line_numbered_scroll<'a>(
+    p: style::Palette,
+    scroll_id: iced::widget::Id,
+    gutter: Element<'a, Message>,
+    code_layer: Element<'a, Message>,
+    on_scroll: Option<ScrollTarget>,
+) -> Element<'a, Message> {
+    let body = row![gutter, code_layer]
+        .width(Length::Fill)
+        .align_y(Vertical::Top);
+
+    let mut sc = scrollable(container(body).width(Length::Fill).padding(Padding {
+        top: 0.0,
+        right: 8.0,
+        bottom: 0.0,
+        left: 0.0,
+    }))
+    .id(scroll_id)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .direction(scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new().width(6).scroller_width(6),
+    ))
+    .style(move |t, s| style::clean_scrollbar(p, t, s));
+
+    if let Some(target) = on_scroll {
+        sc = sc.on_scroll(move |vp| Message::Scrolled(target, vp.absolute_offset().y));
+    }
+    sc.into()
+}
+
+fn view_raw_editor(state: &AppState, p: style::Palette) -> Element<'_, Message> {
+    let mono = state.mono_font;
+    let line_count = state.raw_editor.line_count().max(1);
+    let active_match_line = (!state.query.trim().is_empty())
+        .then(|| {
+            let matches = super::collect_raw_matches(&state.raw_editor, &state.query);
+            (!matches.is_empty()).then(|| matches[state.raw_match_idx.min(matches.len() - 1)].0)
+        })
+        .flatten();
+
+    let mut num_col = Column::new().spacing(0).padding(Padding {
+        top: CODE_VPAD,
+        right: 8.0,
+        bottom: CODE_VPAD,
+        left: 6.0,
+    });
+    for i in 0..line_count {
+        let is_hit = active_match_line == Some(i);
+        num_col = num_col.push(
+            container(
+                text((i + 1).to_string())
+                    .size(11.5)
+                    .font(mono)
+                    .color(if is_hit { p.text } else { p.dim }),
+            )
+            .width(38)
+            .height(CODE_LINE_H)
+            .align_x(Horizontal::Right)
+            .align_y(Vertical::Center),
+        );
+    }
+
+    let gutter = row![
+        container(num_col).style(move |_| style::pane_bg(p.console_dark_bg)),
+        rule::vertical(1).style(move |_| style::divider_rule(p)),
+    ]
+    .height(Length::Shrink);
+
+    let editor = text_editor(&state.raw_editor)
+        .on_action(Message::RawAction)
+        .key_binding(super::raw_editor::raw_key_binding)
+        .highlight_with::<MarkdownHighlighter>(state.query.clone(), |tok, theme| {
+            let light_mode = matches!(theme, iced::Theme::Light);
+            tok.to_format(iced::Font::with_name("Consolas"), light_mode)
+        })
+        .font(mono)
+        .size(12.5)
+        .line_height(text::LineHeight::Absolute(Pixels(CODE_LINE_H)))
+        .wrapping(text::Wrapping::None)
+        .height(Length::Shrink)
+        .min_height(460.0)
+        .padding(Padding {
+            top: CODE_VPAD,
+            right: 12.0,
+            bottom: CODE_VPAD,
+            left: 10.0,
+        })
+        .style(move |_, _| style::transparent_code_editor(p));
+
+    let scroll_box = container(line_numbered_scroll(
+        p,
+        state.raw_scroll_id.clone(),
+        gutter.into(),
+        editor.into(),
+        Some(ScrollTarget::Raw),
+    ))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .clip(true)
+    .style(move |_| style::panel(p, p.tray_bg, 8.0));
+
+    let raw_hint = row![
+        text(if state.raw_dirty { "Unsaved edits" } else { "" })
+            .size(11)
+            .color(p.dim),
+        space::horizontal(),
+        text("Editing raw Markdown - \"Ctrl\" + \"S\" to save")
+            .size(11)
+            .color(p.dim),
+    ]
+    .align_y(Vertical::Center);
+
+    column![raw_hint, scroll_box]
+        .spacing(8)
+        .height(Length::Fill)
+        .into()
+}
+
+pub fn view_track_context_menu<'a>(
+    state: &'a AppState,
+    menu: &'a super::TrackContextMenu,
+) -> Element<'a, Message> {
+    let p = style::palette(state.settings.light_mode);
+    let menu_w = 184.0;
+    let menu_h = if menu.is_pending { 116.0 } else { 82.0 };
+    let x = menu.x.clamp(8.0, (state.window_width - menu_w - 12.0).max(8.0));
+    let y = menu.y.clamp(8.0, (state.window_height - menu_h - 12.0).max(8.0));
+
+    let mut items = column![
+        button(text("Change Position").size(12.5).color(p.text))
+            .width(Length::Fill)
+            .padding([6, 10])
+            .on_press(Message::StartChangePosition)
+            .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+    ]
+    .spacing(3);
+
+    if menu.is_pending {
+        items = items.push(
+            button(
+                row![
+                    super::tint_svg(&state.icons.reload, 13.0, p.yellow_text),
+                    text("Retry Download").size(12.5).color(p.text),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([6, 10])
+            .on_press(Message::RetryDownloadFromMenu)
+            .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+        );
+    }
+
+    items = items.push(
+        button(
+            row![
+                super::tint_svg(&state.icons.trash, 13.0, p.red_text),
+                text("Delete Song").size(12.5).color(p.red_text),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .padding([6, 10])
+        .on_press(Message::DeleteTrackFromMenu)
+        .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+    );
+
+    let card = opaque(
+        container(items)
+            .width(menu_w)
+            .padding(6)
+            .style(move |_| style::context_menu_card(p)),
+    );
+
+    let positioned = container(card).padding(Padding {
+        top: y,
+        left: x,
+        right: 0.0,
+        bottom: 0.0,
+    });
+
+    let backdrop = mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
+        .on_press(Message::CloseTrackContextMenu)
+        .on_right_press(Message::CloseTrackContextMenu);
+
+    iced::widget::stack![backdrop, positioned].into()
+}
+
+pub fn view_drag_ghost<'a>(
+    state: &'a AppState,
+    drag: &'a super::DragTrack,
+) -> Element<'a, Message> {
+    let p = style::palette(state.settings.light_mode);
+    let x = (state.cursor_pos.0 + 14.0).clamp(0.0, (state.window_width - 240.0).max(0.0));
+    let y = (state.cursor_pos.1 + 10.0).clamp(0.0, (state.window_height - 40.0).max(0.0));
+    let pill = container(text(truncate_title(&drag.title, 30)).size(12).color(p.text))
+        .padding([4, 9])
+        .style(move |_| style::context_menu_card(p));
+    container(pill)
+        .padding(Padding {
+            top: y,
+            left: x,
+            right: 0.0,
+            bottom: 0.0,
+        })
+        .into()
+}
+
+pub fn view_add_song_modal<'a>(
+    state: &'a AppState,
+    modal: &'a super::AddSongModal,
+) -> Element<'a, Message> {
+    let p = style::palette(state.settings.light_mode);
+    let target_desc = format!(
+        "Insert into \"{}\" at position #{}",
+        modal.section_name,
+        modal.item_idx + 1
+    );
+
+    let input = text_input("Paste video ID or URL (e.g. test_vid_001)", &modal.input)
+        .on_input(Message::AddSongInputChanged)
+        .on_submit(Message::SubmitAddSong)
+        .padding([8, 11])
+        .size(13)
+        .style(move |_, s| style::search_input(p, s));
+
+    let mut content = column![
+        text("Add Song").size(18).color(p.text),
+        text(target_desc).size(12).color(p.muted),
+        input,
+    ]
+    .spacing(10);
+
+    if let Some(err) = &modal.error {
+        content = content.push(text(err).size(12).color(p.red_text));
+    }
+
+    content = content.push(
+        row![
+            space::horizontal(),
+            button(text("Cancel").size(12).color(p.muted))
+                .padding([7, 14])
+                .on_press(Message::CloseAddSongModal)
+                .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+            button(
+                text(if modal.submitting { "Adding..." } else { "Add Song" })
+                    .size(12)
+                    .color(p.primary_text),
+            )
+            .padding([7, 16])
+            .on_press_maybe(
+                (!modal.submitting && !modal.input.trim().is_empty())
+                    .then_some(Message::SubmitAddSong)
+            )
+            .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
+        ]
+        .spacing(8),
+    );
+
+    opaque(
+        container(content)
+            .width(440)
+            .padding(20)
+            .style(move |_| style::modal_card(p)),
+    )
+    .into()
+}
+
+pub fn push_status_pill<'a>(state: &'a AppState, p: style::Palette) -> Element<'a, Message> {
+    let Some(pl) = state.playlists.get(state.active_pl) else {
+        return space().width(0).into();
+    };
+    let live_preview = state
+        .push_preview
+        .as_ref()
+        .filter(|pr| pr.playlist == pl.name)
+        .cloned();
+    let preview_opt = live_preview.or_else(|| {
+        if pl.cached_push_snapshot.is_empty() && pl.cached_remote_ids.is_empty() {
+            None
+        } else {
+            Some(crate::push::preview_from_snapshot(
+                &pl.name,
+                &pl.cached_push_snapshot,
+                &pl.cached_remote_ids,
+                &pl.cached_titles,
+                &pl.doc,
+            ))
+        }
+    });
+
+    let dot_color = if state.push_executing {
+        p.yellow_text
+    } else if pl.file_missing || !pl.md_path.is_file() {
+        p.dim
+    } else if let Some(pr) = &preview_opt {
+        if !pr.to_add.is_empty() || !pr.to_delete.is_empty() {
+            p.red_text
+        } else if pr.reorder_moves > 0 {
+            p.yellow_text
+        } else {
+            p.green_text
+        }
+    } else {
+        p.dim
+    };
+
+    let dot = container(space()).width(7).height(7).style(move |_| container::Style {
+        background: Some(iced::Background::Color(dot_color)),
+        border: iced::Border {
+            radius: iced::border::Radius::from(999.0),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+
+    let mut content_row = row![dot].spacing(6).align_y(Vertical::Center);
+    if state.push_executing {
+        content_row = content_row.push(
+            text("Pushing...")
+                .size(11.5)
+                .color(p.yellow_text)
+                .wrapping(text::Wrapping::None),
+        );
+    } else if pl.file_missing || !pl.md_path.is_file() {
+        content_row = content_row.push(
+            text("File Missing")
+                .size(11.5)
+                .color(p.dim)
+                .wrapping(text::Wrapping::None),
+        );
+    } else if let Some(pr) = &preview_opt {
+        let mut parts: Vec<(String, Color)> = Vec::new();
+        if !pr.to_add.is_empty() {
+            parts.push((format!("+{}", pr.to_add.len()), p.green_text));
+        }
+        if !pr.to_delete.is_empty() {
+            parts.push((format!("-{}", pr.to_delete.len()), p.red_text));
+        }
+        if pr.reorder_moves > 0 {
+            parts.push((format!("~{}", pr.reorder_moves), p.yellow_text));
+        }
+        if parts.is_empty() {
+            content_row = content_row.push(
+                text("Up-to-Date")
+                    .size(11.5)
+                    .color(p.muted)
+                    .wrapping(text::Wrapping::None),
+            );
+        } else {
+            let mut sym_row = Row::new().spacing(0).align_y(Vertical::Center);
+            for (idx, (tok, col)) in parts.into_iter().enumerate() {
+                if idx > 0 {
+                    sym_row = sym_row.push(
+                        text(",")
+                            .size(11.5)
+                            .font(state.mono_font)
+                            .color(p.dim)
+                            .wrapping(text::Wrapping::None),
+                    );
+                }
+                sym_row = sym_row.push(
+                    text(tok)
+                        .size(11.5)
+                        .font(state.mono_font)
+                        .color(col)
+                        .wrapping(text::Wrapping::None),
+                );
+            }
+            content_row = content_row.push(sym_row);
+        }
+    } else {
+        content_row = content_row.push(
+            text("Push")
+                .size(11.5)
+                .color(p.muted)
+                .wrapping(text::Wrapping::None),
+        );
+    }
+
+    let inner = button(content_row)
+        .padding([4, 9])
+        .on_press_maybe((!pl.file_missing && pl.md_path.is_file()).then_some(Message::OpenPushModal))
+        .style(move |_, s| style::nav_button(p, false, matches!(s, button::Status::Hovered)));
+
+    container(inner)
+        .padding(3)
+        .style(move |_| style::search_box(p))
+        .into()
+}
+
+fn diffstat_squares<'a>(
+    adds: usize,
+    deletes: usize,
+    moves: usize,
+    p: style::Palette,
+) -> Element<'a, Message> {
+    let total = adds + deletes + moves;
+    let slots = 5usize;
+    let mut colors = Vec::with_capacity(slots);
+    if total == 0 {
+        colors.resize(slots, p.border_strong);
+    } else {
+        let g = ((adds * slots + total / 2) / total).min(slots);
+        let r = ((deletes * slots + total / 2) / total).min(slots - g);
+        let y = ((moves * slots + total / 2) / total).min(slots - g - r);
+        for _ in 0..g {
+            colors.push(p.green_text);
+        }
+        for _ in 0..r {
+            colors.push(p.red_text);
+        }
+        for _ in 0..y {
+            colors.push(p.yellow_text);
+        }
+        while colors.len() < slots {
+            colors.push(p.border_strong);
+        }
+    }
+    let mut sq_row = Row::new().spacing(2).align_y(Vertical::Center);
+    for c in colors {
+        sq_row = sq_row.push(container(space()).width(8).height(8).style(move |_| {
+            iced::widget::container::Style {
+                background: Some(iced::Background::Color(c)),
+                border: iced::Border {
+                    radius: iced::border::Radius::from(2.0),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        }));
+    }
+    sq_row.into()
+}
+
+fn diff_row_colors(
+    kind: DiffKind,
+    light_mode: bool,
+    p: style::Palette,
+) -> (Color, Color, &'static str, Color) {
+    match kind {
+        DiffKind::Hunk => {
+            let (gb, bb, tc) = if light_mode {
+                (
+                    Color::from_rgba(0.035, 0.412, 0.855, 0.14),
+                    Color::from_rgba(0.035, 0.412, 0.855, 0.08),
+                    Color::from_rgb8(9, 105, 218),
+                )
+            } else {
+                (
+                    Color::from_rgba(0.220, 0.545, 0.992, 0.18),
+                    Color::from_rgba(0.220, 0.545, 0.992, 0.10),
+                    Color::from_rgb8(121, 192, 255),
+                )
+            };
+            (gb, bb, "··", tc)
+        }
+        DiffKind::Delete => {
+            let (gb, bb) = if light_mode {
+                (
+                    Color::from_rgba(1.0, 0.506, 0.510, 0.34),
+                    Color::from_rgba(1.0, 0.922, 0.914, 0.95),
+                )
+            } else {
+                (
+                    Color::from_rgba(0.973, 0.318, 0.286, 0.26),
+                    Color::from_rgba(0.973, 0.318, 0.286, 0.14),
+                )
+            };
+            (gb, bb, "-", p.red_text)
+        }
+        DiffKind::Add => {
+            let (gb, bb) = if light_mode {
+                (
+                    Color::from_rgba(0.671, 0.949, 0.737, 0.48),
+                    Color::from_rgba(0.902, 1.0, 0.925, 0.95),
+                )
+            } else {
+                (
+                    Color::from_rgba(0.180, 0.627, 0.263, 0.26),
+                    Color::from_rgba(0.180, 0.627, 0.263, 0.14),
+                )
+            };
+            (gb, bb, "+", p.green_text)
+        }
+        DiffKind::Move => {
+            let (gb, bb) = if light_mode {
+                (
+                    Color::from_rgba(1.0, 0.878, 0.541, 0.50),
+                    Color::from_rgba(1.0, 0.973, 0.773, 0.95),
+                )
+            } else {
+                (
+                    Color::from_rgba(0.824, 0.600, 0.133, 0.26),
+                    Color::from_rgba(0.824, 0.600, 0.133, 0.14),
+                )
+            };
+            (gb, bb, "~", p.yellow_text)
+        }
+        DiffKind::Context => (Color::TRANSPARENT, Color::TRANSPARENT, " ", p.dim),
+    }
+}
+
+fn diff_gutter_row<'a>(
+    row_data: &'a DiffLine,
+    mono: iced::Font,
+    light_mode: bool,
+    p: style::Palette,
+) -> Element<'a, Message> {
+    let (gutter_bg, _, marker, marker_color) = diff_row_colors(row_data.kind, light_mode, p);
+    let num_color = if row_data.kind == DiffKind::Context {
+        p.dim
+    } else {
+        p.muted
+    };
+
+    if row_data.kind == DiffKind::Hunk {
+        return container(
+            row![
+                container(text(marker).size(11.0).font(mono).color(marker_color))
+                    .width(84)
+                    .align_x(Horizontal::Center),
+                space().width(20),
+            ]
+            .align_y(Vertical::Center),
+        )
+        .height(CODE_LINE_H)
+        .align_y(Vertical::Center)
+        .style(move |_| style::pane_bg(gutter_bg))
+        .into();
+    }
+
+    let old_str = row_data
+        .old_num
+        .map(|n| n.to_string())
+        .unwrap_or_default();
+    let new_str = row_data
+        .new_num
+        .map(|n| n.to_string())
+        .unwrap_or_default();
+
+    let num_cell = |val: String| {
+        container(text(val).size(11.0).font(mono).color(num_color))
+            .width(42)
+            .padding([0, 6])
+            .align_x(Horizontal::Right)
+            .align_y(Vertical::Center)
+    };
+
+    container(
+        row![
+            num_cell(old_str),
+            num_cell(new_str),
+            container(text(marker).size(12.0).font(mono).color(marker_color))
+                .width(20)
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center),
+        ]
+        .align_y(Vertical::Center),
+    )
+    .height(CODE_LINE_H)
+    .align_y(Vertical::Center)
+    .style(move |_| style::pane_bg(gutter_bg))
+    .into()
+}
+
+pub fn view_push_diff_modal<'a>(
+    state: &'a AppState,
+    modal: &'a super::PushModal,
+) -> Element<'a, Message> {
+    let p = style::palette(state.settings.light_mode);
+    let mono = state.mono_font;
+    let light_mode = state.settings.light_mode;
+
+    let (pl_name, file_label) = match state.playlists.get(state.active_pl) {
+        Some(pl) => {
+            let rel = pl
+                .md_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| format!("playlists/{n}"))
+                .unwrap_or_else(|| pl.md_path.display().to_string());
+            (pl.name.as_str(), rel)
+        }
+        None => ("Playlist", "playlist.md".to_string()),
+    };
+
+    let adds = modal.preview.as_ref().map_or(0, |pr| pr.to_add.len());
+    let dels = modal.preview.as_ref().map_or(0, |pr| pr.to_delete.len());
+    let moves = modal.preview.as_ref().map_or(0, |pr| pr.reorder_moves);
+    let has_changes = adds > 0 || dels > 0 || moves > 0;
+
+    let status_sub = if modal.loading && modal.preview.is_none() {
+        "Comparing local playlist with YouTube...".to_string()
+    } else if let Some(pr) = &modal.preview {
+        let suffix = if modal.loading { " · refreshing..." } else { "" };
+        format!(
+            "{} local · {} remote{suffix}",
+            pr.local_count, pr.remote_count
+        )
+    } else {
+        "Ready to inspect diff".to_string()
+    };
+
+    let top_bar = row![
+        column![
+            text(format!("Push Review · {pl_name}")).size(16).color(p.text),
+            text(status_sub).size(11.5).color(p.muted),
+        ]
+        .spacing(1),
+        space::horizontal(),
+        button(
+            text(if modal.loading { "Refreshing..." } else { "Refresh" })
+                .size(12)
+                .color(p.muted),
+        )
+        .padding([6, 12])
+        .on_press_maybe((!modal.loading && !modal.executing).then_some(Message::PreviewPush))
+        .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+        button(
+            text(if modal.executing {
+                "Hide"
+            } else if modal.progress.is_some() {
+                "Close"
+            } else {
+                "Cancel"
+            })
+            .size(12)
+            .color(p.muted),
+        )
+            .padding([6, 12])
+            .on_press(Message::ClosePushModal)
+            .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+        button(
+            text(if modal.executing { "Pushing..." } else { "Push Changes" })
+                .size(12.5)
+                .color(p.primary_text),
+        )
+        .padding([7, 16])
+        .on_press_maybe(
+            (has_changes && !modal.loading && !modal.executing).then_some(Message::ExecutePush)
+        )
+        .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
+    ]
+    .spacing(10)
+    .align_y(Vertical::Center);
+
+    let mut stat_row = row![
+        text(format!("+{adds}"))
+            .size(11.5)
+            .font(mono)
+            .color(p.green_text),
+        text(format!("-{dels}"))
+            .size(11.5)
+            .font(mono)
+            .color(p.red_text),
+    ]
+    .spacing(8)
+    .align_y(Vertical::Center);
+    if moves > 0 {
+        stat_row = stat_row.push(
+            text(format!("~{moves}"))
+                .size(11.5)
+                .font(mono)
+                .color(p.yellow_text),
+        );
+    }
+    stat_row = stat_row.push(diffstat_squares(adds, dels, moves, p));
+
+    let file_header = container(
+        row![
+            text(file_label).size(12.5).font(mono).color(p.text),
+            space::horizontal(),
+            stat_row,
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+    )
+    .width(Length::Fill)
+    .padding([9, 14])
+    .style(move |_| style::pane_bg(p.tray_bg));
+
+    let diff_body: Element<'_, Message> = if let Some(pr) = &modal.preview {
+        if pr.diff_lines.is_empty() {
+            container(
+                text("No diff - YouTube matches your local Markdown file.")
+                    .size(12.5)
+                    .font(mono)
+                    .color(p.muted),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding([20, 16])
+            .into()
+        } else {
+            let mut gutter_col = Column::new().spacing(0).padding(Padding {
+                top: CODE_VPAD,
+                right: 0.0,
+                bottom: CODE_VPAD,
+                left: 0.0,
+            });
+            let mut bg_stripes = Column::new().spacing(0).width(Length::Fill).padding(Padding {
+                top: CODE_VPAD,
+                right: 0.0,
+                bottom: CODE_VPAD,
+                left: 0.0,
+            });
+            let mut kinds = Vec::with_capacity(pr.diff_lines.len());
+            for line in &pr.diff_lines {
+                kinds.push(line.kind);
+                gutter_col = gutter_col.push(diff_gutter_row(line, mono, light_mode, p));
+                let (_, body_bg, _, _) = diff_row_colors(line.kind, light_mode, p);
+                bg_stripes = bg_stripes.push(
+                    container(space())
+                        .width(Length::Fill)
+                        .height(CODE_LINE_H)
+                        .style(move |_| style::pane_bg(body_bg)),
+                );
+            }
+
+            let gutter = row![
+                gutter_col,
+                rule::vertical(1).style(move |_| style::divider_rule(p)),
+            ]
+            .height(Length::Shrink);
+
+            let diff_editor = text_editor(&state.push_diff_editor)
+                .on_action(Message::PushDiffAction)
+                .highlight_with::<PushDiffHighlighter>(
+                    PushDiffSettings {
+                        kinds,
+                        query: state.query.clone(),
+                    },
+                    |tok, theme| {
+                        let light_mode = matches!(theme, iced::Theme::Light);
+                        tok.to_format(iced::Font::with_name("Consolas"), light_mode)
+                    },
+                )
+                .font(mono)
+                .size(12.5)
+                .line_height(text::LineHeight::Absolute(Pixels(CODE_LINE_H)))
+                .wrapping(text::Wrapping::None)
+                .height(Length::Shrink)
+                .padding(Padding {
+                    top: CODE_VPAD,
+                    right: 12.0,
+                    bottom: CODE_VPAD,
+                    left: 10.0,
+                })
+                .style(move |_, _| style::transparent_code_editor(p));
+
+            let code_layer: Element<'_, Message> = stack![bg_stripes, diff_editor].into();
+            line_numbered_scroll(
+                p,
+                state.push_diff_scroll_id.clone(),
+                gutter.into(),
+                code_layer,
+                None,
+            )
+        }
+    } else if modal.loading {
+        container(
+            text("Fetching live YouTube playlist state...")
+                .size(12.5)
+                .font(mono)
+                .color(p.dim),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding([20, 16])
+        .into()
+    } else {
+        space().width(Length::Fill).height(Length::Fill).into()
+    };
+
+    let file_card = container(
+        column![
+            file_header,
+            rule::horizontal(1).style(move |_| style::divider_rule(p)),
+            container(diff_body)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| style::pane_bg(p.console_dark_bg)),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .clip(true)
+    .style(move |_| iced::widget::container::Style {
+        background: Some(iced::Background::Color(p.console_dark_bg)),
+        border: iced::Border {
+            radius: iced::border::Radius::from(8.0),
+            width: 1.0,
+            color: p.border_strong,
+        },
+        ..Default::default()
+    });
+
+    let mut page = column![top_bar].spacing(10).width(Length::Fill).height(Length::Fill);
+
+    if let Some(prog) = &modal.progress {
+        let banner_color = if modal.executing {
+            p.yellow_text
+        } else {
+            p.green_text
+        };
+        page = page.push(
+            container(
+                text(prog.trim())
+                    .size(11.5)
+                    .font(mono)
+                    .color(banner_color)
+                    .wrapping(text::Wrapping::None),
+            )
+            .width(Length::Fill)
+            .padding([6, 12])
+            .clip(true)
+            .style(move |_| style::panel(p, p.tray_bg, 6.0)),
+        );
+    }
+    if let Some(err) = &modal.error {
+        page = page.push(
+            container(text(err).size(12).color(p.red_text))
+                .width(Length::Fill)
+                .padding([6, 12])
+                .style(move |_| style::panel(p, p.tray_bg, 6.0)),
+        );
+    }
+    page = page.push(file_card);
+
+    let card = opaque(
+        container(page)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(16)
+            .style(move |_| style::modal_card(p)),
+    );
+
+    container(card)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 20.0,
+            right: 44.0,
+            bottom: 20.0,
+            left: 44.0,
+        })
+        .into()
+}

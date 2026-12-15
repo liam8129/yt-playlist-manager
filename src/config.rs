@@ -1,0 +1,254 @@
+//! Reads/writes `~/.ypm/config.toml` and ensures data directories exist.
+
+use serde::{Deserialize, Serialize};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const MIN_SYNC_INTERVAL_MINUTES: u64 = 10;
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+pub struct Config {
+    #[serde(default = "default_sync_interval_minutes")]
+    pub sync_interval_minutes: u64,
+    #[serde(default = "default_downloads_dir")]
+    pub downloads_dir: PathBuf,
+    #[serde(default = "default_playlists_dir")]
+    pub playlists_dir: PathBuf,
+    #[serde(default = "default_ytdlp")]
+    pub ytdlp_path: String,
+    #[serde(default = "default_ffmpeg")]
+    pub ffmpeg_path: String,
+    #[serde(default = "default_cookies_browser")]
+    pub cookies_from_browser: String,
+    #[serde(default = "default_archive_missing")]
+    pub archive_missing: bool,
+    #[serde(default)]
+    pub light_mode: bool,
+    #[serde(default = "default_console_mode")]
+    pub console_mode: String,
+    #[serde(default = "default_download_concurrency")]
+    pub download_concurrency: usize,
+    #[serde(default)]
+    pub playlists: Vec<PlaylistConfig>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+pub struct PlaylistConfig {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub md_file: String,
+    #[serde(default)]
+    pub number_files: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            sync_interval_minutes: default_sync_interval_minutes(),
+            downloads_dir: default_downloads_dir(),
+            playlists_dir: default_playlists_dir(),
+            ytdlp_path: default_ytdlp(),
+            ffmpeg_path: default_ffmpeg(),
+            cookies_from_browser: default_cookies_browser(),
+            archive_missing: default_archive_missing(),
+            light_mode: false,
+            console_mode: default_console_mode(),
+            download_concurrency: default_download_concurrency(),
+            playlists: Vec::new(),
+        }
+    }
+}
+
+fn default_sync_interval_minutes() -> u64 {
+    30
+}
+fn default_downloads_dir() -> PathBuf {
+    PathBuf::from("downloads")
+}
+fn default_playlists_dir() -> PathBuf {
+    PathBuf::from("playlists")
+}
+fn default_ytdlp() -> String {
+    "yt-dlp".to_string()
+}
+fn default_ffmpeg() -> String {
+    "ffmpeg".to_string()
+}
+fn default_cookies_browser() -> String {
+    "auto".to_string()
+}
+fn default_archive_missing() -> bool {
+    true
+}
+fn default_console_mode() -> String {
+    "in_app".to_string()
+}
+fn default_download_concurrency() -> usize {
+    2
+}
+
+/// Uses `YPM_HOME` if set, otherwise `~/.ypm`.
+pub fn default_home_dir() -> PathBuf {
+    if let Ok(custom) = env::var("YPM_HOME") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+
+    // USERPROFILE on Windows, HOME on macOS/Linux
+    let user_home = env::var_os("USERPROFILE")
+        .or_else(|| env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    user_home.join(".ypm")
+}
+
+/// Creates `<home>` subfolders and loads `config.toml` (writing defaults if missing).
+pub fn load_or_create(home: &Path) -> Result<Config, String> {
+    fs::create_dir_all(home)
+        .map_err(|e| format!("Failed to create home directory {}: {e}", home.display()))?;
+
+    for sub in ["playlists", "downloads", "cache", "tools"] {
+        let dir = home.join(sub);
+        fs::create_dir_all(&dir)
+            .map_err(|e| format!("Failed to create directory {}: {e}", dir.display()))?;
+    }
+
+    let cfg_path = home.join("config.toml");
+    if !cfg_path.is_file() {
+        let cfg = Config::default();
+        save(home, &cfg)?;
+        return Ok(cfg);
+    }
+
+    let raw = fs::read_to_string(&cfg_path)
+        .map_err(|e| format!("Failed reading {}: {e}", cfg_path.display()))?;
+    let mut cfg: Config =
+        toml::from_str(&raw).map_err(|e| format!("Failed parsing {}: {e}", cfg_path.display()))?;
+    cfg.sync_interval_minutes = cfg.sync_interval_minutes.max(MIN_SYNC_INTERVAL_MINUTES);
+    Ok(cfg)
+}
+
+pub fn save(home: &Path, cfg: &Config) -> Result<(), String> {
+    let text =
+        toml::to_string_pretty(cfg).map_err(|e| format!("Failed encoding config.toml: {e}"))?;
+    let cfg_path = home.join("config.toml");
+    fs::write(&cfg_path, text)
+        .map_err(|e| format!("Failed writing {}: {e}", cfg_path.display()))
+}
+
+/// Joins relative config paths onto `home`, leaving absolute paths as-is.
+pub fn resolve_path(home: &Path, configured: &Path) -> PathBuf {
+    if configured.is_relative() {
+        home.join(configured)
+    } else {
+        configured.to_path_buf()
+    }
+}
+
+/// Uses `pl.md_file` if configured, otherwise `<playlists_dir>/<safe_name>.md`.
+pub fn resolve_playlist_md_path(home: &Path, cfg: &Config, pl: &PlaylistConfig) -> PathBuf {
+    let custom = pl.md_file.trim();
+    if !custom.is_empty() {
+        return resolve_path(home, Path::new(custom));
+    }
+    let dir = resolve_path(home, &cfg.playlists_dir);
+    dir.join(format!("{}.md", sanitize_name(&pl.name)))
+}
+
+/// Finds a playlist by exact case-insensitive name, or unique/first prefix match.
+pub fn find_playlist<'a>(cfg: &'a Config, target: &str) -> Option<&'a PlaylistConfig> {
+    if let Some(exact) = cfg
+        .playlists
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(target))
+    {
+        return Some(exact);
+    }
+    let needle = target.to_lowercase();
+    cfg.playlists
+        .iter()
+        .find(|p| p.name.to_lowercase().starts_with(&needle))
+}
+
+/// Replaces characters that are illegal in OS filenames with underscores.
+pub fn sanitize_name(name: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            _ => c,
+        })
+        .collect();
+
+    if cleaned.is_empty() {
+        "playlist".to_string()
+    } else {
+        cleaned
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("ypm_test_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn creates_default_config_and_reloads_cleanly() {
+        let dir = temp_test_dir("cfg_roundtrip");
+        let mut cfg = load_or_create(&dir).expect("load_or_create should succeed");
+        assert_eq!(cfg.sync_interval_minutes, 30);
+        assert!(dir.join("playlists").is_dir());
+        assert!(dir.join("tools").is_dir());
+
+        cfg.playlists.push(PlaylistConfig {
+            name: "Sample Playlist".to_string(),
+            url: "https://example.com/playlist?list=TEST_01".to_string(),
+            md_file: String::new(),
+            number_files: true,
+        });
+        save(&dir, &cfg).expect("save should succeed");
+
+        let reloaded = load_or_create(&dir).expect("reload should succeed");
+        assert_eq!(reloaded, cfg);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolves_relative_and_absolute_paths() {
+        let home = Path::new("test_home");
+        assert_eq!(
+            resolve_path(home, Path::new("downloads")),
+            Path::new("test_home").join("downloads")
+        );
+    }
+
+    #[test]
+    fn sanitizes_unsafe_filename_characters() {
+        assert_eq!(sanitize_name("My: Best/Mix?"), "My_ Best_Mix_");
+        assert_eq!(sanitize_name("   "), "playlist");
+    }
+
+    #[test]
+    fn clamps_tiny_sync_interval_on_load() {
+        let dir = temp_test_dir("cfg_min_interval");
+        let mut cfg = load_or_create(&dir).expect("load_or_create should succeed");
+        cfg.sync_interval_minutes = 1;
+        save(&dir, &cfg).expect("save should succeed");
+
+        let reloaded = load_or_create(&dir).expect("reload should succeed");
+        assert_eq!(reloaded.sync_interval_minutes, MIN_SYNC_INTERVAL_MINUTES);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

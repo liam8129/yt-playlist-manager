@@ -1,0 +1,355 @@
+//! Playlists homepage grid and Add Playlist screen.
+
+use super::style;
+use super::{AppState, Message, NavPage};
+use iced::alignment::{Horizontal, Vertical};
+use iced::widget::{
+    Column, Row, button, column, container, image, row, rule, scrollable, space, text, text_input,
+};
+use iced::{ContentFit, Element, Length, Padding};
+
+pub fn view_playlists_home(state: &AppState) -> Element<'_, Message> {
+    let p = style::palette(state.settings.light_mode);
+    let mut header = row![
+        column![
+            text("Playlists").size(22).color(p.text),
+            text(format!("{} playlist(s)", state.playlists.len()))
+                .size(12)
+                .color(p.muted),
+        ]
+        .spacing(3),
+        space::horizontal(),
+    ]
+    .align_y(Vertical::Center);
+    if !state.playlists.is_empty() {
+        header = header.push(
+            button(text("+ Add Playlist").size(12).color(p.primary_text))
+                .padding([7, 14])
+                .on_press(Message::SelectPage(NavPage::AddPlaylist))
+                .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
+        );
+    }
+
+    let q = state.query.trim().to_lowercase();
+    let visible: Vec<(usize, &super::LoadedPlaylist)> = state
+        .playlists
+        .iter()
+        .enumerate()
+        .filter(|(_, pl)| {
+            q.is_empty()
+                || pl.name.to_lowercase().contains(&q)
+                || pl.owner_name.to_lowercase().contains(&q)
+        })
+        .collect();
+
+    let body: Element<'_, Message> = if state.playlists.is_empty() {
+        container(
+            column![
+                text("No playlists connected yet.").size(15).color(p.muted),
+                button(text("+ Add Playlist").size(12.5).color(p.primary_text))
+                    .padding([8, 16])
+                    .on_press(Message::SelectPage(NavPage::AddPlaylist))
+                    .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
+            ]
+            .spacing(12)
+            .align_x(Horizontal::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into()
+    } else {
+        let mut section_cards: Vec<(usize, usize, &super::LoadedPlaylist, &crate::markdown::Section)> =
+            Vec::new();
+        for (pl_idx, pl) in state.playlists.iter().enumerate() {
+            for (sec_idx, sec) in pl.doc.sections.iter().enumerate() {
+                if sec.tracks.is_empty() {
+                    continue;
+                }
+                if q.is_empty()
+                    || sec.title.to_lowercase().contains(&q)
+                    || pl.name.to_lowercase().contains(&q)
+                {
+                    section_cards.push((pl_idx, sec_idx, pl, sec));
+                }
+            }
+        }
+
+        let card_w = 236.0f32;
+        let gap = 18.0f32;
+        let avail_w = (state.window_width - state.rail_width - 60.0).max(card_w);
+        let cols = (((avail_w + gap) / (card_w + gap)).floor() as usize).clamp(1, 4);
+
+        let mut grid_rows = Column::new()
+            .spacing(16)
+            .width(Length::Fill)
+            .padding(Padding {
+                top: 4.0,
+                right: 12.0,
+                bottom: 14.0,
+                left: 0.0,
+            });
+
+        if !visible.is_empty() {
+            if !section_cards.is_empty() {
+                grid_rows = grid_rows.push(text("Playlists").size(11.5).color(p.dim));
+            }
+            for slice in visible.chunks(cols) {
+                let mut cards_row = Row::new().spacing(gap).align_y(Vertical::Top);
+                for &(idx, pl) in slice {
+                    cards_row = cards_row.push(view_home_playlist_card(state, p, idx, pl));
+                }
+                // Center each row so 1, 2, 3, or uneven counts stay visually balanced.
+                grid_rows = grid_rows.push(
+                    container(cards_row)
+                        .width(Length::Fill)
+                        .center_x(Length::Fill),
+                );
+            }
+        }
+
+        if !section_cards.is_empty() {
+            if !visible.is_empty() {
+                grid_rows = grid_rows.push(
+                    container(rule::horizontal(1).style(move |_| style::divider_rule(p)))
+                        .padding([6, 0]),
+                );
+            }
+            grid_rows = grid_rows.push(text("Sections").size(11.5).color(p.dim));
+            let sec_card_w = 172.0f32;
+            let sec_gap = 14.0f32;
+            let sec_cols = (((avail_w + sec_gap) / (sec_card_w + sec_gap)).floor() as usize).clamp(1, 6);
+            for slice in section_cards.chunks(sec_cols) {
+                let mut sec_row = Row::new().spacing(sec_gap).align_y(Vertical::Top);
+                for &(pl_idx, sec_idx, pl, sec) in slice {
+                    sec_row = sec_row.push(view_home_section_card(state, p, pl_idx, sec_idx, pl, sec));
+                }
+                grid_rows = grid_rows.push(
+                    container(sec_row)
+                        .width(Length::Fill)
+                        .center_x(Length::Fill),
+                );
+            }
+        }
+
+        if visible.is_empty() && section_cards.is_empty() {
+            grid_rows = grid_rows.push(
+                container(text("No matching playlists or sections.").size(13).color(p.muted))
+                    .width(Length::Fill)
+                    .padding([28, 0])
+                    .center_x(Length::Fill),
+            );
+        }
+
+        scrollable(grid_rows)
+            .id(state.home_scroll_id.clone())
+            .on_scroll(|vp| {
+                Message::Scrolled(super::ScrollTarget::Home, vp.absolute_offset().y)
+            })
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new().width(6).scroller_width(6),
+            ))
+            .style(move |t, s| style::clean_scrollbar(p, t, s))
+            .into()
+    };
+
+    container(column![header, body].spacing(18).height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 22.0,
+            right: 26.0,
+            bottom: 0.0,
+            left: 26.0,
+        })
+        .style(move |_| style::pane_bg(p.main_bg))
+        .into()
+}
+
+fn view_home_playlist_card<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    idx: usize,
+    pl: &'a super::LoadedPlaylist,
+) -> Element<'a, Message> {
+    let total = pl.total_count();
+    let downloaded = pl
+        .doc
+        .all_tracks()
+        .iter()
+        .filter(|t| state.downloaded_ids.contains(&t.id))
+        .count();
+
+    let thumb: Element<'_, Message> = match &pl.cover_handle {
+        Some(handle) => image(handle.clone())
+            .width(224)
+            .height(126)
+            .border_radius(10.0)
+            .content_fit(ContentFit::Cover)
+            .into(),
+        None => container(text("No Artwork").size(12).color(p.dim))
+            .width(224)
+            .height(126)
+            .center_x(224)
+            .center_y(126)
+            .style(move |_| style::panel(p, p.tray_bg, 10.0))
+            .into(),
+    };
+
+    let mut meta = Column::new()
+        .push(thumb)
+        .push(text(&pl.name).size(13.5).color(p.text))
+        .push(
+            text(format!("{total} tracks · {downloaded} downloaded"))
+                .size(11.5)
+                .color(p.muted),
+        )
+        .spacing(6);
+
+    let owner_clean = pl.owner_name.trim();
+    if !owner_clean.is_empty() {
+        let mut owner_row = Row::new().spacing(6).align_y(Vertical::Center);
+        if let Some(av) = &pl.avatar_handle {
+            owner_row = owner_row.push(
+                image(av.clone())
+                    .width(14)
+                    .height(14)
+                    .border_radius(7.0)
+                    .content_fit(ContentFit::Cover),
+            );
+        }
+        owner_row = owner_row.push(text(owner_clean).size(11).color(p.dim));
+        meta = meta.push(owner_row);
+    }
+
+    button(meta)
+        .width(236)
+        .padding(6)
+        .on_press(Message::SelectPlaylist(idx))
+        .style(move |_, s| style::grid_card_button(p, false, matches!(s, button::Status::Hovered)))
+        .into()
+}
+
+fn view_home_section_card<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    pl_idx: usize,
+    sec_idx: usize,
+    pl: &'a super::LoadedPlaylist,
+    sec: &'a crate::markdown::Section,
+) -> Element<'a, Message> {
+    let total = sec.tracks.len();
+    let downloaded = sec
+        .tracks
+        .iter()
+        .filter(|t| state.downloaded_ids.contains(&t.id))
+        .count();
+
+    let thumb_handle = sec
+        .tracks
+        .iter()
+        .find_map(|t| state.track_thumbs.get(&t.id))
+        .or(pl.cover_handle.as_ref());
+
+    let thumb: Element<'_, Message> = match thumb_handle {
+        Some(handle) => image(handle.clone())
+            .width(160)
+            .height(90)
+            .border_radius(8.0)
+            .content_fit(ContentFit::Cover)
+            .into(),
+        None => container(text("Section").size(11).color(p.dim))
+            .width(160)
+            .height(90)
+            .center_x(160)
+            .center_y(90)
+            .style(move |_| style::panel(p, p.tray_bg, 8.0))
+            .into(),
+    };
+
+    let title_shown = super::views_tracks::truncate_title(&sec.title, 22);
+    let sub_shown = super::views_tracks::truncate_title(&format!("{downloaded}/{total} · {}", pl.name), 25);
+    let meta = Column::new()
+        .push(thumb)
+        .push(
+            text(title_shown)
+                .size(12.5)
+                .color(p.text)
+                .wrapping(text::Wrapping::None),
+        )
+        .push(
+            text(sub_shown)
+                .size(11)
+                .color(p.muted)
+                .wrapping(text::Wrapping::None),
+        )
+        .spacing(4);
+
+    button(meta)
+        .width(172)
+        .padding(6)
+        .on_press(Message::SelectPlaylistSection(pl_idx, sec_idx))
+        .style(move |_, s| style::grid_card_button(p, false, matches!(s, button::Status::Hovered)))
+        .into()
+}
+
+pub fn view_add_playlist_page(state: &AppState) -> Element<'_, Message> {
+    let p = style::palette(state.settings.light_mode);
+    let browse_btn = button(
+        container(super::tint_svg(&state.icons.folder, 15.0, p.text))
+            .width(20)
+            .height(20)
+            .center_x(20)
+            .center_y(20),
+    )
+    .padding([8, 9])
+    .on_press_maybe((!state.busy && !state.picking_file).then_some(Message::PickConnectMdFile))
+    .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered)));
+
+    let input = text_input(
+        "Playlist URL or existing .md file path...",
+        &state.connect_url,
+    )
+    .on_input(Message::ConnectUrlChanged)
+    .on_submit(Message::SubmitConnect)
+    .padding([9, 12])
+    .size(13)
+    .style(move |_, s| style::search_input(p, s));
+
+    let btn = button(
+        text(if state.busy { "Connecting..." } else { "Connect & Sync" })
+            .size(12.5)
+            .color(p.primary_text),
+    )
+    .padding([9, 16])
+    .on_press_maybe((!state.busy && !state.connect_url.trim().is_empty()).then_some(Message::SubmitConnect))
+    .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered)));
+
+    let mut card_col = column![
+        text("Add Playlist").size(20).color(p.text),
+        text("Paste a remote playlist URL, or pick/paste an existing valid .md playlist file to link and sync.")
+            .size(12.5)
+            .color(p.muted),
+        row![browse_btn, input, btn].spacing(8).align_y(Vertical::Center),
+    ]
+    .spacing(14);
+
+    if let Some(err) = &state.connect_error {
+        card_col = card_col.push(text(err).size(12).color(p.red_text));
+    }
+
+    let card = container(card_col)
+        .padding(24)
+        .max_width(620)
+        .style(move |_| style::panel(p, p.tray_bg, 10.0));
+
+    container(card)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into()
+}
