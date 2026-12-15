@@ -1,0 +1,475 @@
+//! Visual theme palettes (Dark `#161719` & Light `#F5F6F8`) and widget styles.
+
+use iced::border::Radius;
+use iced::overlay::menu;
+use iced::widget::{button, container, pick_list, rule, scrollable, text_editor, text_input};
+use iced::{Background, Border, Color, Shadow, Vector};
+
+#[derive(Debug, Clone, Copy)]
+pub struct Palette {
+    pub main_bg: Color,
+    pub tray_bg: Color,
+    pub console_dark_bg: Color,
+    pub border: Color,
+    pub border_strong: Color,
+    pub text: Color,
+    pub muted: Color,
+    pub dim: Color,
+    pub maroon: Color,
+    pub maroon_highlight: Color,
+    pub maroon_hover: Color,
+    pub maroon_border: Color,
+    pub maroon_primary: Color,
+    pub maroon_primary_hover: Color,
+    pub primary_text: Color,
+    pub red_text: Color,
+    pub green_text: Color,
+    pub yellow_text: Color,
+    pub orange_text: Color,
+    pub scrollbar_thumb: Color,
+    pub modal_backdrop: Color,
+    pub shadow_color: Color,
+}
+
+pub const DARK: Palette = Palette {
+    main_bg: Color::from_rgb(0.086, 0.090, 0.098),
+    tray_bg: Color::from_rgb(0.145, 0.149, 0.165),
+    console_dark_bg: Color::from_rgb(0.063, 0.067, 0.075),
+    border: Color::from_rgba(1.0, 1.0, 1.0, 0.07),
+    border_strong: Color::from_rgba(1.0, 1.0, 1.0, 0.14),
+    text: Color::from_rgb(0.945, 0.953, 0.965),
+    muted: Color::from_rgb(0.580, 0.600, 0.640),
+    dim: Color::from_rgb(0.420, 0.440, 0.480),
+    maroon: Color::from_rgb(0.502, 0.0, 0.0),
+    maroon_highlight: Color::from_rgba(0.502, 0.0, 0.0, 0.28),
+    maroon_hover: Color::from_rgba(0.502, 0.0, 0.0, 0.16),
+    maroon_border: Color::from_rgba(0.502, 0.0, 0.0, 0.72),
+    maroon_primary: Color::from_rgba(0.502, 0.0, 0.0, 0.58),
+    maroon_primary_hover: Color::from_rgba(0.502, 0.0, 0.0, 0.84),
+    primary_text: Color::from_rgb(0.96, 0.97, 0.98),
+    red_text: Color::from_rgb(0.92, 0.36, 0.36),
+    green_text: Color::from_rgb(0.43, 0.90, 0.68),
+    yellow_text: Color::from_rgb(0.96, 0.80, 0.34),
+    orange_text: Color::from_rgb(0.96, 0.58, 0.28),
+    scrollbar_thumb: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+    modal_backdrop: Color::from_rgba(0.0, 0.0, 0.0, 0.65),
+    shadow_color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
+};
+
+pub const LIGHT: Palette = Palette {
+    main_bg: Color::from_rgb(0.957, 0.961, 0.969),
+    tray_bg: Color::from_rgb(1.0, 1.0, 1.0),
+    console_dark_bg: Color::from_rgb(0.922, 0.929, 0.945),
+    border: Color::from_rgba(0.06, 0.09, 0.16, 0.10),
+    border_strong: Color::from_rgba(0.06, 0.09, 0.16, 0.20),
+    text: Color::from_rgb(0.094, 0.102, 0.122),
+    muted: Color::from_rgb(0.322, 0.345, 0.400),
+    dim: Color::from_rgb(0.431, 0.455, 0.510),
+    maroon: Color::from_rgb(0.580, 0.04, 0.06),
+    maroon_highlight: Color::from_rgba(0.60, 0.05, 0.06, 0.14),
+    maroon_hover: Color::from_rgba(0.60, 0.05, 0.06, 0.08),
+    maroon_border: Color::from_rgba(0.60, 0.05, 0.06, 0.55),
+    maroon_primary: Color::from_rgba(0.58, 0.04, 0.06, 0.90),
+    maroon_primary_hover: Color::from_rgba(0.50, 0.02, 0.04, 1.0),
+    primary_text: Color::from_rgb(0.98, 0.98, 0.99),
+    red_text: Color::from_rgb(0.76, 0.15, 0.15),
+    green_text: Color::from_rgb(0.08, 0.56, 0.33),
+    yellow_text: Color::from_rgb(0.72, 0.48, 0.03),
+    orange_text: Color::from_rgb(0.80, 0.39, 0.05),
+    scrollbar_thumb: Color::from_rgba(0.06, 0.09, 0.16, 0.20),
+    modal_backdrop: Color::from_rgba(0.06, 0.09, 0.16, 0.35),
+    shadow_color: Color::from_rgba(0.06, 0.09, 0.16, 0.16),
+};
+
+pub fn palette(light_mode: bool) -> Palette {
+    if light_mode { LIGHT } else { DARK }
+}
+
+pub fn panel(p: Palette, bg: Color, radius: f32) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(bg)),
+        border: Border {
+            radius: Radius::from(radius),
+            width: 1.0,
+            color: p.border,
+        },
+        ..Default::default()
+    }
+}
+
+pub fn console_card(p: Palette) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(p.tray_bg)),
+        border: Border {
+            radius: Radius::from(10.0),
+            width: 1.0,
+            color: p.border_strong,
+        },
+        shadow: Shadow {
+            color: p.shadow_color,
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 12.0,
+        },
+        ..Default::default()
+    }
+}
+
+pub fn console_header(p: Palette, collapsed: bool) -> container::Style {
+    let bottom = if collapsed { 9.0 } else { 0.0 };
+    container::Style {
+        background: Some(Background::Color(p.tray_bg)),
+        border: Border {
+            radius: Radius {
+                top_left: 9.0,
+                top_right: 9.0,
+                bottom_right: bottom,
+                bottom_left: bottom,
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+pub fn console_log_box(p: Palette) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(p.console_dark_bg)),
+        border: Border {
+            radius: Radius {
+                top_left: 0.0,
+                top_right: 0.0,
+                bottom_right: 9.0,
+                bottom_left: 9.0,
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+pub fn pane_bg(bg: Color) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(bg)),
+        ..Default::default()
+    }
+}
+
+pub fn divider_rule(p: Palette) -> rule::Style {
+    rule::Style {
+        color: p.border,
+        radius: Radius::from(0.0),
+        fill_mode: rule::FillMode::Full,
+        snap: true,
+    }
+}
+
+fn nav_button_with_base(
+    p: Palette,
+    base: Color,
+    active: bool,
+    hovered: bool,
+) -> button::Style {
+    button::Style {
+        background: Some(Background::Color(if active {
+            p.maroon_highlight
+        } else if hovered {
+            p.maroon_hover
+        } else {
+            base
+        })),
+        border: Border {
+            radius: Radius::from(6.0),
+            ..Default::default()
+        },
+        text_color: p.text,
+        ..Default::default()
+    }
+}
+
+pub fn nav_button(p: Palette, active: bool, hovered: bool) -> button::Style {
+    nav_button_with_base(p, Color::TRANSPARENT, active, hovered)
+}
+
+pub fn tray_nav_button(p: Palette, active: bool, hovered: bool) -> button::Style {
+    nav_button_with_base(p, p.tray_bg, active, hovered)
+}
+
+pub fn flat_link_button(p: Palette, hovered: bool) -> button::Style {
+    button::Style {
+        background: Some(Background::Color(Color::TRANSPARENT)),
+        border: Border::default(),
+        text_color: if hovered { p.text } else { p.muted },
+        ..Default::default()
+    }
+}
+
+pub fn soft_button(p: Palette, hovered: bool) -> button::Style {
+    button::Style {
+        background: Some(Background::Color(if hovered {
+            p.maroon_hover
+        } else {
+            Color::TRANSPARENT
+        })),
+        border: Border {
+            radius: Radius::from(6.0),
+            ..Default::default()
+        },
+        text_color: if hovered { p.text } else { p.muted },
+        ..Default::default()
+    }
+}
+
+pub fn primary_button(p: Palette, hovered: bool) -> button::Style {
+    button::Style {
+        background: Some(Background::Color(if hovered {
+            p.maroon_primary_hover
+        } else {
+            p.maroon_primary
+        })),
+        border: Border {
+            radius: Radius::from(6.0),
+            ..Default::default()
+        },
+        text_color: p.primary_text,
+        ..Default::default()
+    }
+}
+
+fn grid_card_bg(p: Palette, selected: bool, hovered: bool) -> Background {
+    Background::Color(if selected {
+        p.maroon_highlight
+    } else if hovered {
+        p.maroon_hover
+    } else {
+        Color::TRANSPARENT
+    })
+}
+
+pub fn grid_card_container(p: Palette, selected: bool, hovered: bool) -> container::Style {
+    container::Style {
+        background: Some(grid_card_bg(p, selected, hovered)),
+        border: Border {
+            radius: Radius::from(8.0),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+pub fn grid_card_button(p: Palette, selected: bool, hovered: bool) -> button::Style {
+    button::Style {
+        background: Some(grid_card_bg(p, selected, hovered)),
+        border: Border {
+            radius: Radius::from(8.0),
+            ..Default::default()
+        },
+        text_color: p.text,
+        ..Default::default()
+    }
+}
+
+pub fn context_menu_card(p: Palette) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(p.tray_bg)),
+        border: Border {
+            radius: Radius::from(8.0),
+            width: 1.0,
+            color: p.border_strong,
+        },
+        shadow: Shadow {
+            color: p.shadow_color,
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 16.0,
+        },
+        ..Default::default()
+    }
+}
+
+pub fn search_box(p: Palette) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(p.tray_bg)),
+        border: Border {
+            radius: Radius::from(6.0),
+            width: 1.0,
+            color: p.border,
+        },
+        ..Default::default()
+    }
+}
+
+pub fn transparent_input(p: Palette, _status: text_input::Status) -> text_input::Style {
+    text_input::Style {
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border::default(),
+        icon: p.muted,
+        placeholder: p.dim,
+        value: p.text,
+        selection: p.maroon_highlight,
+    }
+}
+
+pub fn insert_plus_button(p: Palette, hovered: bool) -> button::Style {
+    button::Style {
+        background: Some(Background::Color(if hovered {
+            p.maroon_primary_hover
+        } else {
+            p.tray_bg
+        })),
+        border: Border {
+            radius: Radius::from(5.0),
+            width: 1.0,
+            color: p.border_strong,
+        },
+        text_color: if hovered { p.primary_text } else { p.text },
+        ..Default::default()
+    }
+}
+
+pub fn modal_backdrop(p: Palette) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(p.modal_backdrop)),
+        ..Default::default()
+    }
+}
+
+pub fn modal_card(p: Palette) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(p.tray_bg)),
+        border: Border {
+            radius: Radius::from(10.0),
+            width: 1.0,
+            color: p.border_strong,
+        },
+        shadow: Shadow {
+            color: p.shadow_color,
+            offset: Vector::new(0.0, 8.0),
+            blur_radius: 28.0,
+        },
+        ..Default::default()
+    }
+}
+
+pub fn search_input(p: Palette, status: text_input::Status) -> text_input::Style {
+    let focused = matches!(status, text_input::Status::Focused { .. });
+    text_input::Style {
+        background: Background::Color(p.tray_bg),
+        border: Border {
+            radius: Radius::from(6.0),
+            width: 1.0,
+            color: if focused { p.maroon } else { p.border },
+        },
+        icon: p.muted,
+        placeholder: p.dim,
+        value: p.text,
+        selection: p.maroon_highlight,
+    }
+}
+
+pub fn dropdown_style(p: Palette, status: pick_list::Status) -> pick_list::Style {
+    let active = matches!(
+        status,
+        pick_list::Status::Hovered | pick_list::Status::Opened { .. }
+    );
+    pick_list::Style {
+        text_color: p.text,
+        placeholder_color: p.dim,
+        handle_color: p.muted,
+        background: Background::Color(p.tray_bg),
+        border: Border {
+            radius: Radius::from(6.0),
+            width: 1.0,
+            color: if active { p.maroon } else { p.border },
+        },
+    }
+}
+
+pub fn dropdown_menu_style(p: Palette) -> menu::Style {
+    menu::Style {
+        background: Background::Color(p.tray_bg),
+        border: Border {
+            radius: Radius::from(6.0),
+            width: 1.0,
+            color: p.border_strong,
+        },
+        text_color: p.text,
+        selected_text_color: p.primary_text,
+        selected_background: Background::Color(p.maroon_primary),
+        shadow: Shadow {
+            color: p.shadow_color,
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 14.0,
+        },
+    }
+}
+
+pub fn clean_scrollbar(
+    p: Palette,
+    theme: &iced::Theme,
+    status: scrollable::Status,
+) -> scrollable::Style {
+    let mut base = scrollable::default(theme, status);
+    base.container = container::Style::default();
+    base.vertical_rail.background = Some(Background::Color(Color::TRANSPARENT));
+    base.vertical_rail.border = Border::default();
+    base.vertical_rail.scroller.background = Background::Color(p.scrollbar_thumb);
+    base.vertical_rail.scroller.border = Border {
+        radius: Radius::from(4.0),
+        ..Default::default()
+    };
+    base
+}
+
+pub fn transparent_code_editor(p: Palette) -> text_editor::Style {
+    text_editor::Style {
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border::default(),
+        placeholder: p.dim,
+        value: p.text,
+        selection: p.maroon_highlight,
+    }
+}
+
+pub fn console_editor(p: Palette) -> text_editor::Style {
+    text_editor::Style {
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border::default(),
+        placeholder: p.dim,
+        value: p.muted,
+        selection: p.maroon_highlight,
+    }
+}
+
+pub fn console_snap_target(p: Palette) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgba(
+            p.maroon.r,
+            p.maroon.g,
+            p.maroon.b,
+            0.22,
+        ))),
+        border: Border {
+            radius: Radius::from(10.0),
+            width: 2.0,
+            color: p.maroon_border,
+        },
+        ..Default::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogKind {
+    Info,
+    Highlight,
+    Success,
+    Error,
+}
+
+/// Maps explicit console log levels to palette colors without scanning song titles.
+pub fn log_color(p: Palette, kind: LogKind) -> Color {
+    match kind {
+        LogKind::Error => p.red_text,
+        LogKind::Success => p.green_text,
+        LogKind::Highlight => p.text,
+        LogKind::Info => p.muted,
+    }
+}
