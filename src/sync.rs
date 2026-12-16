@@ -180,6 +180,68 @@ pub fn register_existing_md(
     }
 }
 
+/// Registers valid playlist `.md` files already inside `playlists_dir` missing from `config.toml`.
+pub fn discover_folder_playlists(home: &Path, cfg: &mut Config) -> Vec<String> {
+    let dir = config::resolve_path(home, &cfg.playlists_dir);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+
+    let mut md_paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        })
+        .collect();
+    md_paths.sort();
+
+    let mut known_urls: HashSet<String> = cfg
+        .playlists
+        .iter()
+        .map(|p| normalize_playlist_url(&p.url))
+        .collect();
+    let mut known_paths: HashSet<PathBuf> = cfg
+        .playlists
+        .iter()
+        .map(|p| {
+            let resolved = config::resolve_playlist_md_path(home, cfg, p);
+            fs::canonicalize(&resolved).unwrap_or(resolved)
+        })
+        .collect();
+
+    let mut discovered = Vec::new();
+    for path in md_paths {
+        let abs = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if known_paths.contains(&abs) {
+            continue;
+        }
+        let Ok((name, url, md_file)) = validate_existing_md_file(home, cfg, &path) else {
+            continue;
+        };
+        if known_urls.contains(&url) {
+            continue;
+        }
+        cfg.playlists.push(PlaylistConfig {
+            name: name.clone(),
+            url: url.clone(),
+            md_file,
+            number_files: false,
+        });
+        known_urls.insert(url);
+        known_paths.insert(abs);
+        discovered.push(name);
+    }
+
+    if !discovered.is_empty() {
+        let _ = config::save(home, cfg);
+    }
+    discovered
+}
+
 /// Same as `connect`, optionally streaming live progress events and checking `cancel`.
 pub fn connect_with_logs(
     home: &Path,
@@ -1713,5 +1775,44 @@ mod tests {
         );
         let ids: Vec<String> = queue.into_iter().map(|t| t.id).collect();
         assert_eq!(ids, vec!["test_vid_new1", "test_vid_new2", "test_vid_fail"]);
+    }
+
+    #[test]
+    fn discovers_unlisted_md_files_in_playlists_dir() {
+        let dir = std::env::temp_dir().join(format!("ypm_discover_md_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = config::load_or_create(&dir).expect("create temp cfg");
+
+        fs::write(
+            dir.join("playlists").join("First Mix.md"),
+            "# [First Mix](https://example.com/playlist?list=PL_TEST_A)\n\n* [Song A](https://youtu.be/test_vid_001)\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("playlists").join("Second Mix.md"),
+            "# [Second Mix](https://example.com/playlist?list=PL_TEST_B)\n\n* [Song B](https://youtu.be/test_vid_002)\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("playlists").join("unrelated.md"),
+            "# Notes without url\n",
+        )
+        .unwrap();
+        drop(cfg);
+
+        // Simulate deleted config.toml while .md files remain in playlists/.
+        let _ = fs::remove_file(dir.join("config.toml"));
+        let mut fresh = config::load_or_create(&dir).expect("recreate cfg");
+        let found = discover_folder_playlists(&dir, &mut fresh);
+        assert_eq!(found, vec!["First Mix", "Second Mix"]);
+        assert_eq!(fresh.playlists.len(), 2);
+
+        // Second pass should not duplicate already-discovered playlists.
+        let again = discover_folder_playlists(&dir, &mut fresh);
+        assert!(again.is_empty());
+
+        let reloaded = config::load_or_create(&dir).expect("reload saved cfg");
+        assert_eq!(reloaded.playlists.len(), 2);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

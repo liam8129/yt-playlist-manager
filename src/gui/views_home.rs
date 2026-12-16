@@ -9,7 +9,7 @@ use iced::widget::{
 use iced::{ContentFit, Element, Length, Padding};
 
 pub fn view_playlists_home(state: &AppState) -> Element<'_, Message> {
-    let p = style::palette(state.settings.light_mode);
+    let p = state.palette();
     let mut header = row![
         column![
             text("Playlists").size(22).color(p.text),
@@ -297,7 +297,7 @@ fn view_home_section_card<'a>(
 }
 
 pub fn view_add_playlist_page(state: &AppState) -> Element<'_, Message> {
-    let p = style::palette(state.settings.light_mode);
+    let p = state.palette();
     let browse_btn = button(
         container(super::tint_svg(&state.icons.folder, 15.0, p.text))
             .width(20)
@@ -328,12 +328,66 @@ pub fn view_add_playlist_page(state: &AppState) -> Element<'_, Message> {
     .on_press_maybe((!state.busy && !state.connect_url.trim().is_empty()).then_some(Message::SubmitConnect))
     .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered)));
 
+    let drag_active = state.file_drag_hovered;
+    let drop_zone = button(
+        container(
+            row![
+                super::tint_svg(
+                    &state.icons.drop_file,
+                    15.0,
+                    if drag_active { p.text } else { p.muted },
+                ),
+                text(if drag_active {
+                    "Drop .md playlist file to load"
+                } else {
+                    "Drag & drop a .md playlist file here, or click to browse"
+                })
+                .size(12)
+                .color(if drag_active { p.text } else { p.muted }),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .center_x(Length::Fill)
+        .padding([12, 14]),
+    )
+    .width(Length::Fill)
+    .padding(0)
+    .on_press_maybe((!state.busy && !state.picking_file).then_some(Message::PickConnectMdFile))
+    .style(move |_, s| {
+        let hovered = drag_active || matches!(s, button::Status::Hovered);
+        button::Style {
+            background: Some(iced::Background::Color(if drag_active {
+                p.maroon_highlight
+            } else if hovered {
+                p.maroon_hover
+            } else {
+                p.main_bg
+            })),
+            text_color: if hovered { p.text } else { p.muted },
+            border: iced::Border {
+                color: if drag_active {
+                    p.maroon_border
+                } else if hovered {
+                    p.border_strong
+                } else {
+                    p.border
+                },
+                width: if drag_active { 1.5 } else { 1.0 },
+                radius: iced::border::Radius::from(7.0),
+            },
+            ..Default::default()
+        }
+    });
+
     let mut card_col = column![
         text("Add Playlist").size(20).color(p.text),
-        text("Paste a remote playlist URL, or pick/paste an existing valid .md playlist file to link and sync.")
+        text("Paste a remote playlist URL, browse, or drag & drop a valid .md playlist file.")
             .size(12.5)
             .color(p.muted),
         row![browse_btn, input, btn].spacing(8).align_y(Vertical::Center),
+        drop_zone,
     ]
     .spacing(14);
 

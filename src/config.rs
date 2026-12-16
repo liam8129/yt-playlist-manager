@@ -23,10 +23,6 @@ pub struct Config {
     pub cookies_from_browser: String,
     #[serde(default = "default_archive_missing")]
     pub archive_missing: bool,
-    #[serde(default)]
-    pub light_mode: bool,
-    #[serde(default = "default_console_mode")]
-    pub console_mode: String,
     #[serde(default = "default_download_concurrency")]
     pub download_concurrency: usize,
     #[serde(default)]
@@ -53,8 +49,6 @@ impl Default for Config {
             ffmpeg_path: default_ffmpeg(),
             cookies_from_browser: default_cookies_browser(),
             archive_missing: default_archive_missing(),
-            light_mode: false,
-            console_mode: default_console_mode(),
             download_concurrency: default_download_concurrency(),
             playlists: Vec::new(),
         }
@@ -81,9 +75,6 @@ fn default_cookies_browser() -> String {
 }
 fn default_archive_missing() -> bool {
     true
-}
-fn default_console_mode() -> String {
-    "in_app".to_string()
 }
 fn default_download_concurrency() -> usize {
     2
@@ -153,7 +144,11 @@ pub fn resolve_path(home: &Path, configured: &Path) -> PathBuf {
 pub fn resolve_playlist_md_path(home: &Path, cfg: &Config, pl: &PlaylistConfig) -> PathBuf {
     let custom = pl.md_file.trim();
     if !custom.is_empty() {
-        return resolve_path(home, Path::new(custom));
+        let custom_path = Path::new(custom);
+        if custom_path.is_relative() && !custom.contains('/') && !custom.contains('\\') {
+            return resolve_path(home, &cfg.playlists_dir).join(custom_path);
+        }
+        return resolve_path(home, custom_path);
     }
     let dir = resolve_path(home, &cfg.playlists_dir);
     dir.join(format!("{}.md", sanitize_name(&pl.name)))
@@ -230,6 +225,17 @@ mod tests {
         assert_eq!(
             resolve_path(home, Path::new("downloads")),
             Path::new("test_home").join("downloads")
+        );
+        let cfg = Config::default();
+        let bare = PlaylistConfig {
+            name: "Sample Mix".to_string(),
+            url: "https://example.com/playlist?list=TEST_01".to_string(),
+            md_file: "Sample Mix.md".to_string(),
+            number_files: false,
+        };
+        assert_eq!(
+            resolve_playlist_md_path(home, &cfg, &bare),
+            home.join("playlists").join("Sample Mix.md")
         );
     }
 

@@ -1,4 +1,4 @@
-//! Push diff preview page and Settings + collapsible Credits page.
+//! Push diff preview page and Settings page.
 
 use super::style;
 use super::{AppState, Message, NavPage};
@@ -10,7 +10,7 @@ use iced::widget::{
 use iced::{ContentFit, Element, Length, Padding};
 
 pub fn view_push_page(state: &AppState) -> Element<'_, Message> {
-    let p = style::palette(state.settings.light_mode);
+    let p = state.palette();
     let Some(pl) = state.playlists.get(state.active_pl) else {
         return container(text("Select or connect a playlist first.").color(p.muted))
             .width(Length::Fill)
@@ -150,7 +150,7 @@ fn stat_card<'a>(
 }
 
 pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
-    let p = style::palette(state.settings.light_mode);
+    let p = state.palette();
     let s = &state.settings;
 
     let header = row![
@@ -176,55 +176,6 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         .spacing(3),
     ]
     .align_y(Vertical::Center);
-
-    let mut credits_col = column![
-        button(
-            row![
-                text("Credits").size(15).color(p.text),
-                space::horizontal(),
-                text(if state.credits_open { "Hide" } else { "Show" })
-                    .size(12)
-                    .color(p.muted),
-            ]
-            .align_y(Vertical::Center),
-        )
-        .width(Length::Fill)
-        .padding([2, 0])
-        .on_press(Message::ToggleCredits)
-        .style(move |_, st| style::flat_link_button(p, matches!(st, button::Status::Hovered))),
-    ]
-    .spacing(8);
-
-    if state.credits_open {
-        let icon_credits = [
-            ("App logo: Download icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/download"),
-            ("Playlists icon: Songs folder icons created by smashingstocks - Flaticon", "https://www.flaticon.com/free-icons/songs-folder"),
-            ("Settings icon: Settings icons created by Pixel perfect - Flaticon", "https://www.flaticon.com/free-icons/settings"),
-            ("Play icon: Play icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/play"),
-            ("Pause icon: Pause button icons created by inkubators - Flaticon", "https://www.flaticon.com/free-icons/pause-button"),
-            ("Checkmark icon: Tick icons created by Pixel perfect - Flaticon", "https://www.flaticon.com/free-icons/tick"),
-            ("Reload icon: Refresh icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/refresh"),
-            ("Folder icon: Folder icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/folder"),
-            ("Archive icon: Box icons created by Maxim Basinski Premium - Flaticon", "https://www.flaticon.com/free-icons/box"),
-            ("Tools / Wrench icon: Wrench icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/wrench"),
-            ("Sync icon: Cloud sync icons created by yaicon - Flaticon", "https://www.flaticon.com/free-icons/cloud-sync"),
-            ("AI icon: Robot icons created by MetamorphLab - Flaticon", "https://www.flaticon.com/free-icons/robot"),
-            ("Delete icon: Trash can icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/trash-can"),
-            ("X / Unavailable icon: Close icons created by ariefstudio - Flaticon", "https://www.flaticon.com/free-icons/close"),
-            ("Search icon: Search icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/search"),
-            ("Grid icon: Smart grid icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/smart-grid"),
-            ("List icon: Menu icons created by Magnific - Flaticon", "https://www.flaticon.com/free-icons/menu"),
-            ("Console icon: Terminal icons created by GCONS - Flaticon", "https://www.flaticon.com/free-icons/terminal"),
-        ];
-        credits_col = credits_col.push(
-            text("Attribution links stated as required by flaticon.com (see CREDITS.md for <a href> tags)")
-                .size(11.5)
-                .color(p.dim),
-        );
-        for (label, url) in icon_credits {
-            credits_col = credits_col.push(credit_link(p, label, url));
-        }
-    }
 
     let mono = state.mono_font;
     let general_shortcuts: &[(&str, &[&str])] = &[
@@ -400,40 +351,85 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         .spacing(14),
     );
 
-    let personalization_card = settings_section_card(
-        p,
-        "Personalization",
+    let has_custom_colors = !s.bg_color.trim().is_empty()
+        || !s.surface_color.trim().is_empty()
+        || !s.accent_color.trim().is_empty();
+    let base_defaults = style::palette(s.light_mode);
+    let personalization_card = container(
         column![
-            setting_dropdown_row(
-                p,
-                "Appearance",
-                "Choose Light or Dark theme for the desktop interface.",
-                &["Dark", "Light"],
-                Some(if s.light_mode { "Light" } else { "Dark" }),
-                |chosen| Message::ToggleLightMode(chosen == "Light"),
-            ),
-            setting_dropdown_row(
-                p,
-                "Console opens in",
-                "Choose how the sidebar Console opens: docked at the bottom (drag its header to pop into a separate window), a separate window, or your system terminal.",
-                &["In-App Dock", "Separate Window", "System Terminal"],
-                Some(match s.console_mode.as_str() {
-                    "window" => "Separate Window",
-                    "terminal" => "System Terminal",
-                    _ => "In-App Dock",
-                }),
-                |chosen| {
-                    let mapped = match chosen {
-                        "Separate Window" => "window",
-                        "System Terminal" => "terminal",
-                        _ => "in_app",
-                    };
-                    Message::EditConsoleMode(mapped.to_string())
-                },
-            ),
+            row![
+                text("Personalization").size(15).color(p.text),
+                space::horizontal(),
+                button(text("Reset Colors").size(11.5).color(p.muted))
+                    .padding([4, 10])
+                    .on_press_maybe(has_custom_colors.then_some(Message::ResetGuiColors))
+                    .style(move |_, st| style::soft_button(p, matches!(st, button::Status::Hovered))),
+            ]
+            .align_y(Vertical::Center),
+            rule::horizontal(1).style(move |_| style::divider_rule(p)),
+            column![
+                setting_dropdown_row(
+                    p,
+                    "Appearance",
+                    "Choose Light or Dark theme for the desktop interface.",
+                    &["Dark", "Light"],
+                    Some(if s.light_mode { "Light" } else { "Dark" }),
+                    |chosen| Message::ToggleLightMode(chosen == "Light"),
+                ),
+                setting_color_row(
+                    p,
+                    "Background color",
+                    "Primary app window background (#RRGGBB, leave blank for theme default).",
+                    if s.light_mode { "#F4F5F7" } else { "#161719" },
+                    &s.bg_color,
+                    style::parse_hex_color(&s.bg_color).unwrap_or(base_defaults.main_bg),
+                    Message::EditBgColor,
+                ),
+                setting_color_row(
+                    p,
+                    "Surface / tray color",
+                    "Console tray, headers, and button surface (#RRGGBB, leave blank for default).",
+                    if s.light_mode { "#FFFFFF" } else { "#25262A" },
+                    &s.surface_color,
+                    style::parse_hex_color(&s.surface_color).unwrap_or(base_defaults.tray_bg),
+                    Message::EditSurfaceColor,
+                ),
+                setting_color_row(
+                    p,
+                    "Accent color",
+                    "Highlight and active button accent (#RRGGBB, leave blank for default).",
+                    if s.light_mode { "#940A0F" } else { "#800000" },
+                    &s.accent_color,
+                    style::parse_hex_color(&s.accent_color).unwrap_or(base_defaults.maroon),
+                    Message::EditAccentColor,
+                ),
+                setting_dropdown_row(
+                    p,
+                    "Console opens in",
+                    "Choose how the sidebar Console opens: docked at the bottom (drag its header to pop into a separate window), a separate window, or your system terminal.",
+                    &["In-App Dock", "Separate Window", "System Terminal"],
+                    Some(match s.console_mode.as_str() {
+                        "window" => "Separate Window",
+                        "terminal" => "System Terminal",
+                        _ => "In-App Dock",
+                    }),
+                    |chosen| {
+                        let mapped = match chosen {
+                            "Separate Window" => "window",
+                            "System Terminal" => "terminal",
+                            _ => "in_app",
+                        };
+                        Message::EditConsoleMode(mapped.to_string())
+                    },
+                ),
+            ]
+            .spacing(14),
         ]
-        .spacing(14),
-    );
+        .spacing(12),
+    )
+    .width(Length::Fill)
+    .padding(16)
+    .style(move |_| style::panel(p, p.tray_bg, 10.0));
 
     let form = column![
         deps_card,
@@ -441,10 +437,6 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         paths_card,
         personalization_card,
         container(shortcuts_col)
-            .width(Length::Fill)
-            .padding(16)
-            .style(move |_| style::panel(p, p.tray_bg, 10.0)),
-        container(credits_col)
             .width(Length::Fill)
             .padding(16)
             .style(move |_| style::panel(p, p.tray_bg, 10.0)),
@@ -477,14 +469,6 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
             bottom: 0.0,
             left: 26.0,
         })
-        .into()
-}
-
-fn credit_link<'a>(p: style::Palette, label: &'a str, url: &'a str) -> Element<'a, Message> {
-    button(text(label).size(12).color(p.muted))
-        .padding([2, 0])
-        .on_press(Message::OpenUrl(url.to_string()))
-        .style(move |_, s| style::flat_link_button(p, matches!(s, button::Status::Hovered)))
         .into()
 }
 
@@ -549,6 +533,52 @@ fn setting_dropdown_row<'a, T: ToString + PartialEq + Clone + 'a>(
             .width(Length::Fill)
             .style(move |_, s| style::dropdown_style(p, s))
             .menu_style(move |_| style::dropdown_menu_style(p)),
+    ]
+    .spacing(10)
+    .align_y(Vertical::Center);
+
+    column![
+        input_row,
+        row![
+            space().width(244),
+            text(description).size(11).color(p.dim),
+        ],
+    ]
+    .spacing(3)
+    .into()
+}
+
+fn setting_color_row<'a>(
+    p: style::Palette,
+    label: &'a str,
+    description: &'a str,
+    placeholder: &'a str,
+    val: &'a str,
+    preview_color: iced::Color,
+    on_change: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
+    let swatch = container(space())
+        .width(34)
+        .height(30)
+        .style(move |_| iced::widget::container::Style {
+            background: Some(iced::Background::Color(preview_color)),
+            border: iced::Border {
+                color: p.border,
+                width: 1.0,
+                radius: iced::border::Radius::from(6.0),
+            },
+            ..Default::default()
+        });
+
+    let input_row = row![
+        text(label).size(13).color(p.text).width(190),
+        swatch,
+        text_input(placeholder, val)
+            .on_input(on_change)
+            .padding([6, 10])
+            .size(13)
+            .width(Length::Fill)
+            .style(move |_, s| style::search_input(p, s)),
     ]
     .spacing(10)
     .align_y(Vertical::Center);
@@ -664,7 +694,7 @@ fn view_settings_dependencies_card<'a>(
 }
 
 pub fn view_missing_dependencies_page<'a>(state: &'a AppState) -> Element<'a, Message> {
-    let p = style::palette(state.settings.light_mode);
+    let p = state.palette();
     let r = &state.tool_report;
     let missing_required = r.ytdlp.is_none() || r.ffmpeg.is_none();
 

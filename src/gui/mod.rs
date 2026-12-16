@@ -156,6 +156,8 @@ pub struct LoadedPlaylist {
 
 #[derive(Debug, Clone)]
 pub struct BootPayload {
+    pub cfg_playlists: Vec<config::PlaylistConfig>,
+    pub discovered: Vec<String>,
     pub playlists: Vec<LoadedPlaylist>,
     pub downloaded_ids: HashSet<String>,
     pub report: tools::ToolReport,
@@ -176,6 +178,9 @@ pub struct SettingsForm {
     pub archive_missing: bool,
     pub light_mode: bool,
     pub console_mode: String,
+    pub bg_color: String,
+    pub surface_color: String,
+    pub accent_color: String,
     pub download_concurrency: usize,
 }
 
@@ -196,6 +201,7 @@ pub struct Icons {
     pub trash: svg::Handle,
     pub reload: svg::Handle,
     pub folder: svg::Handle,
+    pub drop_file: svg::Handle,
     pub checkmark: svg::Handle,
     pub archive: svg::Handle,
     pub x: svg::Handle,
@@ -211,6 +217,10 @@ pub struct Icons {
     pub ytdlp: svg::Handle,
     pub ffmpeg: svg::Handle,
     pub firefox: svg::Handle,
+    pub git_compare: svg::Handle,
+    pub git_pr: svg::Handle,
+    pub git_branch_check: svg::Handle,
+    pub git_branch_x: svg::Handle,
 }
 
 impl Icons {
@@ -225,6 +235,7 @@ impl Icons {
             trash: svg::Handle::from_memory(include_bytes!("../../assets/trash-icon.svg").as_slice()),
             reload: svg::Handle::from_memory(include_bytes!("../../assets/reload-icon.svg").as_slice()),
             folder: svg::Handle::from_memory(include_bytes!("../../assets/folder-icon.svg").as_slice()),
+            drop_file: svg::Handle::from_memory(include_bytes!("../../assets/drop-file-icon.svg").as_slice()),
             checkmark: svg::Handle::from_memory(include_bytes!("../../assets/checkmark-icon.svg").as_slice()),
             archive: svg::Handle::from_memory(include_bytes!("../../assets/archive-icon.svg").as_slice()),
             x: svg::Handle::from_memory(include_bytes!("../../assets/x-icon.svg").as_slice()),
@@ -246,6 +257,10 @@ impl Icons {
             ytdlp: svg::Handle::from_memory(include_bytes!("../../assets/yt-dlp.svg").as_slice()),
             ffmpeg: svg::Handle::from_memory(include_bytes!("../../assets/ffmpeg.svg").as_slice()),
             firefox: svg::Handle::from_memory(include_bytes!("../../assets/firefox.svg").as_slice()),
+            git_compare: svg::Handle::from_memory(include_bytes!("../../assets/git-compare.svg").as_slice()),
+            git_pr: svg::Handle::from_memory(include_bytes!("../../assets/git-pull-request.svg").as_slice()),
+            git_branch_check: svg::Handle::from_memory(include_bytes!("../../assets/git-branch-check.svg").as_slice()),
+            git_branch_x: svg::Handle::from_memory(include_bytes!("../../assets/git-branch-x.svg").as_slice()),
         }
     }
 }
@@ -261,6 +276,7 @@ pub fn tint_svg<'a>(handle: &svg::Handle, sz: f32, color: Color) -> Element<'a, 
 pub struct AppState {
     pub home: PathBuf,
     pub cfg: Config,
+    pub gui_cfg: persist::GuiConfig,
     pub mono_font: Font,
     pub console_font: Font,
     pub console_id: Id,
@@ -327,6 +343,7 @@ pub struct AppState {
     pub settings: SettingsForm,
     pub busy: bool,
     pub picking_file: bool,
+    pub file_drag_hovered: bool,
     pub updating_ytdlp: bool,
     pub pending_sync: Option<Option<String>>,
     pub daemon_running: bool,
@@ -357,7 +374,6 @@ pub struct AppState {
     pub console_win_width: f32,
     pub console_window_dragging: bool,
     pub console_snap_hover: bool,
-    pub credits_open: bool,
     pub sections_open: bool,
     pub tools_open: bool,
     pub logs: Vec<LogLine>,
@@ -456,8 +472,11 @@ pub enum Message {
     ToggleArchiveMissing(bool),
     ToggleLightMode(bool),
     EditConsoleMode(String),
+    EditBgColor(String),
+    EditSurfaceColor(String),
+    EditAccentColor(String),
+    ResetGuiColors,
     EditConcurrency(usize),
-    ToggleCredits,
     InstallRequiredDeps,
     InstallDepsFinished(Result<String, String>),
     InstallFirefox,
@@ -477,6 +496,9 @@ pub enum Message {
     WindowPosReady(window::Id, Option<Point>),
     DragPollTick,
     WindowClosed(window::Id),
+    FileHovered(window::Id, PathBuf),
+    FileDropped(window::Id, PathBuf),
+    FilesHoveredLeft(window::Id),
     ApplyWindowStyle(u64),
     Scrolled(ScrollTarget, f32),
     DragWindow(window::Id),
@@ -560,6 +582,15 @@ fn subscription(state: &AppState) -> Subscription<Message> {
             Some(Message::WindowMoved(win_id, pos.x, pos.y))
         }
         Event::Window(window::Event::Closed) => Some(Message::WindowClosed(win_id)),
+        Event::Window(window::Event::FileHovered(path)) => {
+            Some(Message::FileHovered(win_id, path))
+        }
+        Event::Window(window::Event::FileDropped(path)) => {
+            Some(Message::FileDropped(win_id, path))
+        }
+        Event::Window(window::Event::FilesHoveredLeft) => {
+            Some(Message::FilesHoveredLeft(win_id))
+        }
         Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
             if modifiers.command()
                 && matches!(key, keyboard::Key::Character(ref c) if c.eq_ignore_ascii_case("s")) =>
@@ -640,16 +671,14 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
     let logo_handle = image::Handle::from_bytes(include_bytes!("../../assets/ypm-logo.png").to_vec());
     let icons = Icons::load();
     let saved = persist::load(&home);
+    let gui_cfg = persist::load_gui_config(&home);
 
-    let mut page = match saved.page.as_str() {
+    let page = match saved.page.as_str() {
         "PlaylistDetail" => NavPage::PlaylistDetail,
         "AddPlaylist" => NavPage::AddPlaylist,
         "Settings" => NavPage::Settings,
         _ => NavPage::PlaylistsHome,
     };
-    if page == NavPage::PlaylistDetail && cfg.playlists.is_empty() {
-        page = NavPage::PlaylistsHome;
-    }
     let active_status = if saved.active_section.is_some() {
         None
     } else {
@@ -683,7 +712,7 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
 
     let win_w = saved.window_width.clamp(680.0, 3840.0);
     let win_h = saved.window_height.clamp(440.0, 2160.0);
-    let start_console_open = if cfg.console_mode == "in_app" && !saved.console_window_open {
+    let start_console_open = if gui_cfg.console_mode == "in_app" && !saved.console_window_open {
         saved.console_open.unwrap_or(true)
     } else {
         false
@@ -706,12 +735,15 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
     });
 
     let boot_home = home.clone();
-    let boot_cfg = cfg.clone();
+    let mut boot_cfg = cfg.clone();
     let load_work = bg_task(
         move || {
+            let discovered = sync::discover_folder_playlists(&boot_home, &mut boot_cfg);
             let (playlists, downloaded_ids) = load_workspace_data(&boot_home, &boot_cfg);
             let report = tools::inspect_tools(&boot_home, &boot_cfg);
             BootPayload {
+                cfg_playlists: boot_cfg.playlists,
+                discovered,
                 playlists,
                 downloaded_ids,
                 report,
@@ -721,11 +753,12 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
     );
 
     let mut state = AppState {
-        settings: SettingsForm::from_config(&home, &cfg),
+        settings: SettingsForm::from_config(&home, &cfg, &gui_cfg),
         home,
         next_sync_at: Instant::now() + Duration::from_secs(interval_mins * 60),
         next_ytdlp_check_at: Instant::now() + tools::YTDLP_UPDATE_INTERVAL,
         cfg,
+        gui_cfg,
         mono_font: console_font,
         console_font,
         console_id: Id::unique(),
@@ -795,6 +828,7 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
         push_preview: None,
         busy: false,
         picking_file: false,
+        file_drag_hovered: false,
         updating_ytdlp: false,
         pending_sync: None,
         daemon_running: true,
@@ -827,7 +861,6 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
         console_win_width: 760.0,
         console_window_dragging: false,
         console_snap_hover: false,
-        credits_open: saved.credits_open,
         sections_open: saved.sections_open,
         tools_open: saved.tools_open,
         logs: init_logs,
@@ -846,7 +879,7 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
         load_work,
         bg_task(sync::has_internet, Message::NetStatusChecked),
     ];
-    if saved.console_window_open && state.cfg.console_mode != "terminal" {
+    if saved.console_window_open && state.gui_cfg.console_mode != "terminal" {
         tasks.push(open_console_window(&mut state));
     }
     (state, Task::batch(tasks))
@@ -1514,17 +1547,8 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         }
         Message::ConnectMdFilePicked(maybe_path) => {
             state.picking_file = false;
-            let Some(chosen) = maybe_path else {
-                return Task::none();
-            };
-            match sync::validate_existing_md_file(&state.home, &state.cfg, &chosen) {
-                Ok(_) => {
-                    state.connect_url = chosen.display().to_string();
-                    state.connect_error = None;
-                }
-                Err(err) => {
-                    state.connect_error = Some(err);
-                }
+            if let Some(chosen) = maybe_path {
+                apply_connect_md_path(state, &chosen);
             }
             Task::none()
         }
@@ -2124,14 +2148,27 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
             let save_task = persist_settings(state, false);
             Task::batch([close_win, save_task])
         }
+        Message::EditBgColor(v) => {
+            state.settings.bg_color = v;
+            persist_settings(state, false)
+        }
+        Message::EditSurfaceColor(v) => {
+            state.settings.surface_color = v;
+            persist_settings(state, false)
+        }
+        Message::EditAccentColor(v) => {
+            state.settings.accent_color = v;
+            persist_settings(state, false)
+        }
+        Message::ResetGuiColors => {
+            state.settings.bg_color.clear();
+            state.settings.surface_color.clear();
+            state.settings.accent_color.clear();
+            persist_settings(state, false)
+        }
         Message::EditConcurrency(n) => {
             state.settings.download_concurrency = n.clamp(1, 4);
             persist_settings(state, false)
-        }
-        Message::ToggleCredits => {
-            state.credits_open = !state.credits_open;
-            state.gui_state_dirty = true;
-            Task::none()
         }
         Message::InstallRequiredDeps => {
             if state.installing_deps || state.installing_firefox {
@@ -2175,7 +2212,7 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
                     state.cfg.ffmpeg_path = "ffmpeg".to_string();
                 }
                 let _ = config::save(&state.home, &state.cfg);
-                state.settings = SettingsForm::from_config(&state.home, &state.cfg);
+                state.settings = SettingsForm::from_config(&state.home, &state.cfg, &state.gui_cfg);
             }
             refresh_tool_state(state);
             match res {
@@ -2270,7 +2307,7 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
             if let Some(id) = state.console_window {
                 return Task::batch([window::minimize(id, false), window::gain_focus(id)]);
             }
-            match state.cfg.console_mode.as_str() {
+            match state.gui_cfg.console_mode.as_str() {
                 "window" => open_console_window(state),
                 "terminal" => {
                     tools::open_external_terminal(&console_log_file_path(&state.home));
@@ -2420,6 +2457,35 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
                 Task::none()
             }
         }
+        Message::FileHovered(win_id, path) => {
+            if Some(win_id) == state.main_window
+                && (state.page == NavPage::AddPlaylist || is_md_path(&path))
+            {
+                state.file_drag_hovered = true;
+            }
+            Task::none()
+        }
+        Message::FilesHoveredLeft(win_id) => {
+            if Some(win_id) == state.main_window {
+                state.file_drag_hovered = false;
+            }
+            Task::none()
+        }
+        Message::FileDropped(win_id, path) => {
+            state.file_drag_hovered = false;
+            if Some(win_id) == state.main_window
+                && !state.busy
+                && (state.page == NavPage::AddPlaylist || is_md_path(&path))
+            {
+                if state.page != NavPage::AddPlaylist {
+                    push_nav_history(state);
+                    state.page = NavPage::AddPlaylist;
+                    state.gui_state_dirty = true;
+                }
+                apply_connect_md_path(state, &path);
+            }
+            Task::none()
+        }
         Message::ApplyWindowStyle(raw_hwnd) => {
             persist::apply_rounded_corners(raw_hwnd);
             if !state.startup_logged {
@@ -2493,6 +2559,7 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         }
         Message::BootReady(payload) => {
             state.boot_loading = false;
+            state.cfg.playlists = payload.cfg_playlists;
             state.playlists = payload.playlists;
             state.downloaded_ids = payload.downloaded_ids;
             state.active_pl = state
@@ -2541,6 +2608,16 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
                     None => push_err(state, format!("Init check [{name}]: missing")),
                 };
                 logs.push(task);
+            }
+            if !payload.discovered.is_empty() {
+                logs.push(push_highlight(
+                    state,
+                    format!(
+                        "Discovered {} playlist(s) in playlists folder: {}",
+                        payload.discovered.len(),
+                        payload.discovered.join(", ")
+                    ),
+                ));
             }
             if state.pending_scroll_restore {
                 state.pending_scroll_restore = false;
@@ -2892,8 +2969,19 @@ fn jump_push_diff_match(state: &mut AppState, step: isize) -> Task<Message> {
     )
 }
 
+impl AppState {
+    pub fn palette(&self) -> style::Palette {
+        style::theme_palette(
+            self.gui_cfg.light_mode,
+            &self.gui_cfg.bg_color,
+            &self.gui_cfg.surface_color,
+            &self.gui_cfg.accent_color,
+        )
+    }
+}
+
 impl SettingsForm {
-    fn from_config(home: &Path, cfg: &Config) -> Self {
+    fn from_config(home: &Path, cfg: &Config, gui: &persist::GuiConfig) -> Self {
         let ytdlp_display = tools::find_binary(home, &cfg.ytdlp_path)
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| cfg.ytdlp_path.clone());
@@ -2913,8 +3001,11 @@ impl SettingsForm {
             ffmpeg_path: ffmpeg_display,
             cookies_browser: cfg.cookies_from_browser.clone(),
             archive_missing: cfg.archive_missing,
-            light_mode: cfg.light_mode,
-            console_mode: cfg.console_mode.clone(),
+            light_mode: gui.light_mode,
+            console_mode: gui.console_mode.clone(),
+            bg_color: gui.bg_color.clone(),
+            surface_color: gui.surface_color.clone(),
+            accent_color: gui.accent_color.clone(),
             download_concurrency: cfg.download_concurrency.clamp(1, 4),
         }
     }
@@ -3212,7 +3303,6 @@ fn snapshot_gui_state(state: &AppState) -> SavedGuiState {
         query: state.query.clone(),
         sections_open: state.sections_open,
         tools_open: state.tools_open,
-        credits_open: state.credits_open,
         console_open: Some(state.console_open),
         console_window_open: state.console_window.is_some(),
         rail_width: state.rail_width,
@@ -3304,6 +3394,34 @@ fn clean_failure_reason(raw: &str) -> String {
     s.to_string()
 }
 
+fn is_md_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+}
+
+fn apply_connect_md_path(state: &mut AppState, chosen: &Path) {
+    match sync::validate_existing_md_file(&state.home, &state.cfg, chosen) {
+        Ok(_) => {
+            state.connect_url = chosen.display().to_string();
+            state.connect_error = None;
+        }
+        Err(err) => {
+            state.connect_error = Some(err);
+        }
+    }
+}
+
+fn update_color_setting(raw: &str, dest: &mut String) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        dest.clear();
+    } else if style::parse_hex_color(trimmed).is_some() {
+        let bare = trimmed.strip_prefix('#').unwrap_or(trimmed);
+        *dest = format!("#{}", bare.to_ascii_uppercase());
+    }
+}
+
 fn persist_settings(state: &mut AppState, reload_dirs: bool) -> Task<Message> {
     if let Ok(mins) = state.settings.sync_interval.trim().parse::<u64>() {
         let clamped = mins.max(config::MIN_SYNC_INTERVAL_MINUTES);
@@ -3326,15 +3444,23 @@ fn persist_settings(state: &mut AppState, reload_dirs: bool) -> Task<Message> {
         normalize_tool_setting(&state.home, &state.settings.ffmpeg_path, "ffmpeg");
     state.cfg.cookies_from_browser = state.settings.cookies_browser.trim().to_string();
     state.cfg.archive_missing = state.settings.archive_missing;
-    state.cfg.light_mode = state.settings.light_mode;
-    state.cfg.console_mode = state.settings.console_mode.clone();
     state.cfg.download_concurrency = state.settings.download_concurrency.clamp(1, 4);
+
+    state.gui_cfg.light_mode = state.settings.light_mode;
+    state.gui_cfg.console_mode = state.settings.console_mode.clone();
+    update_color_setting(&state.settings.bg_color, &mut state.gui_cfg.bg_color);
+    update_color_setting(&state.settings.surface_color, &mut state.gui_cfg.surface_color);
+    update_color_setting(&state.settings.accent_color, &mut state.gui_cfg.accent_color);
 
     if let Err(err) = config::save(&state.home, &state.cfg) {
         return push_err(state, format!("Settings error: {err}"));
     }
+    if let Err(err) = persist::save_gui_config(&state.home, &state.gui_cfg) {
+        return push_err(state, format!("GUI settings error: {err}"));
+    }
     refresh_tool_state_with(state, false);
     if reload_dirs {
+        let _ = sync::discover_folder_playlists(&state.home, &mut state.cfg);
         let (playlists, downloaded_ids) = load_workspace_data(&state.home, &state.cfg);
         state.playlists = playlists;
         state.downloaded_ids = downloaded_ids;
@@ -3348,9 +3474,11 @@ fn persist_settings(state: &mut AppState, reload_dirs: bool) -> Task<Message> {
 }
 
 fn reload_all(state: &mut AppState) {
+    state.gui_cfg = persist::load_gui_config(&state.home);
     if let Ok(fresh) = config::load_or_create(&state.home) {
         state.cfg = fresh;
-        state.settings = SettingsForm::from_config(&state.home, &state.cfg);
+        let _ = sync::discover_folder_playlists(&state.home, &mut state.cfg);
+        state.settings = SettingsForm::from_config(&state.home, &state.cfg, &state.gui_cfg);
     }
     refresh_tool_state(state);
     let (playlists, downloaded_ids) = load_workspace_data(&state.home, &state.cfg);

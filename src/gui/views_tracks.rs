@@ -23,7 +23,7 @@ struct TrackEntry<'a> {
 }
 
 pub fn view_playlists_workspace(state: &AppState) -> Element<'_, Message> {
-    let p = style::palette(state.settings.light_mode);
+    let p = state.palette();
     let Some(pl) = state.playlists.get(state.active_pl) else {
         return views_home::view_add_playlist_page(state);
     };
@@ -1354,8 +1354,8 @@ fn view_grid_track_card<'a>(
 
     let pill_expanded = state.hovered_status_track.as_deref() == Some(t.id.as_str());
     let reserved_right = if pill_expanded { 106.0 } else { 28.0 };
-    let text_max_w = (card_w - 12.0 - reserved_right - 28.0).max(20.0);
-    let sec_max_chars = ((text_max_w / 6.2) as usize).clamp(6, 28);
+    let text_max_w = (card_w - 12.0 - reserved_right - 30.0).max(24.0);
+    let sec_max_chars = ((text_max_w / 5.2) as usize).max(6);
     let sec_shown = truncate_title(entry.sec_name, sec_max_chars);
     let sec_label_el = container(
         text(sec_shown)
@@ -1366,8 +1366,8 @@ fn view_grid_track_card<'a>(
     .max_width(text_max_w)
     .clip(true);
     let left_footer = container(
-        row![sec_label_el, sec_folder_btn]
-            .spacing(4)
+        row![sec_folder_btn, sec_label_el]
+            .spacing(5)
             .align_y(Vertical::Center),
     )
     .width(Length::Fill);
@@ -1615,7 +1615,7 @@ pub fn view_track_context_menu<'a>(
     state: &'a AppState,
     menu: &'a super::TrackContextMenu,
 ) -> Element<'a, Message> {
-    let p = style::palette(state.settings.light_mode);
+    let p = state.palette();
     let menu_w = 184.0;
     let menu_h = if menu.is_pending { 116.0 } else { 82.0 };
     let x = menu.x.clamp(8.0, (state.window_width - menu_w - 12.0).max(8.0));
@@ -1687,7 +1687,7 @@ pub fn view_drag_ghost<'a>(
     state: &'a AppState,
     drag: &'a super::DragTrack,
 ) -> Element<'a, Message> {
-    let p = style::palette(state.settings.light_mode);
+    let p = state.palette();
     let x = (state.cursor_pos.0 + 14.0).clamp(0.0, (state.window_width - 240.0).max(0.0));
     let y = (state.cursor_pos.1 + 10.0).clamp(0.0, (state.window_height - 40.0).max(0.0));
     let pill = container(text(truncate_title(&drag.title, 30)).size(12).color(p.text))
@@ -1707,7 +1707,7 @@ pub fn view_add_song_modal<'a>(
     state: &'a AppState,
     modal: &'a super::AddSongModal,
 ) -> Element<'a, Message> {
-    let p = style::palette(state.settings.light_mode);
+    let p = state.palette();
     let target_desc = format!(
         "Insert into \"{}\" at position #{}",
         modal.section_name,
@@ -1786,32 +1786,25 @@ pub fn push_status_pill<'a>(state: &'a AppState, p: style::Palette) -> Element<'
         }
     });
 
-    let dot_color = if state.push_executing {
-        p.yellow_text
+    let (push_icon, dot_color) = if state.push_executing {
+        (&state.icons.git_pr, p.yellow_text)
     } else if pl.file_missing || !pl.md_path.is_file() {
-        p.dim
+        (&state.icons.git_branch_x, p.dim)
     } else if let Some(pr) = &preview_opt {
         if !pr.to_add.is_empty() || !pr.to_delete.is_empty() {
-            p.red_text
+            (&state.icons.git_pr, p.red_text)
         } else if pr.reorder_moves > 0 {
-            p.yellow_text
+            (&state.icons.git_pr, p.yellow_text)
         } else {
-            p.green_text
+            (&state.icons.git_branch_check, p.green_text)
         }
     } else {
-        p.dim
+        (&state.icons.git_compare, p.dim)
     };
 
-    let dot = container(space()).width(7).height(7).style(move |_| container::Style {
-        background: Some(iced::Background::Color(dot_color)),
-        border: iced::Border {
-            radius: iced::border::Radius::from(999.0),
-            ..Default::default()
-        },
-        ..Default::default()
-    });
+    let push_icon_el = super::tint_svg(push_icon, 13.5, dot_color);
 
-    let mut content_row = row![dot].spacing(6).align_y(Vertical::Center);
+    let mut content_row = row![push_icon_el].spacing(6).align_y(Vertical::Center);
     if state.push_executing {
         content_row = content_row.push(
             text("Pushing...")
@@ -2065,7 +2058,7 @@ pub fn view_push_diff_modal<'a>(
     state: &'a AppState,
     modal: &'a super::PushModal,
 ) -> Element<'a, Message> {
-    let p = style::palette(state.settings.light_mode);
+    let p = state.palette();
     let mono = state.mono_font;
     let light_mode = state.settings.light_mode;
 
@@ -2129,9 +2122,14 @@ pub fn view_push_diff_modal<'a>(
             .on_press(Message::ClosePushModal)
             .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
         button(
-            text(if modal.executing { "Pushing..." } else { "Push Changes" })
-                .size(12.5)
-                .color(p.primary_text),
+            row![
+                super::tint_svg(&state.icons.git_pr, 13.5, p.primary_text),
+                text(if modal.executing { "Pushing..." } else { "Push Changes" })
+                    .size(12.5)
+                    .color(p.primary_text),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center),
         )
         .padding([7, 16])
         .on_press_maybe(
