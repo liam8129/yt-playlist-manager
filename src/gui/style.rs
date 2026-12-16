@@ -85,6 +85,75 @@ pub fn palette(light_mode: bool) -> Palette {
     if light_mode { LIGHT } else { DARK }
 }
 
+pub fn parse_hex_color(raw: &str) -> Option<Color> {
+    let hex = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some(Color::from_rgb8(r, g, b))
+}
+
+fn color_luminance(c: Color) -> f32 {
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
+pub fn theme_palette(
+    light_mode: bool,
+    bg_hex: &str,
+    surface_hex: &str,
+    accent_hex: &str,
+) -> Palette {
+    let mut p = palette(light_mode);
+    if let Some(bg) = parse_hex_color(bg_hex) {
+        p.main_bg = bg;
+        let is_light = color_luminance(bg) > 0.45;
+        p.console_dark_bg = if is_light {
+            Color::from_rgb(
+                (bg.r - 0.04).max(0.0),
+                (bg.g - 0.04).max(0.0),
+                (bg.b - 0.04).max(0.0),
+            )
+        } else {
+            Color::from_rgb(bg.r * 0.72, bg.g * 0.72, bg.b * 0.72)
+        };
+        if is_light {
+            p.text = LIGHT.text;
+            p.muted = LIGHT.muted;
+            p.dim = LIGHT.dim;
+            p.border = LIGHT.border;
+            p.border_strong = LIGHT.border_strong;
+            p.scrollbar_thumb = LIGHT.scrollbar_thumb;
+        } else {
+            p.text = DARK.text;
+            p.muted = DARK.muted;
+            p.dim = DARK.dim;
+            p.border = DARK.border;
+            p.border_strong = DARK.border_strong;
+            p.scrollbar_thumb = DARK.scrollbar_thumb;
+        }
+    }
+    if let Some(surface) = parse_hex_color(surface_hex) {
+        p.tray_bg = surface;
+    }
+    if let Some(acc) = parse_hex_color(accent_hex) {
+        p.maroon = acc;
+        p.maroon_highlight = Color::from_rgba(acc.r, acc.g, acc.b, if light_mode { 0.16 } else { 0.28 });
+        p.maroon_hover = Color::from_rgba(acc.r, acc.g, acc.b, if light_mode { 0.09 } else { 0.16 });
+        p.maroon_border = Color::from_rgba(acc.r, acc.g, acc.b, if light_mode { 0.55 } else { 0.72 });
+        p.maroon_primary = Color::from_rgba(acc.r, acc.g, acc.b, if light_mode { 0.90 } else { 0.58 });
+        p.maroon_primary_hover = Color::from_rgba(acc.r, acc.g, acc.b, if light_mode { 1.0 } else { 0.84 });
+        p.primary_text = if color_luminance(acc) > 0.55 {
+            Color::from_rgb(0.08, 0.09, 0.11)
+        } else {
+            Color::from_rgb(0.98, 0.98, 0.99)
+        };
+    }
+    p
+}
+
 pub fn panel(p: Palette, bg: Color, radius: f32) -> container::Style {
     container::Style {
         background: Some(Background::Color(bg)),
@@ -471,5 +540,22 @@ pub fn log_color(p: Palette, kind: LogKind) -> Color {
         LogKind::Success => p.green_text,
         LogKind::Highlight => p.text,
         LogKind::Info => p.muted,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hex_and_builds_custom_palette() {
+        assert!(parse_hex_color("#161719").is_some());
+        assert!(parse_hex_color("800000").is_some());
+        assert!(parse_hex_color("#12").is_none());
+
+        let p = theme_palette(false, "#101214", "#222428", "#0055AA");
+        assert!((p.main_bg.b - 20.0 / 255.0).abs() < 0.01);
+        assert!((p.tray_bg.g - 36.0 / 255.0).abs() < 0.01);
+        assert!((p.maroon.b - 170.0 / 255.0).abs() < 0.01);
     }
 }

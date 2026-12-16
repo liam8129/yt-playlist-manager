@@ -13,7 +13,8 @@ pub fn run(home: &Path) -> Result<(), String> {
     let mut last_update_check: Option<Instant> = None;
 
     loop {
-        let cfg = config::load_or_create(home)?;
+        let mut cfg = config::load_or_create(home)?;
+        let _ = sync::discover_folder_playlists(home, &mut cfg);
         if last_update_check.is_none_or(|t| t.elapsed() >= tools::YTDLP_UPDATE_INTERVAL) {
             match tools::update_ytdlp(home, &cfg) {
                 Ok(msg) => println!("{msg}"),

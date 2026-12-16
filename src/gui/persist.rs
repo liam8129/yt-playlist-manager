@@ -4,6 +4,69 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuiConfig {
+    pub light_mode: bool,
+    pub console_mode: String,
+    pub bg_color: String,
+    pub surface_color: String,
+    pub accent_color: String,
+}
+
+impl Default for GuiConfig {
+    fn default() -> Self {
+        Self {
+            light_mode: false,
+            console_mode: "in_app".to_string(),
+            bg_color: String::new(),
+            surface_color: String::new(),
+            accent_color: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct LegacyConfigGui {
+    light_mode: Option<bool>,
+    console_mode: Option<String>,
+}
+
+/// Loads GUI-only settings from `<home>/gui.toml`, migrating legacy fields from `config.toml` once.
+pub fn load_gui_config(home: &Path) -> GuiConfig {
+    let gui_path = home.join("gui.toml");
+    if gui_path.is_file() {
+        return fs::read_to_string(&gui_path)
+            .ok()
+            .and_then(|raw| toml::from_str(&raw).ok())
+            .unwrap_or_default();
+    }
+
+    let mut cfg = GuiConfig::default();
+    if let Ok(raw_main) = fs::read_to_string(home.join("config.toml")) {
+        if let Ok(legacy) = toml::from_str::<LegacyConfigGui>(&raw_main) {
+            if let Some(lm) = legacy.light_mode {
+                cfg.light_mode = lm;
+            }
+            if let Some(cm) = legacy.console_mode {
+                if !cm.trim().is_empty() {
+                    cfg.console_mode = cm;
+                }
+            }
+        }
+    }
+    let _ = save_gui_config(home, &cfg);
+    cfg
+}
+
+pub fn save_gui_config(home: &Path, cfg: &GuiConfig) -> Result<(), String> {
+    let text = toml::to_string_pretty(cfg)
+        .map_err(|e| format!("Failed encoding gui.toml: {e}"))?;
+    fs::write(home.join("gui.toml"), text)
+        .map_err(|e| format!("Failed writing gui.toml: {e}"))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StatusFilter {
     Downloaded,
@@ -24,7 +87,6 @@ pub struct SavedGuiState {
     pub query: String,
     pub sections_open: bool,
     pub tools_open: bool,
-    pub credits_open: bool,
     pub console_open: Option<bool>,
     pub console_window_open: bool,
     pub rail_width: f32,
@@ -51,7 +113,6 @@ impl Default for SavedGuiState {
             query: String::new(),
             sections_open: true,
             tools_open: true,
-            credits_open: false,
             console_open: None,
             console_window_open: false,
             rail_width: 204.0,
@@ -138,7 +199,6 @@ mod tests {
             query: "synth".to_string(),
             sections_open: false,
             tools_open: false,
-            credits_open: true,
             console_open: Some(false),
             console_window_open: true,
             rail_width: 220.0,
@@ -158,6 +218,18 @@ mod tests {
         assert_eq!(loaded.active_playlist.as_deref(), Some("Sample Mix"));
         assert_eq!(loaded.active_status, Some(StatusFilter::Pending));
         assert_eq!(loaded.mode, "Raw");
+
+        let mut gui_cfg = GuiConfig {
+            light_mode: true,
+            console_mode: "window".to_string(),
+            bg_color: "#112233".to_string(),
+            ..Default::default()
+        };
+        save_gui_config(&dir, &gui_cfg).expect("save gui.toml");
+        gui_cfg = load_gui_config(&dir);
+        assert!(gui_cfg.light_mode);
+        assert_eq!(gui_cfg.console_mode, "window");
+        assert_eq!(gui_cfg.bg_color, "#112233");
         assert_eq!(loaded.track_layout, "Grid");
         assert!(!loaded.sections_open);
         assert!(!loaded.tools_open);

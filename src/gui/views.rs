@@ -14,7 +14,7 @@ use iced::widget::{
 use iced::{Background, Border, Color, ContentFit, Element, Length, Padding, window};
 
 pub fn view_window(state: &AppState, win_id: window::Id) -> Element<'_, Message> {
-    let p = style::palette(state.settings.light_mode);
+    let p = state.palette();
     if Some(win_id) == state.console_window {
         wrap_borderless_frame(p, win_id, view_console_window(state, win_id))
     } else {
@@ -31,7 +31,7 @@ pub fn view_window(state: &AppState, win_id: window::Id) -> Element<'_, Message>
 }
 
 pub fn view(state: &AppState) -> Element<'_, Message> {
-    let p = style::palette(state.settings.light_mode);
+    let p = state.palette();
     let toolbar = view_top_toolbar(state, p);
     let rail = view_rail(state, p);
     let rail_handle = resize_divider(DragPane::Rail, p);
@@ -73,7 +73,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill);
 
-    let show_docked = state.cfg.console_mode == "in_app"
+    let show_docked = state.gui_cfg.console_mode == "in_app"
         && state.console_open
         && state.console_window.is_none();
     let docked_h = if show_docked {
@@ -425,7 +425,7 @@ fn view_rail(state: &AppState, p: style::Palette) -> Element<'_, Message> {
     let pl_active = state.page == NavPage::PlaylistsHome;
     let st_active = state.page == NavPage::Settings;
     let console_active =
-        state.cfg.console_mode == "in_app" && state.console_open && state.console_window.is_none();
+        state.gui_cfg.console_mode == "in_app" && state.console_open && state.console_window.is_none();
     let nav = column![
         rail_icon_btn(
             &state.icons.playlists,
@@ -516,7 +516,7 @@ fn view_rail(state: &AppState, p: style::Palette) -> Element<'_, Message> {
         pl_col = pl_col.push(btn);
     }
 
-    let add_active = state.page == NavPage::AddPlaylist;
+    let add_active = state.page == NavPage::AddPlaylist || state.file_drag_hovered;
     let add_pill = button(
         row![
             container(super::tint_svg(&state.icons.plus, 11.0, p.text))
@@ -804,7 +804,7 @@ fn view_terminal_tray(state: &AppState, p: style::Palette) -> Element<'_, Messag
 }
 
 fn view_console_window(state: &AppState, win_id: window::Id) -> Element<'_, Message> {
-    let p = style::palette(state.settings.light_mode);
+    let p = state.palette();
     console_inner(state, p, Some(win_id))
 }
 

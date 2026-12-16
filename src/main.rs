@@ -42,13 +42,19 @@ fn main() {
             Ok(())
         }
         Command::Connect { url } => sync::connect(&home, &mut cfg, &url).map(|_| ()),
-        Command::Sync { target } => sync::sync_all(&home, &cfg, target.as_deref()).map(|_| ()),
+        Command::Sync { target } => {
+            let _ = sync::discover_folder_playlists(&home, &mut cfg);
+            sync::sync_all(&home, &cfg, target.as_deref()).map(|_| ())
+        }
         Command::Daemon => daemon::run(&home),
         Command::Push {
             target,
             dry_run,
             yes,
-        } => push::run(&home, &cfg, &target, dry_run, yes),
+        } => {
+            let _ = sync::discover_folder_playlists(&home, &mut cfg);
+            push::run(&home, &cfg, &target, dry_run, yes)
+        }
         Command::Gui => gui::run(&home, &cfg),
         Command::Help => Ok(()),
     };
