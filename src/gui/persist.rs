@@ -26,14 +26,7 @@ impl Default for GuiConfig {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct LegacyConfigGui {
-    light_mode: Option<bool>,
-    console_mode: Option<String>,
-}
-
-/// Loads GUI-only settings from `<home>/gui.toml`, migrating legacy fields from `config.toml` once.
+/// Loads GUI-only settings from `<home>/gui.toml`, creating defaults if missing.
 pub fn load_gui_config(home: &Path) -> GuiConfig {
     let gui_path = home.join("gui.toml");
     if gui_path.is_file() {
@@ -43,19 +36,7 @@ pub fn load_gui_config(home: &Path) -> GuiConfig {
             .unwrap_or_default();
     }
 
-    let mut cfg = GuiConfig::default();
-    if let Ok(raw_main) = fs::read_to_string(home.join("config.toml")) {
-        if let Ok(legacy) = toml::from_str::<LegacyConfigGui>(&raw_main) {
-            if let Some(lm) = legacy.light_mode {
-                cfg.light_mode = lm;
-            }
-            if let Some(cm) = legacy.console_mode {
-                if !cm.trim().is_empty() {
-                    cfg.console_mode = cm;
-                }
-            }
-        }
-    }
+    let cfg = GuiConfig::default();
     let _ = save_gui_config(home, &cfg);
     cfg
 }

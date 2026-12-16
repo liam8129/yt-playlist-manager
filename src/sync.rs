@@ -1483,12 +1483,11 @@ fn cache_playlist_images(
         }
     }
 
-    if !avatar_url.is_empty() {
-        let rel = format!("avatars/{safe}.jpg");
-        let abs = home.join("cache").join(&rel);
-        if abs.is_file() || download_image_to(&avatar_url, &abs) {
-            track_cache.avatar_file = rel;
-        }
+    let avatar_key = avatar_cache_key(&track_cache.owner_url, &track_cache.owner_name, playlist_name);
+    let avatar_rel = format!("avatars/{avatar_key}.jpg");
+    let avatar_abs = home.join("cache").join(&avatar_rel);
+    if avatar_abs.is_file() || (!avatar_url.is_empty() && download_image_to(&avatar_url, &avatar_abs)) {
+        track_cache.avatar_file = avatar_rel;
     }
 
     if !cover_hint.is_empty() {
@@ -1498,6 +1497,33 @@ fn cache_playlist_images(
             track_cache.cover_file = rel;
         }
     }
+}
+
+fn avatar_cache_key(owner_url: &str, owner_name: &str, playlist_name: &str) -> String {
+    let name_trimmed = owner_name.trim();
+    if !name_trimmed.is_empty() {
+        return sanitize_name(name_trimmed);
+    }
+
+    let without_scheme = owner_url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(owner_url);
+    let url_path = without_scheme
+        .find('/')
+        .map(|i| &without_scheme[i..])
+        .unwrap_or("");
+    let raw = url_path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(playlist_name);
+    sanitize_name(raw)
 }
 
 fn download_image_to(url: &str, dest: &Path) -> bool {
@@ -1814,5 +1840,22 @@ mod tests {
         let reloaded = config::load_or_create(&dir).expect("reload saved cfg");
         assert_eq!(reloaded.playlists.len(), 2);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn avatar_cache_key_prefers_owner_then_channel_url_then_playlist() {
+        assert_eq!(
+            avatar_cache_key("https://example.com/channel/UC_TEST_01", "Emperor", "Mix A"),
+            "Emperor"
+        );
+        assert_eq!(
+            avatar_cache_key("https://example.com/@sample_creator", "", "Mix A"),
+            "@sample_creator"
+        );
+        assert_eq!(
+            avatar_cache_key("https://example.com/channel/UC_TEST_01?si=x", "", "Mix A"),
+            "UC_TEST_01"
+        );
+        assert_eq!(avatar_cache_key("", "", "Mix: One"), "Mix_ One");
     }
 }
