@@ -451,7 +451,7 @@ pub enum Message {
     PickConnectMdFile,
     ConnectMdFilePicked(Option<PathBuf>),
     SubmitConnect,
-    ConnectFinished(Result<Vec<String>, String>),
+    ConnectFinished(Result<(config::PlaylistConfig, String), String>),
     RunSync,
     SyncFinished(Result<Vec<String>, String>),
     YtdlpUpdateFinished(Result<String, String>),
@@ -1632,7 +1632,7 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
             let home = state.home.clone();
             let mut cfg = state.cfg.clone();
             let work = bg_task(
-                move || sync::connect_with_logs(&home, &mut cfg, &url, Some(&tx), Some(&cancel)),
+                move || sync::connect_url_only(&home, &mut cfg, &url, Some(&tx), Some(&cancel)),
                 Message::ConnectFinished,
             );
             Task::batch([scroll, work])
@@ -1643,18 +1643,11 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
             state.live_log_rx = None;
             state.sync_cancel = None;
             match res {
-                Ok(_) => {
-                    let prev_input = state.connect_url.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+                Ok((pl, _)) => {
                     state.connect_url.clear();
                     state.connect_error = None;
                     reload_all(state);
-                    let target_url = sync::validate_existing_md_file(
-                        &state.home,
-                        &state.cfg,
-                        Path::new(&prev_input),
-                    )
-                    .map(|(_, u, _)| u)
-                    .unwrap_or_else(|_| sync::normalize_playlist_url(&prev_input));
+                    let target_url = sync::normalize_playlist_url(&pl.url);
                     state.active_pl = state
                         .playlists
                         .iter()
@@ -1663,7 +1656,17 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
                     state.page = NavPage::PlaylistDetail;
                     state.active_section = None;
                     sync_raw_editor_if_visible(state);
-                    Task::batch([drain, spawn_cached_thumbs_decode(state), spawn_media_backfill(state)])
+                    let sync_task = if state.online && !state.missing_tools.contains(&"yt-dlp") {
+                        start_sync_task(state, Some(pl.name))
+                    } else {
+                        Task::none()
+                    };
+                    Task::batch([
+                        drain,
+                        spawn_cached_thumbs_decode(state),
+                        spawn_media_backfill(state),
+                        sync_task,
+                    ])
                 }
                 Err(err) => {
                     state.connect_error = Some(err.clone());
@@ -2869,10 +2872,14 @@ fn drain_live_logs(state: &mut AppState) -> Task<Message> {
         }
     }
     let mut scroll = Task::none();
+    let mut meta_synced = false;
     for ev in buffered {
         match ev {
             sync::SyncEvent::Log(line) => {
                 scroll = push_log(state, line);
+            }
+            sync::SyncEvent::MetadataSynced => {
+                meta_synced = true;
             }
             sync::SyncEvent::TrackDownloading { video_id, text } => {
                 scroll = push_log_entry(
@@ -2898,6 +2905,13 @@ fn drain_live_logs(state: &mut AppState) -> Task<Message> {
             }
         }
     }
+    let meta_task = if meta_synced {
+        reload_all(state);
+        sync_raw_editor_if_visible(state);
+        Task::batch([spawn_cached_thumbs_decode(state), spawn_media_backfill(state)])
+    } else {
+        Task::none()
+    };
     let mut push_lines = Vec::new();
     if let Some(rx) = &state.push_log_rx {
         while let Ok(line) = rx.try_recv() {
@@ -2921,7 +2935,7 @@ fn drain_live_logs(state: &mut AppState) -> Task<Message> {
         state.deps_status = Some(line.clone());
         scroll = push_log(state, line);
     }
-    scroll
+    Task::batch([scroll, meta_task])
 }
 
 pub fn collect_raw_matches(content: &text_editor::Content, query: &str) -> Vec<(usize, usize, usize)> {
@@ -3567,6 +3581,7 @@ fn persist_settings(state: &mut AppState, reload_dirs: bool) -> Task<Message> {
 }
 
 fn reload_all(state: &mut AppState) {
+    let prev_name = state.playlists.get(state.active_pl).map(|p| p.name.clone());
     state.gui_cfg = persist::load_gui_config(&state.home);
     if let Ok(fresh) = config::load_or_create(&state.home) {
         state.cfg = fresh;
@@ -3577,9 +3592,11 @@ fn reload_all(state: &mut AppState) {
     let (playlists, downloaded_ids) = load_workspace_data(&state.home, &state.cfg);
     state.playlists = playlists;
     state.downloaded_ids = downloaded_ids;
-    if state.active_pl >= state.playlists.len() {
-        state.active_pl = 0;
-    }
+    state.active_pl = prev_name
+        .as_deref()
+        .and_then(|name| state.playlists.iter().position(|p| p.name == name))
+        .unwrap_or(state.active_pl)
+        .min(state.playlists.len().saturating_sub(1));
 }
 
 fn reload_playlist_meta(state: &mut AppState) {
