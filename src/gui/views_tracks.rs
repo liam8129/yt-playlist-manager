@@ -99,7 +99,8 @@ fn view_sections_pane<'a>(
         .filter(|t| state.downloaded_ids.contains(&t.id))
         .count();
 
-    let inner_w = (state.sections_width - 24.0).max(150.0);
+    let (_, sections_w) = state.clamped_pane_widths();
+    let inner_w = (sections_w - 24.0).max(150.0);
 
     let title_col = container(
         column![
@@ -195,12 +196,14 @@ fn view_sections_pane<'a>(
                 Some(Message::PickPlaylistFile),
             )
         };
-        if inner_w >= 268.0 {
+        if inner_w >= 334.0 {
             header_col = header_col.push(row![sync_btn(), ai_btn(), file_btn()].spacing(6));
-        } else {
+        } else if inner_w >= 224.0 {
             header_col = header_col.push(
                 column![row![sync_btn(), ai_btn()].spacing(6), file_btn()].spacing(6),
             );
+        } else {
+            header_col = header_col.push(column![sync_btn(), ai_btn(), file_btn()].spacing(6));
         }
     }
 
@@ -353,7 +356,7 @@ fn view_sections_pane<'a>(
     }
 
     container(pane_col)
-        .width(state.sections_width)
+        .width(sections_w)
         .height(Length::Fill)
         .padding(Padding {
             top: 16.0,
@@ -636,27 +639,55 @@ fn view_visual_tracks<'a>(
         format!("{shown} shown")
     };
 
-    let right_hint: Element<'_, Message> = if state.moving_track.is_some() {
-        text("Click outside or press Esc to cancel")
-            .size(11)
-            .color(p.dim)
-            .into()
+    let (rail_w, sections_w) = state.clamped_pane_widths();
+    let songs_w = (state.window_width - rail_w - sections_w - 48.0).max(280.0);
+    let right_hint_text = if state.moving_track.is_some() {
+        if songs_w >= 460.0 {
+            "Click outside or press Esc to cancel"
+        } else if songs_w >= 360.0 {
+            "Click outside / Esc"
+        } else {
+            "Esc to cancel"
+        }
+    } else if songs_w >= 510.0 {
+        "Click a song to open its video - right click to edit"
+    } else if songs_w >= 390.0 {
+        "Right-click to edit"
     } else {
-        text("Click a song to open its video - right click to edit")
-            .size(11)
-            .color(p.dim)
-            .into()
+        ""
     };
 
-    let count_header = row![
-        text(shown_label)
-            .size(11)
-            .font(state.mono_font)
-            .color(p.dim),
+    let mut header_row = row![
+        container(
+            text(shown_label)
+                .size(11)
+                .font(state.mono_font)
+                .color(p.dim)
+                .wrapping(text::Wrapping::None),
+        )
+        .clip(true),
         space::horizontal(),
-        right_hint,
     ]
+    .spacing(10)
     .align_y(Vertical::Center);
+    if !right_hint_text.is_empty() {
+        header_row = header_row.push(
+            container(
+                text(right_hint_text)
+                    .size(11)
+                    .color(p.dim)
+                    .wrapping(text::Wrapping::None),
+            )
+            .clip(true),
+        );
+    }
+
+    let count_header = container(header_row).padding(Padding {
+        top: 0.0,
+        right: 14.0,
+        bottom: 0.0,
+        left: 0.0,
+    });
 
     let show_reason = matches!(
         state.active_status,
@@ -979,20 +1010,32 @@ fn view_compact_track_row<'a>(
         format!("{uploader} · {dur}")
     };
 
-    let sec_w = (entry.sec_name.chars().count() as f32) * 6.4;
+    let (rail_w, sections_w) = state.clamped_pane_widths();
+    let songs_w = (state.window_width - rail_w - sections_w - 48.0).max(280.0);
     let status_w = if state.hovered_status_track.as_deref() == Some(t.id.as_str()) {
-        96.0
+        100.0
     } else {
         26.0
     };
-    let fixed_overhead = 240.0 + sec_w + status_w;
-    let avail_w = (state.window_width - state.rail_width - state.sections_width - fixed_overhead).max(90.0);
-    let max_chars = ((avail_w / 7.5) as usize).clamp(12, 72);
+    // Fixed pixels outside title+section inside list rows:
+    // outer padding(36) + scroll gutter(14) + card pad(12) + side(2) + num(28) + thumb(42)
+    // + inner gaps(30) + folder/status/outer gaps(58) + safety margin(8) = 230px (plus extra status pill width).
+    let content_w = (state.window_width - rail_w - sections_w - 204.0 - status_w).max(80.0);
+    let min_title_budget = 250.0_f32;
+    let sec_budget = (content_w - min_title_budget - 14.0).clamp(0.0, 155.0);
+    let show_inline_sec = sec_budget >= 68.0;
+    let title_budget = if show_inline_sec {
+        (content_w - sec_budget - 14.0).max(60.0)
+    } else {
+        content_w
+    };
+    let max_chars = ((title_budget / 7.7).floor() as usize).clamp(8, 76);
+    let sub_max_chars = ((title_budget / 6.5).floor() as usize).clamp(10, 84);
     let raw_title = display_track_title(pl, t);
     let title_shown = truncate_title(raw_title, max_chars);
+    let sub_shown = truncate_title(&sub, sub_max_chars);
 
     let status_item = view_status_pill(state, p, pl, t);
-    let section_label = text(entry.sec_name).size(11).color(p.dim);
     let sec_folder_btn = button(
         container(super::tint_svg(&state.icons.folder, 11.0, p.muted))
             .width(22)
@@ -1010,39 +1053,52 @@ fn view_compact_track_row<'a>(
     let is_hovered = state.hovered_grid_track.as_deref() == Some(t.id.as_str());
     let track_url = format!("https://youtu.be/{}", t.id);
 
-    let row_card = container(
-        row![
-            side_line,
-            text(entry.num.to_string())
-                .size(11.5)
-                .font(state.mono_font)
-                .color(p.dim)
-                .width(28)
-                .align_x(Horizontal::Right),
-            thumb,
+    let mut card_row = row![
+        side_line,
+        text(entry.num.to_string())
+            .size(11.5)
+            .font(state.mono_font)
+            .color(p.dim)
+            .width(28)
+            .align_x(Horizontal::Right),
+        thumb,
+        container(
+            column![
+                text(title_shown)
+                    .size(13)
+                    .color(p.text)
+                    .wrapping(text::Wrapping::None),
+                text(sub_shown)
+                    .size(11)
+                    .color(p.muted)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(1),
+        )
+        .width(Length::Fill)
+        .clip(true),
+    ]
+    .spacing(10)
+    .align_y(Vertical::Center);
+    if show_inline_sec {
+        let sec_chars = ((sec_budget / 6.5).floor() as usize).max(6);
+        let sec_shown = truncate_title(entry.sec_name, sec_chars);
+        card_row = card_row.push(
             container(
-                column![
-                    text(title_shown)
-                        .size(13)
-                        .color(p.text)
-                        .wrapping(text::Wrapping::None),
-                    text(sub)
-                        .size(11)
-                        .color(p.muted)
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(1),
+                text(sec_shown)
+                    .size(11)
+                    .color(p.dim)
+                    .wrapping(text::Wrapping::None),
             )
-            .width(Length::Fill)
+            .max_width(sec_budget)
             .clip(true),
-            section_label,
-        ]
-        .spacing(10)
-        .align_y(Vertical::Center),
-    )
-    .width(Length::Fill)
-    .padding([3, 6])
-    .style(move |_| style::grid_card_container(p, is_selected, is_hovered));
+        );
+    }
+
+    let row_card = container(card_row)
+        .width(Length::Fill)
+        .padding([3, 6])
+        .style(move |_| style::grid_card_container(p, is_selected, is_hovered));
 
     let full_row = row![row_card, sec_folder_btn, status_item]
         .height(40)
@@ -1054,7 +1110,9 @@ fn view_compact_track_row<'a>(
         Some(StatusFilter::Pending) | Some(StatusFilter::Deleted)
     );
     let row_content: Element<'_, Message> = if show_reason {
-        let reason = track_failure_description(pl, &t.id);
+        let reason_w = (songs_w - 110.0).max(140.0);
+        let reason_chars = ((reason_w / 6.2) as usize).max(18);
+        let reason = truncate_title(&track_failure_description(pl, &t.id), reason_chars);
         column![
             full_row,
             container(
@@ -1063,11 +1121,12 @@ fn view_compact_track_row<'a>(
                     .color(p.dim)
                     .wrapping(text::Wrapping::None),
             )
+            .width(Length::Fill)
             .height(24)
             .clip(true)
             .padding(Padding {
-                top: 0.0,
-                right: 12.0,
+                top: 2.0,
+                right: 16.0,
                 bottom: 4.0,
                 left: 94.0,
             }),
@@ -1099,7 +1158,8 @@ fn view_compact_track_row<'a>(
 }
 
 fn grid_layout_metrics(state: &AppState, show_reason: bool) -> (usize, f32, f32, f32) {
-    let avail_w = (state.window_width - state.rail_width - state.sections_width - 56.0).max(300.0);
+    let (rail_w, sections_w) = state.clamped_pane_widths();
+    let avail_w = (state.window_width - rail_w - sections_w - 56.0).max(300.0);
     let cols: usize = if avail_w >= 620.0 {
         4
     } else if avail_w >= 440.0 {

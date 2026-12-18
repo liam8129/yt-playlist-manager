@@ -721,8 +721,8 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
         track_id: None,
     };
 
-    let win_w = saved.window_width.clamp(680.0, 3840.0);
-    let win_h = saved.window_height.clamp(440.0, 2160.0);
+    let win_w = saved.window_width.clamp(760.0, 3840.0);
+    let win_h = saved.window_height.clamp(460.0, 2160.0);
     let start_console_open = if gui_cfg.console_mode == "in_app" && !saved.console_window_open {
         saved.console_open.unwrap_or(true)
     } else {
@@ -730,7 +730,7 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
     };
     let (main_id, open_main) = window::open(window::Settings {
         size: iced::Size::new(win_w, win_h),
-        min_size: Some(iced::Size::new(680.0, 440.0)),
+        min_size: Some(iced::Size::new(760.0, 460.0)),
         position: window::Position::Centered,
         decorations: false,
         ..Default::default()
@@ -2392,11 +2392,15 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
             };
             let drag_task = match state.dragging {
                 Some(DragPane::Rail) => {
-                    state.rail_width = x.clamp(165.0, 340.0);
+                    let (rw, _) = clamped_widths_for(state.window_width, x, state.sections_width);
+                    state.rail_width = rw;
                     Task::none()
                 }
                 Some(DragPane::Sections) => {
-                    state.sections_width = (x - state.rail_width - 6.0).clamp(210.0, 440.0);
+                    let (rw, sw) =
+                        clamped_widths_for(state.window_width, state.rail_width, x - state.rail_width - 6.0);
+                    state.rail_width = rw;
+                    state.sections_width = sw;
                     Task::none()
                 }
                 Some(DragPane::Console) => {
@@ -3011,6 +3015,27 @@ impl AppState {
             &self.gui_cfg.accent_color,
         )
     }
+
+    pub fn clamped_pane_widths(&self) -> (f32, f32) {
+        clamped_widths_for(self.window_width, self.rail_width, self.sections_width)
+    }
+}
+
+/// Ensures the song list pane keeps at least 360px and always remains wider than Sections.
+pub fn clamped_widths_for(window_w: f32, rail_w: f32, sections_w: f32) -> (f32, f32) {
+    let min_rail = 165.0_f32;
+    let min_sections = 195.0_f32;
+    let min_songs = 360.0_f32;
+    let dividers = 12.0_f32;
+
+    let max_rail = (window_w - min_sections - min_songs - dividers).clamp(min_rail, 320.0);
+    let rail = rail_w.clamp(min_rail, max_rail);
+
+    let remaining = (window_w - rail - dividers).max(min_sections + min_songs);
+    let max_sections = ((remaining - min_songs).min((remaining - 40.0) * 0.5))
+        .clamp(min_sections, 420.0);
+    let sections = sections_w.clamp(min_sections, max_sections);
+    (rail, sections)
 }
 
 impl SettingsForm {
@@ -3405,26 +3430,39 @@ fn restore_tracks_scroll(state: &AppState) -> Task<Message> {
 }
 
 fn clean_failure_reason(raw: &str) -> String {
-    let mut s = raw.trim();
-    if let Some(rest) = s.strip_prefix("ERROR:") {
-        s = rest.trim();
-    }
-    if s.starts_with('[') {
-        if let Some(end) = s.find("]:") {
-            let after = s[end + 2..].trim();
-            if after.starts_with(|c: char| !c.is_whitespace()) {
-                if let Some(colon) = after.find(": ") {
-                    let id_part = &after[..colon];
-                    if !id_part.contains(' ') && id_part.len() <= 20 {
-                        s = after[colon + 2..].trim();
-                    }
-                } else {
-                    s = after;
-                }
-            }
+    let lines: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let chosen = lines
+        .iter()
+        .copied()
+        .find(|l| {
+            let s = l.strip_prefix("yt-dlp failed:").unwrap_or(l).trim();
+            s.starts_with("ERROR:")
+        })
+        .or_else(|| lines.first().copied())
+        .unwrap_or("");
+
+    let mut s = chosen.strip_prefix("yt-dlp failed:").unwrap_or(chosen).trim();
+    for prefix in ["ERROR:", "WARNING:"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim();
         }
     }
-    s.to_string()
+    if s.starts_with('[') {
+        if let Some(end) = s.find(']') {
+            s = s[end + 1..].trim_start_matches(':').trim();
+        }
+    }
+    if let Some((first, rest)) = s.split_once(": ") {
+        let id_part = first.trim();
+        if !id_part.is_empty() && !id_part.contains(' ') && id_part.len() <= 20 {
+            s = rest.trim();
+        }
+    }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn is_md_path(path: &Path) -> bool {
@@ -3962,4 +4000,34 @@ fn detect_san_francisco_font() -> (Option<Vec<u8>>, Font) {
     }
 
     (None, Font::DEFAULT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clamped_widths_for, clean_failure_reason};
+
+    #[test]
+    fn cleans_multiline_ytdlp_failure_to_single_line() {
+        let raw = "yt-dlp failed: WARNING: [youtube] test_vid_01: Signature solving failed: missing JS runtime\nWARNING: [youtube] test_vid_01: n challenge solving failed";
+        assert_eq!(
+            clean_failure_reason(raw),
+            "Signature solving failed: missing JS runtime"
+        );
+    }
+
+    #[test]
+    fn song_list_stays_wider_than_sections_on_narrow_windows() {
+        for win_w in [760.0_f32, 820.0, 960.0, 1280.0, 1920.0] {
+            let (rail, sections) = clamped_widths_for(win_w, 260.0, 400.0);
+            let songs = win_w - rail - sections - 12.0;
+            assert!(
+                songs >= 360.0 - 0.1,
+                "win_w={win_w}: songs={songs} fell below minimum"
+            );
+            assert!(
+                songs > sections,
+                "win_w={win_w}: songs={songs} should exceed sections={sections}"
+            );
+        }
+    }
 }
