@@ -1890,12 +1890,9 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
                 return Task::none();
             };
             let downloads_root = config::resolve_path(&state.home, &state.cfg.downloads_dir);
-            let file_stem = if sec_name == "Root" {
-                pl.doc.title.as_str()
-            } else {
-                sec_name.as_str()
-            };
-            let m3u8_path = downloads_root.join(format!("{}.m3u8", sanitize_name(file_stem)));
+            let playlist_dl_dir = downloads_root.join(config::sanitize_name(&pl.name));
+            let m3u8_path =
+                markdown::section_m3u8_path(&playlist_dl_dir, &pl.doc.title, &sec_name);
             if !m3u8_path.is_file() {
                 let manifest = cache::load_manifest(&state.home);
                 let mut dl_map = HashMap::new();
@@ -1908,7 +1905,7 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
                     }
                 }
                 if !dl_map.is_empty() {
-                    let _ = markdown::write_m3u8_files(&pl.doc, &downloads_root, &dl_map);
+                    let _ = markdown::write_m3u8_files(&pl.doc, &playlist_dl_dir, &dl_map);
                 }
             }
             if m3u8_path.is_file() {
@@ -1916,11 +1913,11 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
                 let shown = m3u8_path.display().to_string();
                 push_log(state, format!("Opened section .m3u8: {shown}"))
             } else {
-                let _ = fs::create_dir_all(&downloads_root);
-                tools::reveal_in_explorer(&downloads_root);
+                let _ = fs::create_dir_all(&playlist_dl_dir);
+                tools::reveal_in_explorer(&playlist_dl_dir);
                 push_log(
                     state,
-                    format!("Opened downloads folder (.m3u8 not created yet for '{sec_name}')"),
+                    format!("Opened playlist folder (.m3u8 not created yet for '{sec_name}')"),
                 )
             }
         }
