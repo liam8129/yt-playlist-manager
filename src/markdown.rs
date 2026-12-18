@@ -245,22 +245,37 @@ fn reconcile_track_list(
     archived_now
 }
 
-/// Writes `.m3u8` files for the root playlist and every sub-playlist section.
+/// Returns `<playlist_dl_dir>/<Title>.m3u8` for `"Root"` or `<playlist_dl_dir>/sections/<Section>.m3u8`.
+pub fn section_m3u8_path(playlist_dl_dir: &Path, title: &str, sec_name: &str) -> PathBuf {
+    if sec_name == "Root" {
+        playlist_dl_dir.join(format!("{}.m3u8", sanitize_name(title)))
+    } else {
+        playlist_dl_dir
+            .join("sections")
+            .join(format!("{}.m3u8", sanitize_name(sec_name)))
+    }
+}
+
+/// Writes root `<Title>.m3u8` in `playlist_dl_dir` and each section `.m3u8` in `<playlist_dl_dir>/sections/`.
 /// Deeper subsections (`###`) are included in their parent (`##`) `.m3u8` automatically.
 /// Tracks without a downloaded file in `downloaded` are skipped.
 pub fn write_m3u8_files(
     doc: &PlaylistDoc,
-    out_dir: &Path,
+    playlist_dl_dir: &Path,
     downloaded: &HashMap<String, PathBuf>,
 ) -> Result<Vec<PathBuf>, String> {
-    fs::create_dir_all(out_dir)
-        .map_err(|e| format!("Failed creating m3u8 folder {}: {e}", out_dir.display()))?;
+    fs::create_dir_all(playlist_dl_dir)
+        .map_err(|e| format!("Failed creating m3u8 folder {}: {e}", playlist_dl_dir.display()))?;
+    let sections_dir = playlist_dl_dir.join("sections");
+    fs::create_dir_all(&sections_dir)
+        .map_err(|e| format!("Failed creating sections folder {}: {e}", sections_dir.display()))?;
 
     let mut written = Vec::new();
+    let mut section_paths = HashSet::new();
 
     let all_tracks = doc.all_tracks();
-    let root_path = out_dir.join(format!("{}.m3u8", sanitize_name(&doc.title)));
-    write_single_m3u8(&root_path, out_dir, &all_tracks, downloaded)?;
+    let root_path = section_m3u8_path(playlist_dl_dir, &doc.title, "Root");
+    write_single_m3u8(&root_path, playlist_dl_dir, &all_tracks, downloaded)?;
     written.push(root_path);
 
     // each section gets its own tracks plus any immediately following deeper subsections
@@ -272,9 +287,23 @@ pub fn write_m3u8_files(
             }
             sec_tracks.extend(child.tracks.iter());
         }
-        let sec_path = out_dir.join(format!("{}.m3u8", sanitize_name(&sec.title)));
-        write_single_m3u8(&sec_path, out_dir, &sec_tracks, downloaded)?;
+        let sec_path = section_m3u8_path(playlist_dl_dir, &doc.title, &sec.title);
+        write_single_m3u8(&sec_path, &sections_dir, &sec_tracks, downloaded)?;
+        section_paths.insert(sec_path.clone());
         written.push(sec_path);
+    }
+
+    if let Ok(entries) = fs::read_dir(&sections_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_m3u8 = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("m3u8"));
+            if path.is_file() && is_m3u8 && !section_paths.contains(&path) {
+                let _ = fs::remove_file(path);
+            }
+        }
     }
 
     Ok(written)
@@ -572,19 +601,26 @@ mod tests {
         let doc = parse(input, "Hip-Hop", "");
         let tmp = env::temp_dir().join(format!("ypm_m3u8_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
-        let out_dir = tmp.join("m3u8");
-        let dl_dir = tmp.join("downloads");
+        let dl_dir = tmp.join("downloads").join("Hip-Hop");
+        let sections_dir = dl_dir.join("sections");
+        fs::create_dir_all(&sections_dir).unwrap();
+        let stale = sections_dir.join("Old Renamed Section.m3u8");
+        fs::write(&stale, "#EXTM3U\n").unwrap();
 
         let mut downloaded = HashMap::new();
         downloaded.insert("test_vid_001".to_string(), dl_dir.join("song1.opus"));
         downloaded.insert("test_vid_002".to_string(), dl_dir.join("song2.opus"));
 
-        let files = write_m3u8_files(&doc, &out_dir, &downloaded).expect("write m3u8");
+        let files = write_m3u8_files(&doc, &dl_dir, &downloaded).expect("write m3u8");
         assert_eq!(files.len(), 3);
+        assert!(!stale.exists(), "stale section .m3u8 should be removed");
 
-        let artist_m3u8 = fs::read_to_string(out_dir.join("Artist A.m3u8")).unwrap();
-        assert!(artist_m3u8.contains("../downloads/song1.opus"));
-        assert!(artist_m3u8.contains("../downloads/song2.opus"));
+        let root_m3u8 = fs::read_to_string(dl_dir.join("Hip-Hop.m3u8")).unwrap();
+        assert!(root_m3u8.contains("song1.opus"));
+
+        let artist_m3u8 = fs::read_to_string(sections_dir.join("Artist A.m3u8")).unwrap();
+        assert!(artist_m3u8.contains("../song1.opus"));
+        assert!(artist_m3u8.contains("../song2.opus"));
         assert!(!artist_m3u8.contains("Missing Song"));
 
         let _ = fs::remove_dir_all(&tmp);

@@ -553,7 +553,7 @@ fn sync_with_remote(
         log_tx,
         format!("[{}] Organizing .m3u8 playlists...", pl.name),
     );
-    let m3u8_files = markdown::write_m3u8_files(&doc, &downloads_root, &downloaded_map)?;
+    let m3u8_files = markdown::write_m3u8_files(&doc, &playlist_dl_dir, &downloaded_map)?;
 
     if is_cancelled(cancel) || network_lost {
         let reason = if network_lost { "offline" } else { "paused" };
@@ -616,6 +616,7 @@ fn build_download_queue(
     let mut fresh = Vec::new();
     let mut failed_retries = Vec::new();
     let mut seen = HashSet::new();
+    let mut used_stems: HashSet<String> = existing_playlist_stems(playlist_dl_dir);
 
     for (idx, track) in doc.all_tracks().into_iter().enumerate() {
         if track.archived || skip_ids.contains(&track.id) || !seen.insert(track.id.clone()) {
@@ -629,11 +630,13 @@ fn build_download_queue(
         {
             continue;
         }
-        let template = if number_files {
-            playlist_dl_dir.join(format!("{:04} - %(title).120B [%(id)s].%(ext)s", idx + 1))
-        } else {
-            playlist_dl_dir.join("%(title).120B [%(id)s].%(ext)s")
-        };
+        let template = build_clean_output_template(
+            playlist_dl_dir,
+            &track.title,
+            idx + 1,
+            number_files,
+            &mut used_stems,
+        );
         let item = PendingDownload {
             id: track.id.clone(),
             title: track.title.clone(),
@@ -683,7 +686,7 @@ fn download_missing_tracks(
                 continue;
             }
         }
-        // Adopt files already saved on disk matching `[<id>]` (e.g. from interrupted runs)
+        // Adopt audio files already saved on disk matching this track ID (from interrupted runs)
         if let Some(existing) = find_downloaded_by_id(playlist_dl_dir, &track.id) {
             let rel = existing
                 .strip_prefix(downloads_root)
@@ -886,11 +889,14 @@ pub fn download_one_track(
     fs::create_dir_all(&playlist_dl_dir)
         .map_err(|e| format!("Failed creating {}: {e}", playlist_dl_dir.display()))?;
 
-    let template = if number_files {
-        playlist_dl_dir.join(format!("{:04} - %(title).120B [%(id)s].%(ext)s", track_pos_1based))
-    } else {
-        playlist_dl_dir.join("%(title).120B [%(id)s].%(ext)s")
-    };
+    let mut used_stems = existing_playlist_stems(&playlist_dl_dir);
+    let template = build_clean_output_template(
+        &playlist_dl_dir,
+        track_title,
+        track_pos_1based,
+        number_files,
+        &mut used_stems,
+    );
 
     let mut manifest = cache::load_manifest(home);
     match download_single_track(&ytdlp, ffmpeg_dir.as_deref(), &cfg.cookies_from_browser, track_id, &template, cancel) {
@@ -928,7 +934,7 @@ pub fn download_one_track(
     }
 }
 
-/// Scans `downloads_root` and immediate playlist subfolders for completed audio files ending in `[<id>]`.
+/// Scans `downloads_root` and playlist subfolders for completed audio files with embedded video IDs.
 pub fn scan_downloaded_files(downloads_root: &Path) -> HashMap<String, String> {
     let mut found = HashMap::new();
     let Ok(entries) = fs::read_dir(downloads_root) else {
@@ -937,7 +943,7 @@ pub fn scan_downloaded_files(downloads_root: &Path) -> HashMap<String, String> {
     let mut dirs = vec![downloads_root.to_path_buf()];
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.is_dir() {
+        if p.is_dir() && p.file_name().and_then(|n| n.to_str()) != Some("sections") {
             dirs.push(p);
         }
     }
@@ -947,14 +953,10 @@ pub fn scan_downloaded_files(downloads_root: &Path) -> HashMap<String, String> {
         };
         for file in files.flatten() {
             let p = file.path();
-            if !p.is_file() {
+            if !p.is_file() || is_non_audio_file(&p) {
                 continue;
             }
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name.ends_with(".part") || name.ends_with(".m3u8") || name.ends_with(".json") {
-                continue;
-            }
-            if let Some(id) = extract_bracketed_id(&p) {
+            if let Some(id) = extract_embedded_video_id(&p) {
                 let rel = p
                     .strip_prefix(downloads_root)
                     .unwrap_or(&p)
@@ -967,20 +969,80 @@ pub fn scan_downloaded_files(downloads_root: &Path) -> HashMap<String, String> {
     found
 }
 
-fn extract_bracketed_id(path: &Path) -> Option<String> {
-    let stem = path.file_stem()?.to_str()?;
-    let inner = stem.strip_suffix(']')?;
-    let open = inner.rfind('[')?;
-    let id = &inner[open + 1..];
-    if !id.is_empty()
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
-        Some(id.to_string())
-    } else {
-        None
+fn is_non_audio_file(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    name.ends_with(".part") || name.ends_with(".m3u8") || name.ends_with(".json")
+}
+
+fn existing_playlist_stems(dir: &Path) -> HashSet<String> {
+    let mut stems = HashSet::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return stems;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() && !is_non_audio_file(&p) {
+            if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                stems.insert(stem.to_lowercase());
+            }
+        }
     }
+    stems
+}
+
+fn build_clean_output_template(
+    playlist_dl_dir: &Path,
+    title: &str,
+    pos_1based: usize,
+    number_files: bool,
+    used_stems: &mut HashSet<String>,
+) -> PathBuf {
+    let base_stem = if number_files {
+        format!("{:04} - {}", pos_1based, sanitize_name(title))
+    } else {
+        sanitize_name(title)
+    };
+    let lower_base = base_stem.to_lowercase();
+    let suffix = if used_stems.insert(lower_base) {
+        String::new()
+    } else {
+        let mut n = 2usize;
+        while !used_stems.insert(format!("{base_stem} ({n})").to_lowercase()) {
+            n += 1;
+        }
+        format!(" ({n})")
+    };
+
+    let tmpl = if number_files {
+        format!("{:04} - %(title).110B{suffix}.%(ext)s", pos_1based)
+    } else {
+        format!("%(title).110B{suffix}.%(ext)s")
+    };
+    playlist_dl_dir.join(tmpl)
+}
+
+/// Reads the first 64 KB of an audio file header to extract the embedded `watch?v=<id>` tag.
+fn extract_embedded_video_id(path: &Path) -> Option<String> {
+    use std::io::Read;
+
+    let mut file = fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; 65_536];
+    let n = file.read(&mut buf).ok()?;
+    extract_watch_id_from_bytes(&buf[..n])
+}
+
+fn extract_watch_id_from_bytes(bytes: &[u8]) -> Option<String> {
+    let marker = b"watch?v=";
+    let pos = bytes.windows(marker.len()).position(|w| w == marker)?;
+    let rest = &bytes[pos + marker.len()..];
+    let end = rest
+        .iter()
+        .position(|&b| !b.is_ascii_alphanumeric() && b != b'_' && b != b'-')
+        .unwrap_or(rest.len());
+    if end < 6 || end > 32 {
+        return None;
+    }
+    std::str::from_utf8(&rest[..end]).ok().map(str::to_string)
 }
 
 fn download_single_track(
@@ -1001,6 +1063,8 @@ fn download_single_track(
         "opus",
         "--audio-quality",
         "0",
+        "--embed-metadata",
+        "--embed-thumbnail",
         "--print",
         "after_move:filepath",
         "-o",
@@ -1036,13 +1100,11 @@ fn download_single_track(
 }
 
 fn find_downloaded_by_id(dir: &Path, video_id: &str) -> Option<PathBuf> {
-    let needle = format!("[{video_id}]");
     let entries = fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.is_file() {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name.contains(&needle) && !name.ends_with(".part") {
+        if p.is_file() && !is_non_audio_file(&p) {
+            if extract_embedded_video_id(&p).as_deref() == Some(video_id) {
                 return Some(p);
             }
         }
@@ -1857,5 +1919,26 @@ mod tests {
             "UC_TEST_01"
         );
         assert_eq!(avatar_cache_key("", "", "Mix: One"), "Mix_ One");
+    }
+
+    #[test]
+    fn clean_output_template_disambiguates_duplicate_titles_and_reads_embedded_id() {
+        let dir = std::env::temp_dir().join(format!("ypm_clean_dl_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut used = existing_playlist_stems(&dir);
+        let first = build_clean_output_template(&dir, "Intro", 1, false, &mut used);
+        let second = build_clean_output_template(&dir, "Intro", 2, false, &mut used);
+        assert_eq!(first.file_name().unwrap().to_string_lossy(), "%(title).110B.%(ext)s");
+        assert_eq!(second.file_name().unwrap().to_string_lossy(), "%(title).110B (2).%(ext)s");
+
+        let fake_opus = dir.join("Sample Track.opus");
+        fs::write(&fake_opus, b"OggS\0OpusTags\0PURL=https://www.youtube.com/watch?v=test_vid_01\0").unwrap();
+        let scanned = scan_downloaded_files(&dir);
+        assert_eq!(scanned.get("test_vid_01").map(String::as_str), Some("Sample Track.opus"));
+        assert_eq!(find_downloaded_by_id(&dir, "test_vid_01").as_deref(), Some(fake_opus.as_path()));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
