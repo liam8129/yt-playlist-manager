@@ -2,7 +2,7 @@
 
 use iced::border::Radius;
 use iced::overlay::menu;
-use iced::widget::{button, container, pick_list, rule, scrollable, text_editor, text_input};
+use iced::widget::{button, container, pick_list, rule, scrollable, slider, text_editor, text_input};
 use iced::{Background, Border, Color, Shadow, Vector};
 
 #[derive(Debug, Clone, Copy)]
@@ -21,6 +21,7 @@ pub struct Palette {
     pub maroon_border: Color,
     pub maroon_primary: Color,
     pub maroon_primary_hover: Color,
+    pub accent_text: Color,
     pub primary_text: Color,
     pub red_text: Color,
     pub green_text: Color,
@@ -46,6 +47,7 @@ pub const DARK: Palette = Palette {
     maroon_border: Color::from_rgba(0.502, 0.0, 0.0, 0.72),
     maroon_primary: Color::from_rgba(0.502, 0.0, 0.0, 0.58),
     maroon_primary_hover: Color::from_rgba(0.502, 0.0, 0.0, 0.84),
+    accent_text: Color::from_rgb(0.92, 0.36, 0.36),
     primary_text: Color::from_rgb(0.96, 0.97, 0.98),
     red_text: Color::from_rgb(0.92, 0.36, 0.36),
     green_text: Color::from_rgb(0.43, 0.90, 0.68),
@@ -71,6 +73,7 @@ pub const LIGHT: Palette = Palette {
     maroon_border: Color::from_rgba(0.60, 0.05, 0.06, 0.55),
     maroon_primary: Color::from_rgba(0.58, 0.04, 0.06, 0.90),
     maroon_primary_hover: Color::from_rgba(0.50, 0.02, 0.04, 1.0),
+    accent_text: Color::from_rgb(0.76, 0.15, 0.15),
     primary_text: Color::from_rgb(0.98, 0.98, 0.99),
     red_text: Color::from_rgb(0.76, 0.15, 0.15),
     green_text: Color::from_rgb(0.08, 0.56, 0.33),
@@ -100,6 +103,88 @@ fn color_luminance(c: Color) -> f32 {
     0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
 }
 
+pub fn rgb_to_hsv(c: Color) -> (f32, f32, f32) {
+    let max = c.r.max(c.g).max(c.b);
+    let min = c.r.min(c.g).min(c.b);
+    let delta = max - min;
+    let h = if delta < 1e-5 {
+        0.0
+    } else if (max - c.r).abs() < 1e-5 {
+        60.0 * (((c.g - c.b) / delta).rem_euclid(6.0))
+    } else if (max - c.g).abs() < 1e-5 {
+        60.0 * ((c.b - c.r) / delta + 2.0)
+    } else {
+        60.0 * ((c.r - c.g) / delta + 4.0)
+    };
+    let s = if max < 1e-5 { 0.0 } else { delta / max };
+    (h, s.clamp(0.0, 1.0), max.clamp(0.0, 1.0))
+}
+
+pub fn hsv_to_rgb(h_deg: f32, s: f32, v: f32) -> Color {
+    let s = s.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
+    let h = h_deg.rem_euclid(360.0) / 60.0;
+    let c = v * s;
+    let x = c * (1.0 - ((h % 2.0) - 1.0).abs());
+    let m = v - c;
+    let (r1, g1, b1) = if h < 1.0 {
+        (c, x, 0.0)
+    } else if h < 2.0 {
+        (x, c, 0.0)
+    } else if h < 3.0 {
+        (0.0, c, x)
+    } else if h < 4.0 {
+        (0.0, x, c)
+    } else if h < 5.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    Color::from_rgb(
+        (r1 + m).clamp(0.0, 1.0),
+        (g1 + m).clamp(0.0, 1.0),
+        (b1 + m).clamp(0.0, 1.0),
+    )
+}
+
+pub fn format_hex_color(c: Color) -> String {
+    let r = (c.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (c.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (c.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+/// Builds a `size x size` RGBA Hue/Saturation circle at full brightness (`V = 1.0`).
+pub fn build_color_wheel_rgba(size: u32) -> Vec<u8> {
+    let mut out = vec![0u8; (size * size * 4) as usize];
+    let center = (size as f32) * 0.5;
+    let radius = center - 1.5;
+    for y in 0..size {
+        for x in 0..size {
+            let dx = x as f32 + 0.5 - center;
+            let dy = y as f32 + 0.5 - center;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let idx = ((y * size + x) * 4) as usize;
+            if dist > radius + 1.0 {
+                continue;
+            }
+            let alpha = if dist <= radius {
+                255u8
+            } else {
+                ((1.0 - (dist - radius)).clamp(0.0, 1.0) * 255.0).round() as u8
+            };
+            let sat = (dist / radius).clamp(0.0, 1.0);
+            let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+            let col = hsv_to_rgb(hue, sat, 1.0);
+            out[idx] = (col.r * 255.0).round() as u8;
+            out[idx + 1] = (col.g * 255.0).round() as u8;
+            out[idx + 2] = (col.b * 255.0).round() as u8;
+            out[idx + 3] = alpha;
+        }
+    }
+    out
+}
+
 pub fn theme_palette(
     light_mode: bool,
     bg_hex: &str,
@@ -109,7 +194,7 @@ pub fn theme_palette(
     let mut p = palette(light_mode);
     if let Some(bg) = parse_hex_color(bg_hex) {
         p.main_bg = bg;
-        let is_light = color_luminance(bg) > 0.45;
+        let is_light = color_luminance(bg) > 0.42;
         p.console_dark_bg = if is_light {
             Color::from_rgb(
                 (bg.r - 0.04).max(0.0),
@@ -138,20 +223,56 @@ pub fn theme_palette(
     if let Some(surface) = parse_hex_color(surface_hex) {
         p.tray_bg = surface;
     }
+    let is_light_bg = color_luminance(p.main_bg) > 0.42;
+    p.accent_text = if is_light_bg {
+        LIGHT.accent_text
+    } else {
+        DARK.accent_text
+    };
     if let Some(acc) = parse_hex_color(accent_hex) {
         p.maroon = acc;
-        p.maroon_highlight = Color::from_rgba(acc.r, acc.g, acc.b, if light_mode { 0.16 } else { 0.28 });
-        p.maroon_hover = Color::from_rgba(acc.r, acc.g, acc.b, if light_mode { 0.09 } else { 0.16 });
-        p.maroon_border = Color::from_rgba(acc.r, acc.g, acc.b, if light_mode { 0.55 } else { 0.72 });
-        p.maroon_primary = Color::from_rgba(acc.r, acc.g, acc.b, if light_mode { 0.90 } else { 0.58 });
-        p.maroon_primary_hover = Color::from_rgba(acc.r, acc.g, acc.b, if light_mode { 1.0 } else { 0.84 });
-        p.primary_text = if color_luminance(acc) > 0.55 {
+        p.maroon_highlight = Color::from_rgba(acc.r, acc.g, acc.b, if is_light_bg { 0.16 } else { 0.28 });
+        p.maroon_hover = Color::from_rgba(acc.r, acc.g, acc.b, if is_light_bg { 0.09 } else { 0.16 });
+        p.maroon_border = Color::from_rgba(acc.r, acc.g, acc.b, if is_light_bg { 0.55 } else { 0.72 });
+        p.maroon_primary = Color::from_rgba(acc.r, acc.g, acc.b, if is_light_bg { 0.90 } else { 0.58 });
+        p.maroon_primary_hover = Color::from_rgba(acc.r, acc.g, acc.b, if is_light_bg { 1.0 } else { 0.84 });
+        p.accent_text = derive_icon_accent(acc, is_light_bg);
+        p.primary_text = if color_luminance(acc) > 0.50 {
             Color::from_rgb(0.08, 0.09, 0.11)
         } else {
             Color::from_rgb(0.98, 0.98, 0.99)
         };
     }
     p
+}
+
+fn derive_icon_accent(acc: Color, is_light_bg: bool) -> Color {
+    let (h, s, v) = rgb_to_hsv(acc);
+    if is_light_bg {
+        hsv_to_rgb(h, s.min(0.85), v.clamp(0.45, 0.76))
+    } else {
+        hsv_to_rgb(h, s.min(0.65), v.max(0.92))
+    }
+}
+
+pub fn accent_slider(p: Palette) -> slider::Style {
+    slider::Style {
+        rail: slider::Rail {
+            backgrounds: (Background::Color(p.maroon_border), Background::Color(p.console_dark_bg)),
+            width: 5.0,
+            border: Border {
+                radius: Radius::from(999.0),
+                width: 0.0,
+                color: Color::TRANSPARENT,
+            },
+        },
+        handle: slider::Handle {
+            shape: slider::HandleShape::Circle { radius: 7.0 },
+            background: Background::Color(p.text),
+            border_width: 1.5,
+            border_color: p.maroon_border,
+        },
+    }
 }
 
 pub fn panel(p: Palette, bg: Color, radius: f32) -> container::Style {
@@ -557,5 +678,13 @@ mod tests {
         assert!((p.main_bg.b - 20.0 / 255.0).abs() < 0.01);
         assert!((p.tray_bg.g - 36.0 / 255.0).abs() < 0.01);
         assert!((p.maroon.b - 170.0 / 255.0).abs() < 0.01);
+        assert!(p.accent_text.b > 0.85 && p.accent_text.r < p.accent_text.b);
+
+        let c = hsv_to_rgb(210.0, 0.75, 0.8);
+        let (h, s, v) = rgb_to_hsv(c);
+        assert!((h - 210.0).abs() < 0.5);
+        assert!((s - 0.75).abs() < 0.01);
+        assert!((v - 0.8).abs() < 0.01);
+        assert_eq!(format_hex_color(Color::from_rgb8(0x80, 0x00, 0x00)), "#800000");
     }
 }

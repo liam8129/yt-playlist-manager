@@ -1845,8 +1845,8 @@ mod tests {
     #[test]
     fn avatar_cache_key_prefers_owner_then_channel_url_then_playlist() {
         assert_eq!(
-            avatar_cache_key("https://example.com/channel/UC_TEST_01", "Emperor", "Mix A"),
-            "Emperor"
+            avatar_cache_key("https://example.com/channel/UC_TEST_01", "Sample Creator", "Mix A"),
+            "Sample Creator"
         );
         assert_eq!(
             avatar_cache_key("https://example.com/@sample_creator", "", "Mix A"),
