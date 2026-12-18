@@ -34,6 +34,7 @@ struct RemotePlaylist {
 #[derive(Debug, Clone)]
 pub enum SyncEvent {
     Log(String),
+    MetadataSynced,
     TrackDownloading { video_id: String, text: String },
     TrackDownloaded { video_id: String },
     TrackFailed { text: String },
@@ -242,6 +243,64 @@ pub fn discover_folder_playlists(home: &Path, cfg: &mut Config) -> Vec<String> {
     discovered
 }
 
+/// Connects a remote playlist URL, creates its `.md` + metadata cache, and returns right before downloading.
+pub fn connect_url_only(
+    home: &Path,
+    cfg: &mut Config,
+    raw_input: &str,
+    log_tx: Option<&Sender<SyncEvent>>,
+    cancel: Option<&AtomicBool>,
+) -> Result<(PlaylistConfig, String), String> {
+    if is_cancelled(cancel) {
+        return Err("Paused before connecting playlist.".to_string());
+    }
+    let cleaned = raw_input.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    if cleaned.is_empty() {
+        return Err("Enter a playlist URL or choose a valid .md file.".to_string());
+    }
+    let url = normalize_playlist_url(cleaned);
+    let ytdlp = require_ytdlp(home, cfg)?;
+
+    emit(log_tx, "Fetching playlist metadata...");
+    let remote = match fetch_remote_playlist(&ytdlp, &cfg.cookies_from_browser, &url, cancel) {
+        Ok(r) => r,
+        Err(_) if is_cancelled(cancel) => {
+            emit(log_tx, "Connect paused.");
+            return Err("Connect paused.".to_string());
+        }
+        Err(e) => {
+            if !has_internet() {
+                if let Some(sender) = log_tx {
+                    let _ = sender.send(SyncEvent::NetworkLost);
+                }
+                return Err("No internet connection.".to_string());
+            }
+            return Err(e);
+        }
+    };
+    let name = choose_playlist_name(&remote.title, &remote.id);
+
+    let (entry, added_msg) = if let Some(existing) = cfg.playlists.iter().find(|p| p.url == url) {
+        let pl = existing.clone();
+        let msg = format!("Playlist '{}' already connected; syncing...", pl.name);
+        (pl, msg)
+    } else {
+        let entry = PlaylistConfig {
+            name,
+            url,
+            md_file: String::new(),
+            number_files: false,
+        };
+        cfg.playlists.push(entry.clone());
+        config::save(home, cfg)?;
+        let msg = format!("Added '{}' to config.toml.", entry.name);
+        (entry, msg)
+    };
+    emit(log_tx, &added_msg);
+    let _ = prepare_remote_sync(home, cfg, &entry, remote, log_tx)?;
+    Ok((entry, added_msg))
+}
+
 /// Same as `connect`, optionally streaming live progress events and checking `cancel`.
 pub fn connect_with_logs(
     home: &Path,
@@ -426,16 +485,13 @@ pub fn sync_all_with_logs(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn sync_with_remote(
+fn prepare_remote_sync(
     home: &Path,
     cfg: &Config,
     pl: &PlaylistConfig,
-    ytdlp: &Path,
-    ffmpeg_dir: Option<&Path>,
     remote: RemotePlaylist,
     log_tx: Option<&Sender<SyncEvent>>,
-    cancel: Option<&AtomicBool>,
-) -> Result<String, String> {
+) -> Result<(PlaylistDoc, TrackCache, markdown::SyncDiff), String> {
     let md_path = config::resolve_playlist_md_path(home, cfg, pl);
     let mut track_cache: TrackCache = cache::load_track_cache(home, &pl.name);
     // Do not overwrite/wipe a renamed or moved `.md` if the playlist already has linked history.
@@ -522,6 +578,25 @@ fn sync_with_remote(
         &mut track_cache,
     );
     cache::save_track_cache(home, &pl.name, &track_cache)?;
+    if let Some(sender) = log_tx {
+        let _ = sender.send(SyncEvent::MetadataSynced);
+    }
+
+    Ok((doc, track_cache, diff))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_with_remote(
+    home: &Path,
+    cfg: &Config,
+    pl: &PlaylistConfig,
+    ytdlp: &Path,
+    ffmpeg_dir: Option<&Path>,
+    remote: RemotePlaylist,
+    log_tx: Option<&Sender<SyncEvent>>,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, String> {
+    let (doc, mut track_cache, diff) = prepare_remote_sync(home, cfg, pl, remote, log_tx)?;
 
     let downloads_root = config::resolve_path(home, &cfg.downloads_dir);
     let playlist_dl_dir = downloads_root.join(sanitize_name(&pl.name));
