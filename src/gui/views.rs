@@ -241,6 +241,12 @@ pub fn resize_divider(pane: DragPane, p: style::Palette) -> Element<'static, Mes
 }
 
 fn view_top_toolbar(state: &AppState, p: style::Palette) -> Element<'_, Message> {
+    let compact_brand = state.window_width < 920.0;
+    let brand_sub = if compact_brand {
+        format!("v{}", env!("CARGO_PKG_VERSION"))
+    } else {
+        format!("YT Playlist Manager • v{}", env!("CARGO_PKG_VERSION"))
+    };
     let brand = row![
         container(
             image(state.logo_handle.clone())
@@ -257,10 +263,11 @@ fn view_top_toolbar(state: &AppState, p: style::Palette) -> Element<'_, Message>
         })
         .clip(true),
         column![
-            text("ypm").size(14.5).color(p.text),
-            text(format!("YT Playlist Manager • v{}", env!("CARGO_PKG_VERSION")))
+            text("ypm").size(14.5).color(p.text).wrapping(text::Wrapping::None),
+            text(brand_sub)
                 .size(11)
-                .color(p.dim),
+                .color(p.dim)
+                .wrapping(text::Wrapping::None),
         ]
         .spacing(0),
     ]
@@ -280,23 +287,27 @@ fn view_top_toolbar(state: &AppState, p: style::Palette) -> Element<'_, Message>
         })
     };
 
-    let left_group = container(
+    let left_group = row![
+        brand,
         row![
-            brand,
-            row![
-                history_btn("<", !state.nav_back.is_empty(), Message::NavBack),
-                history_btn(">", !state.nav_forward.is_empty(), Message::NavForward),
-            ]
-            .spacing(2)
-            .align_y(Vertical::Center),
+            history_btn("<", !state.nav_back.is_empty(), Message::NavBack),
+            history_btn(">", !state.nav_forward.is_empty(), Message::NavForward),
         ]
-        .spacing(16)
+        .spacing(2)
         .align_y(Vertical::Center),
-    )
-    .width(Length::FillPortion(1));
+    ]
+    .spacing(if compact_brand { 8 } else { 12 })
+    .align_y(Vertical::Center);
 
+    let compact_search = state.window_width < 880.0;
     let placeholder = if state.page == NavPage::PlaylistDetail && state.mode == ViewMode::Raw {
-        "Search markdown... (Ctrl+F)"
+        if compact_search {
+            "Search... (Ctrl+F)"
+        } else {
+            "Search markdown... (Ctrl+F)"
+        }
+    } else if compact_search {
+        "Search... (Ctrl+F)"
     } else {
         "Search playlists, tracks, uploaders, or IDs... (Ctrl+F)"
     };
@@ -311,7 +322,15 @@ fn view_top_toolbar(state: &AppState, p: style::Palette) -> Element<'_, Message>
         search_input = search_input.on_submit(Message::RawSearchStep(1));
     }
 
-    let search_w = (state.window_width * 0.34).clamp(220.0, 460.0);
+    let left_est = if compact_brand { 145.0 } else { 244.0 };
+    let right_est = if state.page == NavPage::PlaylistDetail {
+        320.0
+    } else {
+        0.0
+    };
+    let reserved_sides = left_est + right_est + 78.0;
+    let max_search_w = (state.window_width - reserved_sides).max(96.0);
+    let search_w = (state.window_width * 0.34).clamp(96.0, 460.0).min(max_search_w);
     let mut search_row = row![
         super::tint_svg(&state.icons.search, 13.0, p.muted),
         search_input,
@@ -351,8 +370,8 @@ fn view_top_toolbar(state: &AppState, p: style::Palette) -> Element<'_, Message>
         .padding([6, 12])
         .style(move |_| style::search_box(p));
 
-    let mut right_row = row![space::horizontal()]
-        .spacing(10)
+    let mut right_row = iced::widget::Row::new()
+        .spacing(8)
         .align_y(Vertical::Center);
     if state.page == NavPage::PlaylistDetail {
         let grid_active = state.mode == ViewMode::Visual && state.track_layout == TrackLayout::Grid;
@@ -402,20 +421,26 @@ fn view_top_toolbar(state: &AppState, p: style::Palette) -> Element<'_, Message>
 
         right_row = right_row.push(push_pill).push(layout_toggle).push(mode_toggle);
     }
-    let right_group = container(right_row).width(Length::FillPortion(1));
 
+    let pad_x = if state.window_width < 880.0 { 10.0 } else { 15.0 };
     container(
-        row![left_group, center_search, right_group]
+        row![
+            left_group,
+            space::horizontal(),
+            center_search,
+            space::horizontal(),
+            right_row,
+        ]
             .width(Length::Fill)
-            .spacing(12)
+            .spacing(8)
             .align_y(Vertical::Center),
     )
     .width(Length::Fill)
     .padding(Padding {
         top: 8.0,
-        right: 16.0,
+        right: pad_x,
         bottom: 8.0,
-        left: 14.0,
+        left: pad_x,
     })
     .style(move |_| style::pane_bg(p.main_bg))
     .into()
@@ -556,8 +581,9 @@ fn view_rail(state: &AppState, p: style::Palette) -> Element<'_, Message> {
     .spacing(16)
     .height(Length::Fill);
 
+    let (rail_w, _) = state.clamped_pane_widths();
     container(body)
-        .width(state.rail_width)
+        .width(rail_w)
         .height(Length::Fill)
         .padding(Padding {
             top: 12.0,
