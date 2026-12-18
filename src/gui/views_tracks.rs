@@ -946,7 +946,7 @@ fn view_compact_track_row<'a>(
         .height(28)
         .style(move |_| {
             style::pane_bg(if is_selected {
-                p.red_text
+                p.accent_text
             } else {
                 p.border_strong
             })

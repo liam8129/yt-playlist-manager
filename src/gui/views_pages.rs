@@ -1,11 +1,11 @@
 //! Push diff preview page and Settings page.
 
 use super::style;
-use super::{AppState, Message, NavPage};
+use super::{AppState, ColorTarget, Message, NavPage};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, button, column, container, pick_list, row, rule, scrollable, space, svg, text,
-    text_input,
+    Column, Row, button, canvas, column, container, image, pick_list, row, rule, scrollable,
+    slider, space, stack, svg, text, text_input,
 };
 use iced::{ContentFit, Element, Length, Padding};
 
@@ -355,6 +355,169 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         || !s.surface_color.trim().is_empty()
         || !s.accent_color.trim().is_empty();
     let base_defaults = style::palette(s.light_mode);
+    let color_picker_panel = |target: ColorTarget, title: &'static str, cur_color: iced::Color| {
+        (state.color_picker_target == Some(target)).then(|| {
+            let (hue, sat, val) = style::rgb_to_hsv(cur_color);
+            let hex = style::format_hex_color(cur_color);
+            let wheel_stack = stack![
+                image(state.color_wheel_handle.clone())
+                    .width(168)
+                    .height(168),
+                canvas(ColorWheelProgram {
+                    target,
+                    hue,
+                    sat,
+                    preview: cur_color,
+                })
+                .width(168)
+                .height(168),
+            ]
+            .width(168)
+            .height(168);
+
+            let preview_swatch = container(space())
+                .width(40)
+                .height(40)
+                .style(move |_| iced::widget::container::Style {
+                    background: Some(iced::Background::Color(cur_color)),
+                    border: iced::Border {
+                        color: p.border_strong,
+                        width: 1.0,
+                        radius: iced::border::Radius::from(7.0),
+                    },
+                    ..Default::default()
+                });
+
+            let controls = column![
+                row![
+                    preview_swatch,
+                    column![
+                        text(title).size(12.5).color(p.text),
+                        text(hex).size(12).font(state.mono_font).color(p.muted),
+                    ]
+                    .spacing(2),
+                    space::horizontal(),
+                    button(text("Done").size(11.5).color(p.text))
+                        .padding([5, 11])
+                        .on_press(Message::ToggleColorPicker(target))
+                        .style(move |_, st| style::soft_button(p, matches!(st, button::Status::Hovered))),
+                ]
+                .spacing(10)
+                .align_y(Vertical::Center),
+                column![
+                    row![
+                        text("Brightness").size(11.5).color(p.muted),
+                        space::horizontal(),
+                        text(format!("{}%", (val * 100.0).round() as u32))
+                            .size(11.5)
+                            .font(state.mono_font)
+                            .color(p.dim),
+                    ],
+                    slider(0.0_f32..=1.0_f32, val, move |v| {
+                        Message::ColorBrightnessChanged(target, v)
+                    })
+                    .step(0.01_f32)
+                    .style(move |_, _| style::accent_slider(p)),
+                ]
+                .spacing(5),
+                text("Click or drag on the wheel to adjust hue & saturation, then fine-tune brightness above.")
+                    .size(11)
+                    .color(p.dim),
+            ]
+            .spacing(12)
+            .width(Length::Fill);
+
+            container(
+                row![wheel_stack, controls]
+                    .spacing(18)
+                    .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding(14)
+            .style(move |_| style::panel(p, p.main_bg, 8.0))
+        })
+    };
+
+    let bg_preview = style::parse_hex_color(&s.bg_color).unwrap_or(base_defaults.main_bg);
+    let surface_preview =
+        style::parse_hex_color(&s.surface_color).unwrap_or(base_defaults.tray_bg);
+    let accent_preview = style::parse_hex_color(&s.accent_color).unwrap_or(base_defaults.maroon);
+
+    let mut pers_items = column![
+        setting_dropdown_row(
+            p,
+            "Appearance",
+            "Choose Light or Dark theme for the desktop interface.",
+            &["Dark", "Light"],
+            Some(if s.light_mode { "Light" } else { "Dark" }),
+            |chosen| Message::ToggleLightMode(chosen == "Light"),
+        ),
+        setting_color_row(
+            p,
+            "Background color",
+            "Primary app window background (click swatch for color wheel, or enter #RRGGBB).",
+            if s.light_mode { "#F4F5F7" } else { "#161719" },
+            &s.bg_color,
+            bg_preview,
+            state.color_picker_target == Some(ColorTarget::Bg),
+            Message::ToggleColorPicker(ColorTarget::Bg),
+            Message::EditBgColor,
+        ),
+    ]
+    .spacing(14);
+    if let Some(picker) = color_picker_panel(ColorTarget::Bg, "Background color", bg_preview) {
+        pers_items = pers_items.push(picker);
+    }
+    pers_items = pers_items.push(setting_color_row(
+        p,
+        "Surface / tray color",
+        "Console tray, headers, and button surface (click swatch for color wheel).",
+        if s.light_mode { "#FFFFFF" } else { "#25262A" },
+        &s.surface_color,
+        surface_preview,
+        state.color_picker_target == Some(ColorTarget::Surface),
+        Message::ToggleColorPicker(ColorTarget::Surface),
+        Message::EditSurfaceColor,
+    ));
+    if let Some(picker) =
+        color_picker_panel(ColorTarget::Surface, "Surface / tray color", surface_preview)
+    {
+        pers_items = pers_items.push(picker);
+    }
+    pers_items = pers_items.push(setting_color_row(
+        p,
+        "Accent color",
+        "Highlight and active button accent (click swatch for color wheel).",
+        if s.light_mode { "#940A0F" } else { "#800000" },
+        &s.accent_color,
+        accent_preview,
+        state.color_picker_target == Some(ColorTarget::Accent),
+        Message::ToggleColorPicker(ColorTarget::Accent),
+        Message::EditAccentColor,
+    ));
+    if let Some(picker) = color_picker_panel(ColorTarget::Accent, "Accent color", accent_preview) {
+        pers_items = pers_items.push(picker);
+    }
+    pers_items = pers_items.push(setting_dropdown_row(
+        p,
+        "Console opens in",
+        "Choose how the sidebar Console opens: docked at the bottom (drag its header to pop into a separate window), a separate window, or your system terminal.",
+        &["In-App Dock", "Separate Window", "System Terminal"],
+        Some(match s.console_mode.as_str() {
+            "window" => "Separate Window",
+            "terminal" => "System Terminal",
+            _ => "In-App Dock",
+        }),
+        |chosen| {
+            let mapped = match chosen {
+                "Separate Window" => "window",
+                "System Terminal" => "terminal",
+                _ => "in_app",
+            };
+            Message::EditConsoleMode(mapped.to_string())
+        },
+    ));
+
     let personalization_card = container(
         column![
             row![
@@ -367,63 +530,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
             ]
             .align_y(Vertical::Center),
             rule::horizontal(1).style(move |_| style::divider_rule(p)),
-            column![
-                setting_dropdown_row(
-                    p,
-                    "Appearance",
-                    "Choose Light or Dark theme for the desktop interface.",
-                    &["Dark", "Light"],
-                    Some(if s.light_mode { "Light" } else { "Dark" }),
-                    |chosen| Message::ToggleLightMode(chosen == "Light"),
-                ),
-                setting_color_row(
-                    p,
-                    "Background color",
-                    "Primary app window background (#RRGGBB, leave blank for theme default).",
-                    if s.light_mode { "#F4F5F7" } else { "#161719" },
-                    &s.bg_color,
-                    style::parse_hex_color(&s.bg_color).unwrap_or(base_defaults.main_bg),
-                    Message::EditBgColor,
-                ),
-                setting_color_row(
-                    p,
-                    "Surface / tray color",
-                    "Console tray, headers, and button surface (#RRGGBB, leave blank for default).",
-                    if s.light_mode { "#FFFFFF" } else { "#25262A" },
-                    &s.surface_color,
-                    style::parse_hex_color(&s.surface_color).unwrap_or(base_defaults.tray_bg),
-                    Message::EditSurfaceColor,
-                ),
-                setting_color_row(
-                    p,
-                    "Accent color",
-                    "Highlight and active button accent (#RRGGBB, leave blank for default).",
-                    if s.light_mode { "#940A0F" } else { "#800000" },
-                    &s.accent_color,
-                    style::parse_hex_color(&s.accent_color).unwrap_or(base_defaults.maroon),
-                    Message::EditAccentColor,
-                ),
-                setting_dropdown_row(
-                    p,
-                    "Console opens in",
-                    "Choose how the sidebar Console opens: docked at the bottom (drag its header to pop into a separate window), a separate window, or your system terminal.",
-                    &["In-App Dock", "Separate Window", "System Terminal"],
-                    Some(match s.console_mode.as_str() {
-                        "window" => "Separate Window",
-                        "terminal" => "System Terminal",
-                        _ => "In-App Dock",
-                    }),
-                    |chosen| {
-                        let mapped = match chosen {
-                            "Separate Window" => "window",
-                            "System Terminal" => "terminal",
-                            _ => "in_app",
-                        };
-                        Message::EditConsoleMode(mapped.to_string())
-                    },
-                ),
-            ]
-            .spacing(14),
+            pers_items,
         ]
         .spacing(12),
     )
@@ -555,19 +662,32 @@ fn setting_color_row<'a>(
     placeholder: &'a str,
     val: &'a str,
     preview_color: iced::Color,
+    picker_open: bool,
+    on_toggle_picker: Message,
     on_change: impl Fn(String) -> Message + 'a,
 ) -> Element<'a, Message> {
-    let swatch = container(space())
+    let swatch = button(space())
         .width(34)
         .height(30)
-        .style(move |_| iced::widget::container::Style {
-            background: Some(iced::Background::Color(preview_color)),
-            border: iced::Border {
-                color: p.border,
-                width: 1.0,
-                radius: iced::border::Radius::from(6.0),
-            },
-            ..Default::default()
+        .padding(0)
+        .on_press(on_toggle_picker)
+        .style(move |_, st| {
+            let hovered = matches!(st, button::Status::Hovered);
+            button::Style {
+                background: Some(iced::Background::Color(preview_color)),
+                border: iced::Border {
+                    color: if picker_open {
+                        p.maroon_border
+                    } else if hovered {
+                        p.border_strong
+                    } else {
+                        p.border
+                    },
+                    width: if picker_open { 2.0 } else { 1.0 },
+                    radius: iced::border::Radius::from(6.0),
+                },
+                ..Default::default()
+            }
         });
 
     let input_row = row![
@@ -592,6 +712,115 @@ fn setting_color_row<'a>(
     ]
     .spacing(3)
     .into()
+}
+
+struct ColorWheelProgram {
+    target: ColorTarget,
+    hue: f32,
+    sat: f32,
+    preview: iced::Color,
+}
+
+#[derive(Default)]
+struct ColorWheelState {
+    dragging: bool,
+}
+
+impl ColorWheelProgram {
+    fn hsv_at(bounds: iced::Rectangle, pos: iced::Point, clamp_radius: bool) -> Option<(f32, f32)> {
+        let radius = bounds.width.min(bounds.height) * 0.5 - 1.5;
+        let dx = pos.x - (bounds.x + bounds.width * 0.5);
+        let dy = pos.y - (bounds.y + bounds.height * 0.5);
+        let dist = (dx * dx + dy * dy).sqrt();
+        if !clamp_radius && dist > radius + 2.0 {
+            return None;
+        }
+        let sat = (dist / radius).clamp(0.0, 1.0);
+        let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+        Some((hue, sat))
+    }
+}
+
+impl canvas::Program<Message> for ColorWheelProgram {
+    type State = ColorWheelState;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: &iced::Event,
+        bounds: iced::Rectangle,
+        cursor: iced::mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        match event {
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
+                let pos = cursor.position()?;
+                let (h, s) = Self::hsv_at(bounds, pos, false)?;
+                state.dragging = true;
+                Some(canvas::Action::publish(Message::ColorWheelChanged(self.target, h, s)).and_capture())
+            }
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }) if state.dragging => {
+                let pos = cursor.position()?;
+                let (h, s) = Self::hsv_at(bounds, pos, true)?;
+                Some(canvas::Action::publish(Message::ColorWheelChanged(self.target, h, s)).and_capture())
+            }
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))
+                if state.dragging =>
+            {
+                state.dragging = false;
+                Some(canvas::Action::capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry<iced::Renderer>> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let cx = bounds.width * 0.5;
+        let cy = bounds.height * 0.5;
+        let radius = cx.min(cy) - 1.5;
+        let angle = self.hue.to_radians();
+        let r = self.sat.clamp(0.0, 1.0) * radius;
+        let pt = iced::Point::new(cx + r * angle.cos(), cy + r * angle.sin());
+
+        frame.fill(&canvas::Path::circle(pt, 6.5), self.preview);
+        frame.stroke(
+            &canvas::Path::circle(pt, 7.5),
+            canvas::Stroke::default()
+                .with_width(1.5)
+                .with_color(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.75)),
+        );
+        frame.stroke(
+            &canvas::Path::circle(pt, 6.0),
+            canvas::Stroke::default()
+                .with_width(1.5)
+                .with_color(iced::Color::WHITE),
+        );
+        vec![frame.into_geometry()]
+    }
+
+    fn mouse_interaction(
+        &self,
+        state: &Self::State,
+        bounds: iced::Rectangle,
+        cursor: iced::mouse::Cursor,
+    ) -> iced::mouse::Interaction {
+        if state.dragging {
+            return iced::mouse::Interaction::Grabbing;
+        }
+        if let Some(pos) = cursor.position() {
+            if Self::hsv_at(bounds, pos, false).is_some() {
+                return iced::mouse::Interaction::Crosshair;
+            }
+        }
+        iced::mouse::Interaction::default()
+    }
 }
 
 fn shortcut_group_col<'a>(

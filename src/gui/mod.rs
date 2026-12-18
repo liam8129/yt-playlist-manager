@@ -1,5 +1,4 @@
-//! Native `iced` GUI entrypoint, live background daemon, and resizable 3-pane state.
-//! Only initialized when `ypm gui` runs so CLI and headless daemon stay lightweight.
+//! Native `iced` GUI entrypoint.
 
 mod highlight;
 mod persist;
@@ -75,6 +74,13 @@ pub enum DragPane {
     Sections,
     Console,
     ConsoleDockDrag,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorTarget {
+    Bg,
+    Surface,
+    Accent,
 }
 
 #[derive(Debug, Clone)]
@@ -341,6 +347,8 @@ pub struct AppState {
     pub connect_error: Option<String>,
     pub push_preview: Option<PushPreview>,
     pub settings: SettingsForm,
+    pub color_picker_target: Option<ColorTarget>,
+    pub color_wheel_handle: image::Handle,
     pub busy: bool,
     pub picking_file: bool,
     pub file_drag_hovered: bool,
@@ -475,6 +483,9 @@ pub enum Message {
     EditBgColor(String),
     EditSurfaceColor(String),
     EditAccentColor(String),
+    ToggleColorPicker(ColorTarget),
+    ColorWheelChanged(ColorTarget, f32, f32),
+    ColorBrightnessChanged(ColorTarget, f32),
     ResetGuiColors,
     EditConcurrency(usize),
     InstallRequiredDeps,
@@ -752,8 +763,13 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
         Message::BootReady,
     );
 
+    let wheel_rgba = style::build_color_wheel_rgba(168);
+    let color_wheel_handle = image::Handle::from_rgba(168, 168, wheel_rgba);
+
     let mut state = AppState {
         settings: SettingsForm::from_config(&home, &cfg, &gui_cfg),
+        color_picker_target: None,
+        color_wheel_handle,
         home,
         next_sync_at: Instant::now() + Duration::from_secs(interval_mins * 60),
         next_ytdlp_check_at: Instant::now() + tools::YTDLP_UPDATE_INTERVAL,
@@ -2160,6 +2176,26 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
             state.settings.accent_color = v;
             persist_settings(state, false)
         }
+        Message::ToggleColorPicker(target) => {
+            state.color_picker_target = if state.color_picker_target == Some(target) {
+                None
+            } else {
+                Some(target)
+            };
+            Task::none()
+        }
+        Message::ColorWheelChanged(target, h, s) => {
+            let cur = color_target_current(state, target);
+            let (_, _, v) = style::rgb_to_hsv(cur);
+            let next = style::hsv_to_rgb(h, s, if v < 0.04 { 0.75 } else { v });
+            set_color_target_hex(state, target, style::format_hex_color(next))
+        }
+        Message::ColorBrightnessChanged(target, v) => {
+            let cur = color_target_current(state, target);
+            let (h, s, _) = style::rgb_to_hsv(cur);
+            let next = style::hsv_to_rgb(h, s, v.clamp(0.0, 1.0));
+            set_color_target_hex(state, target, style::format_hex_color(next))
+        }
         Message::ResetGuiColors => {
             state.settings.bg_color.clear();
             state.settings.surface_color.clear();
@@ -3410,6 +3446,28 @@ fn apply_connect_md_path(state: &mut AppState, chosen: &Path) {
             state.connect_error = Some(err);
         }
     }
+}
+
+fn color_target_current(state: &AppState, target: ColorTarget) -> iced::Color {
+    let base = style::palette(state.settings.light_mode);
+    match target {
+        ColorTarget::Bg => style::parse_hex_color(&state.settings.bg_color).unwrap_or(base.main_bg),
+        ColorTarget::Surface => {
+            style::parse_hex_color(&state.settings.surface_color).unwrap_or(base.tray_bg)
+        }
+        ColorTarget::Accent => {
+            style::parse_hex_color(&state.settings.accent_color).unwrap_or(base.maroon)
+        }
+    }
+}
+
+fn set_color_target_hex(state: &mut AppState, target: ColorTarget, hex: String) -> Task<Message> {
+    match target {
+        ColorTarget::Bg => state.settings.bg_color = hex,
+        ColorTarget::Surface => state.settings.surface_color = hex,
+        ColorTarget::Accent => state.settings.accent_color = hex,
+    }
+    persist_settings(state, false)
 }
 
 fn update_color_setting(raw: &str, dest: &mut String) {

@@ -429,7 +429,7 @@ fn view_rail(state: &AppState, p: style::Palette) -> Element<'_, Message> {
     let nav = column![
         rail_icon_btn(
             &state.icons.playlists,
-            if pl_active { p.red_text } else { p.text },
+            if pl_active { p.accent_text } else { p.text },
             "Playlists",
             Message::SelectPage(NavPage::PlaylistsHome),
             pl_active,
@@ -437,7 +437,7 @@ fn view_rail(state: &AppState, p: style::Palette) -> Element<'_, Message> {
         ),
         rail_icon_btn(
             &state.icons.console,
-            if console_active { p.red_text } else { p.text },
+            if console_active { p.accent_text } else { p.text },
             "Console",
             Message::OpenConsoleSidebar,
             console_active,
@@ -445,7 +445,7 @@ fn view_rail(state: &AppState, p: style::Palette) -> Element<'_, Message> {
         ),
         rail_icon_btn(
             &state.icons.settings,
-            if st_active { p.red_text } else { p.text },
+            if st_active { p.accent_text } else { p.text },
             "Settings",
             Message::SelectPage(NavPage::Settings),
             st_active,
