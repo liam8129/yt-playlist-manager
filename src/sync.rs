@@ -243,6 +243,96 @@ pub fn discover_folder_playlists(home: &Path, cfg: &mut Config) -> Vec<String> {
     discovered
 }
 
+/// Removes a playlist from `config.toml` and deletes its cached metadata, artwork, downloads, and optional `.md` file.
+pub fn delete_playlist_data(
+    home: &Path,
+    cfg: &mut Config,
+    playlist_idx: usize,
+    delete_md: bool,
+) -> Result<String, String> {
+    if playlist_idx >= cfg.playlists.len() {
+        return Err("Playlist no longer exists.".to_string());
+    }
+    let pl = cfg.playlists.remove(playlist_idx);
+    let md_path = config::resolve_playlist_md_path(home, cfg, &pl);
+    let tc = cache::load_track_cache(home, &pl.name);
+
+    // Collect track IDs and cached image paths still referenced by remaining playlists.
+    let mut still_used_ids = HashSet::new();
+    let mut still_used_avatars = HashSet::new();
+    let mut still_used_covers = HashSet::new();
+    for other in &cfg.playlists {
+        let other_tc = cache::load_track_cache(home, &other.name);
+        if !other_tc.avatar_file.trim().is_empty() {
+            still_used_avatars.insert(other_tc.avatar_file.clone());
+        }
+        if !other_tc.cover_file.trim().is_empty() {
+            still_used_covers.insert(other_tc.cover_file.clone());
+        }
+        for id in other_tc.tracks.keys() {
+            still_used_ids.insert(id.clone());
+        }
+        for id in &other_tc.remote_ids {
+            still_used_ids.insert(id.clone());
+        }
+        let other_md = config::resolve_playlist_md_path(home, cfg, other);
+        if let Ok(raw) = fs::read_to_string(&other_md) {
+            let doc = markdown::parse(&raw, &other.name, &other.url);
+            for t in doc.all_tracks() {
+                still_used_ids.insert(t.id.clone());
+            }
+        }
+    }
+
+    let mut doomed_ids: HashSet<String> = tc.tracks.keys().cloned().collect();
+    doomed_ids.extend(tc.remote_ids.iter().cloned());
+    if let Ok(raw) = fs::read_to_string(&md_path) {
+        let doc = markdown::parse(&raw, &pl.name, &pl.url);
+        for t in doc.all_tracks() {
+            doomed_ids.insert(t.id.clone());
+        }
+    }
+
+    let downloads_root = config::resolve_path(home, &cfg.downloads_dir);
+    let pl_dl_dir = downloads_root.join(sanitize_name(&pl.name));
+    let pl_dl_prefix = format!("{}/", sanitize_name(&pl.name));
+    if pl_dl_dir.is_dir() {
+        let _ = fs::remove_dir_all(&pl_dl_dir);
+    }
+
+    let cache_dir = home.join("cache");
+    let _ = fs::remove_file(cache::track_cache_path(home, &pl.name));
+    if !tc.cover_file.trim().is_empty() && !still_used_covers.contains(&tc.cover_file) {
+        let _ = fs::remove_file(cache_dir.join(&tc.cover_file));
+    }
+    if !tc.avatar_file.trim().is_empty() && !still_used_avatars.contains(&tc.avatar_file) {
+        let _ = fs::remove_file(cache_dir.join(&tc.avatar_file));
+    }
+
+    let mut manifest = cache::load_manifest(home);
+    manifest.tracks.retain(|id, rel| {
+        if still_used_ids.contains(id) {
+            return true;
+        }
+        !doomed_ids.contains(id) && !rel.starts_with(&pl_dl_prefix)
+    });
+    manifest.failed.retain(|id, _| {
+        still_used_ids.contains(id) || !doomed_ids.contains(id)
+    });
+    let _ = cache::save_manifest(home, &manifest);
+
+    if delete_md && md_path.is_file() {
+        let _ = fs::remove_file(&md_path);
+    }
+    config::save(home, cfg)?;
+
+    if delete_md {
+        Ok(format!("Deleted '{}', downloads, cache, and .md file.", pl.name))
+    } else {
+        Ok(format!("Deleted '{}' and its downloads/cache (kept .md file).", pl.name))
+    }
+}
+
 /// Connects a remote playlist URL, creates its `.md` + metadata cache, and returns right before downloading.
 pub fn connect_url_only(
     home: &Path,
@@ -2013,6 +2103,81 @@ mod tests {
         let scanned = scan_downloaded_files(&dir);
         assert_eq!(scanned.get("test_vid_01").map(String::as_str), Some("Sample Track.opus"));
         assert_eq!(find_downloaded_by_id(&dir, "test_vid_01").as_deref(), Some(fake_opus.as_path()));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_playlist_data_clears_only_unshared_files_and_cache() {
+        let dir = std::env::temp_dir().join(format!("ypm_del_pl_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut cfg = config::load_or_create(&dir).expect("create temp cfg");
+
+        let pl_a = PlaylistConfig {
+            name: "Mix A".to_string(),
+            url: "https://example.com/playlist?list=PL_A".to_string(),
+            md_file: String::new(),
+            number_files: false,
+        };
+        let pl_b = PlaylistConfig {
+            name: "Mix B".to_string(),
+            url: "https://example.com/playlist?list=PL_B".to_string(),
+            md_file: String::new(),
+            number_files: false,
+        };
+        cfg.playlists = vec![pl_a, pl_b];
+        config::save(&dir, &cfg).unwrap();
+
+        let md_a = dir.join("playlists").join("Mix A.md");
+        let md_b = dir.join("playlists").join("Mix B.md");
+        fs::write(&md_a, "# [Mix A](https://example.com/playlist?list=PL_A)\n* [S1](https://youtu.be/vid_only_a)\n* [S2](https://youtu.be/vid_shared)\n").unwrap();
+        fs::write(&md_b, "# [Mix B](https://example.com/playlist?list=PL_B)\n* [S2](https://youtu.be/vid_shared)\n").unwrap();
+
+        fs::create_dir_all(dir.join("downloads").join("Mix A")).unwrap();
+        fs::write(dir.join("downloads").join("Mix A").join("S1.opus"), b"audio").unwrap();
+        fs::create_dir_all(dir.join("cache").join("avatars")).unwrap();
+        fs::create_dir_all(dir.join("cache").join("covers")).unwrap();
+        fs::write(dir.join("cache").join("avatars").join("SharedCreator.jpg"), b"av").unwrap();
+        fs::write(dir.join("cache").join("covers").join("Mix A.jpg"), b"cov").unwrap();
+
+        let mut tc_a = TrackCache {
+            avatar_file: "avatars/SharedCreator.jpg".to_string(),
+            cover_file: "covers/Mix A.jpg".to_string(),
+            remote_ids: vec!["vid_only_a".to_string(), "vid_shared".to_string()],
+            ..Default::default()
+        };
+        tc_a.tracks.insert("vid_only_a".to_string(), cache::CachedTrack { id: "vid_only_a".to_string(), ..Default::default() });
+        tc_a.tracks.insert("vid_shared".to_string(), cache::CachedTrack { id: "vid_shared".to_string(), ..Default::default() });
+        cache::save_track_cache(&dir, "Mix A", &tc_a).unwrap();
+
+        let mut tc_b = TrackCache {
+            avatar_file: "avatars/SharedCreator.jpg".to_string(),
+            remote_ids: vec!["vid_shared".to_string()],
+            ..Default::default()
+        };
+        tc_b.tracks.insert("vid_shared".to_string(), cache::CachedTrack { id: "vid_shared".to_string(), ..Default::default() });
+        cache::save_track_cache(&dir, "Mix B", &tc_b).unwrap();
+
+        let mut manifest = Manifest::default();
+        manifest.tracks.insert("vid_only_a".to_string(), "Mix A/S1.opus".to_string());
+        manifest.tracks.insert("vid_shared".to_string(), "Mix B/S2.opus".to_string());
+        manifest.failed.insert("vid_only_a".to_string(), "err".to_string());
+        cache::save_manifest(&dir, &manifest).unwrap();
+
+        delete_playlist_data(&dir, &mut cfg, 0, true).expect("delete Mix A");
+        assert_eq!(cfg.playlists.len(), 1);
+        assert_eq!(cfg.playlists[0].name, "Mix B");
+        assert!(!md_a.exists());
+        assert!(md_b.exists());
+        assert!(!dir.join("downloads").join("Mix A").exists());
+        assert!(!cache::track_cache_path(&dir, "Mix A").exists());
+        assert!(!dir.join("cache").join("covers").join("Mix A.jpg").exists());
+        assert!(dir.join("cache").join("avatars").join("SharedCreator.jpg").exists());
+
+        let m_after = cache::load_manifest(&dir);
+        assert!(!m_after.tracks.contains_key("vid_only_a"));
+        assert!(!m_after.failed.contains_key("vid_only_a"));
+        assert!(m_after.tracks.contains_key("vid_shared"));
 
         let _ = fs::remove_dir_all(&dir);
     }

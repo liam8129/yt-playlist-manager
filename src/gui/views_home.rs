@@ -20,6 +20,7 @@ pub fn view_playlists_home(state: &AppState) -> Element<'_, Message> {
         .spacing(3),
         space::horizontal(),
     ]
+    .spacing(8)
     .align_y(Vertical::Center);
     if !state.playlists.is_empty() {
         header = header.push(
