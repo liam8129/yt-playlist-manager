@@ -128,7 +128,7 @@ pub fn upsert_remote_tracks(cache: &mut TrackCache, remote: &[RemoteTrack]) {
     }
 }
 
-fn track_cache_path(home: &Path, playlist_name: &str) -> PathBuf {
+pub fn track_cache_path(home: &Path, playlist_name: &str) -> PathBuf {
     home.join("cache")
         .join(format!("{}.json", sanitize_name(playlist_name)))
 }

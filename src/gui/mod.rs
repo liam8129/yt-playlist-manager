@@ -137,6 +137,30 @@ pub struct DragTrack {
 }
 
 #[derive(Debug, Clone)]
+pub struct PlaylistContextMenu {
+    pub playlist_idx: usize,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeletePlaylistModal {
+    pub playlist_idx: usize,
+    pub name: String,
+    pub inside_playlists_dir: bool,
+    pub delete_md: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DragPlaylist {
+    pub playlist_idx: usize,
+    pub name: String,
+    pub start: (f32, f32),
+    pub active: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct LoadedPlaylist {
     pub name: String,
     pub url: String,
@@ -304,9 +328,14 @@ pub struct AppState {
     pub hovered_gap: Option<(Option<usize>, usize)>,
     pub hovered_status_track: Option<String>,
     pub hovered_grid_track: Option<String>,
+    pub hovered_playlist: Option<usize>,
     pub add_song_modal: Option<AddSongModal>,
     pub push_modal: Option<PushModal>,
     pub context_menu: Option<TrackContextMenu>,
+    pub playlist_context_menu: Option<PlaylistContextMenu>,
+    pub delete_playlist_modal: Option<DeletePlaylistModal>,
+    pub drag_playlist: Option<DragPlaylist>,
+    pub drag_playlist_target: Option<usize>,
     pub moving_track: Option<MovingTrack>,
     pub drag_track: Option<DragTrack>,
     pub drag_target: Option<(Option<usize>, usize)>,
@@ -399,6 +428,14 @@ pub enum Message {
     SelectPage(NavPage),
     SelectPlaylist(usize),
     SelectPlaylistSection(usize, usize),
+    PlaylistPressDown(usize, String),
+    PlaylistGapHover(Option<usize>),
+    OpenPlaylistContextMenu(usize),
+    ClosePlaylistContextMenu,
+    OpenDeletePlaylistModal,
+    CloseDeletePlaylistModal,
+    ToggleDeletePlaylistMd(bool),
+    ConfirmDeletePlaylist,
     SelectSection(Option<usize>),
     SelectStatusFilter(StatusFilter),
     NavBack,
@@ -412,6 +449,8 @@ pub enum Message {
     HoverTrackStatus(Option<String>),
     GridCardEnter(String),
     GridCardExit(String),
+    SidebarPlaylistEnter(usize),
+    SidebarPlaylistExit(usize),
     TrackPressDown(Option<usize>, usize, String, String),
     OpenTrackContextMenu(Option<usize>, usize, usize, String, String, bool),
     CloseTrackContextMenu,
@@ -796,9 +835,14 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
         hovered_gap: None,
         hovered_status_track: None,
         hovered_grid_track: None,
+        hovered_playlist: None,
         add_song_modal: None,
         push_modal: None,
         context_menu: None,
+        playlist_context_menu: None,
+        delete_playlist_modal: None,
+        drag_playlist: None,
+        drag_playlist_target: None,
         moving_track: None,
         drag_track: None,
         drag_target: None,
@@ -1053,6 +1097,110 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         Message::SelectPlaylistSection(idx, sec_idx) => {
             select_playlist_view(state, idx, Some(sec_idx))
         }
+        Message::PlaylistPressDown(idx, name) => {
+            if state.playlist_context_menu.is_some() || state.delete_playlist_modal.is_some() {
+                return Task::none();
+            }
+            state.drag_playlist = Some(DragPlaylist {
+                playlist_idx: idx,
+                name,
+                start: state.cursor_pos,
+                active: false,
+            });
+            state.drag_playlist_target = None;
+            Task::none()
+        }
+        Message::PlaylistGapHover(gap) => {
+            if state.drag_playlist.as_ref().is_some_and(|d| d.active) {
+                state.drag_playlist_target = gap;
+            }
+            Task::none()
+        }
+        Message::OpenPlaylistContextMenu(idx) => {
+            if idx >= state.playlists.len() {
+                return Task::none();
+            }
+            state.drag_playlist = None;
+            state.drag_playlist_target = None;
+            state.context_menu = None;
+            state.moving_track = None;
+            state.playlist_context_menu = Some(PlaylistContextMenu {
+                playlist_idx: idx,
+                x: state.cursor_pos.0,
+                y: state.cursor_pos.1,
+            });
+            Task::none()
+        }
+        Message::ClosePlaylistContextMenu => {
+            state.playlist_context_menu = None;
+            Task::none()
+        }
+        Message::OpenDeletePlaylistModal => {
+            let Some(menu) = state.playlist_context_menu.take() else {
+                return Task::none();
+            };
+            let Some(cfg_pl) = state.cfg.playlists.get(menu.playlist_idx) else {
+                return Task::none();
+            };
+            let md_path = config::resolve_playlist_md_path(&state.home, &state.cfg, cfg_pl);
+            let pl_dir = config::resolve_path(&state.home, &state.cfg.playlists_dir);
+            let abs_md = fs::canonicalize(&md_path).unwrap_or_else(|_| md_path.clone());
+            let abs_dir = fs::canonicalize(&pl_dir).unwrap_or(pl_dir);
+            let inside = abs_md.parent() == Some(abs_dir.as_path());
+            state.delete_playlist_modal = Some(DeletePlaylistModal {
+                playlist_idx: menu.playlist_idx,
+                name: cfg_pl.name.clone(),
+                inside_playlists_dir: inside,
+                delete_md: inside,
+                error: None,
+            });
+            Task::none()
+        }
+        Message::CloseDeletePlaylistModal => {
+            state.delete_playlist_modal = None;
+            Task::none()
+        }
+        Message::ToggleDeletePlaylistMd(val) => {
+            if let Some(m) = &mut state.delete_playlist_modal {
+                m.delete_md = val;
+            }
+            Task::none()
+        }
+        Message::ConfirmDeletePlaylist => {
+            let Some(modal) = state.delete_playlist_modal.take() else {
+                return Task::none();
+            };
+            if state.busy {
+                return push_log(state, "Wait for current background job before deleting a playlist.");
+            }
+            match sync::delete_playlist_data(
+                &state.home,
+                &mut state.cfg,
+                modal.playlist_idx,
+                modal.delete_md,
+            ) {
+                Ok(msg) => {
+                    let was_active = state.active_pl == modal.playlist_idx;
+                    state.push_preview = None;
+                    state.push_modal = None;
+                    state.context_menu = None;
+                    state.moving_track = None;
+                    reload_all(state);
+                    if was_active || state.playlists.is_empty() {
+                        state.active_pl = 0;
+                        state.active_section = None;
+                        state.active_status = None;
+                        state.page = NavPage::PlaylistsHome;
+                    }
+                    sync_raw_editor_if_visible(state);
+                    state.gui_state_dirty = true;
+                    push_highlight(state, msg)
+                }
+                Err(err) => {
+                    push_err(state, format!("Delete playlist error: {err}"))
+                }
+            }
+        }
         Message::SelectSection(sec) => {
             if state.active_section != sec || state.active_status.is_some() {
                 push_nav_history(state);
@@ -1195,6 +1343,16 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         Message::GridCardExit(id) => {
             if state.hovered_grid_track.as_deref() == Some(id.as_str()) {
                 state.hovered_grid_track = None;
+            }
+            Task::none()
+        }
+        Message::SidebarPlaylistEnter(idx) => {
+            state.hovered_playlist = Some(idx);
+            Task::none()
+        }
+        Message::SidebarPlaylistExit(idx) => {
+            if state.hovered_playlist == Some(idx) {
+                state.hovered_playlist = None;
             }
             Task::none()
         }
@@ -1354,6 +1512,10 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         }
         Message::CancelInteractive => {
             state.context_menu = None;
+            state.playlist_context_menu = None;
+            state.delete_playlist_modal = None;
+            state.drag_playlist = None;
+            state.drag_playlist_target = None;
             state.moving_track = None;
             state.add_song_modal = None;
             state.push_modal = None;
@@ -2388,6 +2550,11 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
                     activated_drag = true;
                 }
             }
+            if let Some(dp) = &mut state.drag_playlist {
+                if !dp.active && (x - dp.start.0).hypot(y - dp.start.1) > 6.0 {
+                    dp.active = true;
+                }
+            }
             let drag_scroll = if activated_drag {
                 restore_tracks_scroll(state)
             } else {
@@ -2592,6 +2759,47 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
                     tools::open_url(&drag.url);
                 } else {
                     state.suppress_next_open = false;
+                }
+            }
+            if let Some(dp) = state.drag_playlist.take() {
+                let target = state.drag_playlist_target.take();
+                if dp.active {
+                    if let Some(insert_at) = target {
+                        let len = state.cfg.playlists.len();
+                        if insert_at <= len
+                            && dp.playlist_idx < len
+                            && insert_at != dp.playlist_idx
+                            && insert_at != dp.playlist_idx + 1
+                        {
+                            let active_name =
+                                state.playlists.get(state.active_pl).map(|p| p.name.clone());
+                            let moved = state.cfg.playlists.remove(dp.playlist_idx);
+                            let dst = if insert_at > dp.playlist_idx {
+                                insert_at - 1
+                            } else {
+                                insert_at
+                            };
+                            state.cfg.playlists.insert(dst, moved);
+                            if let Err(err) = config::save(&state.home, &state.cfg) {
+                                return push_err(
+                                    state,
+                                    format!("Failed saving playlist order: {err}"),
+                                );
+                            }
+                            reload_all(state);
+                            if let Some(name) = active_name {
+                                if let Some(new_idx) =
+                                    state.playlists.iter().position(|p| p.name == name)
+                                {
+                                    state.active_pl = new_idx;
+                                }
+                            }
+                            return push_log(state, format!("Moved playlist '{}'", dp.name));
+                        }
+                    }
+                    return Task::none();
+                } else {
+                    return select_playlist_view(state, dp.playlist_idx, None);
                 }
             }
             state.drag_target = None;

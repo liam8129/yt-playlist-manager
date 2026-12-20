@@ -8,8 +8,8 @@ use iced::alignment::Vertical;
 use iced::border::Radius;
 use iced::mouse;
 use iced::widget::{
-    Column, button, column, container, image, mouse_area, row, rule, scrollable, space, stack,
-    text, text_editor, text_input,
+    Column, button, column, container, image, mouse_area, opaque, row, rule, scrollable, space,
+    stack, text, text_editor, text_input,
 };
 use iced::{Background, Border, Color, ContentFit, Element, Length, Padding, window};
 
@@ -26,7 +26,38 @@ pub fn view_window(state: &AppState, win_id: window::Id) -> Element<'_, Message>
         ]
         .width(Length::Fill)
         .height(Length::Fill);
-        wrap_borderless_frame(p, win_id, body.into())
+
+        // Keep menus and drag ghosts at window root so cursor coordinates match 1:1.
+        let no_slot = || -> Element<'_, Message> { space().width(0).height(0).into() };
+        let has_modal = state.push_modal.is_some()
+            || state.add_song_modal.is_some()
+            || state.delete_playlist_modal.is_some();
+
+        let drag_slot: Element<'_, Message> = if !has_modal {
+            if let Some(drag) = state.drag_track.as_ref().filter(|d| d.active) {
+                views_tracks::view_drag_ghost(state, drag)
+            } else if let Some(dp) = state.drag_playlist.as_ref().filter(|d| d.active) {
+                view_playlist_drag_ghost(state, p, dp)
+            } else {
+                no_slot()
+            }
+        } else {
+            no_slot()
+        };
+
+        let menu_slot: Element<'_, Message> = if !has_modal {
+            if let Some(menu) = &state.context_menu {
+                views_tracks::view_track_context_menu(state, menu)
+            } else if let Some(menu) = &state.playlist_context_menu {
+                view_playlist_context_menu(state, p, menu)
+            } else {
+                no_slot()
+            }
+        } else {
+            no_slot()
+        };
+
+        wrap_borderless_frame(p, win_id, stack![body, drag_slot, menu_slot].into())
     }
 }
 
@@ -97,7 +128,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     // Keep fixed stack slot positions so opening menus/modals never resets console scroll state.
     let no_slot = || -> Element<'_, Message> { space().width(0).height(0).into() };
 
-    let backdrop_slot: Element<'_, Message> = if state.push_modal.is_some() || state.add_song_modal.is_some() {
+    let has_modal = state.push_modal.is_some()
+        || state.add_song_modal.is_some()
+        || state.delete_playlist_modal.is_some();
+
+    let backdrop_slot: Element<'_, Message> = if has_modal {
         mouse_area(
             container(space())
                 .width(Length::Fill)
@@ -110,11 +145,13 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         no_slot()
     };
 
-    let modal_slot: Element<'_, Message> = if state.push_modal.is_some() || state.add_song_modal.is_some() {
+    let modal_slot: Element<'_, Message> = if has_modal {
         let modal_card_el: Element<'_, Message> = if let Some(modal) = &state.push_modal {
             views_tracks::view_push_diff_modal(state, modal)
         } else if let Some(modal) = &state.add_song_modal {
             views_tracks::view_add_song_modal(state, modal)
+        } else if let Some(modal) = &state.delete_playlist_modal {
+            view_delete_playlist_modal(state, p, modal)
         } else {
             no_slot()
         };
@@ -151,27 +188,6 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         no_slot()
     };
 
-    let drag_slot: Element<'_, Message> = if state.push_modal.is_none() {
-        state
-            .drag_track
-            .as_ref()
-            .filter(|d| d.active)
-            .map(|drag| views_tracks::view_drag_ghost(state, drag))
-            .unwrap_or_else(no_slot)
-    } else {
-        no_slot()
-    };
-
-    let menu_slot: Element<'_, Message> = if state.push_modal.is_none() {
-        state
-            .context_menu
-            .as_ref()
-            .map(|menu| views_tracks::view_track_context_menu(state, menu))
-            .unwrap_or_else(no_slot)
-    } else {
-        no_slot()
-    };
-
     let snap_slot: Element<'_, Message> = if state.console_snap_hover {
         let dock_h = state.console_height;
         container(
@@ -204,8 +220,6 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         backdrop_slot,
         modal_slot,
         console_slot,
-        drag_slot,
-        menu_slot,
         snap_slot,
     ];
 
@@ -492,9 +506,27 @@ fn view_rail(state: &AppState, p: style::Palette) -> Element<'_, Message> {
     .align_y(Vertical::Center)
     .padding([0, 6]);
 
+    let (rail_w, _) = state.clamped_pane_widths();
     let mut pl_col = Column::new().spacing(3);
+    let dragging_src = state
+        .drag_playlist
+        .as_ref()
+        .filter(|d| d.active)
+        .map(|d| d.playlist_idx);
+    let pl_len = state.playlists.len();
+    let valid_drop_target = dragging_src.and_then(|src| {
+        state
+            .drag_playlist_target
+            .filter(|&t| t != src && t != src + 1)
+    });
     for (idx, pl) in state.playlists.iter().enumerate() {
         let active = state.page == NavPage::PlaylistDetail && state.active_pl == idx;
+        let is_drag_src = dragging_src == Some(idx);
+        let is_hovered = dragging_src.is_none() && state.hovered_playlist == Some(idx);
+        let is_menu_open = state
+            .playlist_context_menu
+            .as_ref()
+            .is_some_and(|m| m.playlist_idx == idx);
 
         let cover_el: Element<'_, Message> = match &pl.cover_handle {
             Some(handle) => image(handle.clone())
@@ -518,14 +550,24 @@ fn view_rail(state: &AppState, p: style::Palette) -> Element<'_, Message> {
                 .into(),
         };
 
-        let btn = button(
+        let count_text = pl.total_count().to_string();
+        let count_w = count_text.len() as f32 * 6.8;
+        // rail_w - rail_pad(20) - scroll_pad(4) - card_pad(16) - cover(20) - gaps(16) = 76
+        let title_avail_w = (rail_w - 76.0 - count_w).max(24.0);
+        let title_shown = views_tracks::truncate_to_px(&pl.name, 12.0, title_avail_w);
+
+        let row_card = container(
             row![
                 cover_el,
-                text(&pl.name)
-                    .size(12)
-                    .color(p.text)
-                    .width(Length::Fill),
-                text(pl.total_count().to_string())
+                container(
+                    text(title_shown)
+                        .size(12)
+                        .color(if is_drag_src { p.dim } else { p.text })
+                        .wrapping(text::Wrapping::None),
+                )
+                .width(Length::Fill)
+                .clip(true),
+                text(count_text)
                     .size(11)
                     .font(state.mono_font)
                     .color(if active { p.text } else { p.dim }),
@@ -535,10 +577,66 @@ fn view_rail(state: &AppState, p: style::Palette) -> Element<'_, Message> {
         )
         .width(Length::Fill)
         .padding([7, 8])
-        .on_press(Message::SelectPlaylist(idx))
-        .style(move |_, s| style::nav_button(p, active, matches!(s, button::Status::Hovered)));
+        .clip(true)
+        .style(move |_| container::Style {
+            background: if active || is_menu_open {
+                Some(Background::Color(p.maroon_highlight))
+            } else if is_hovered {
+                Some(Background::Color(p.maroon_hover))
+            } else {
+                None
+            },
+            border: Border {
+                radius: Radius::from(6.0),
+                width: 0.0,
+                color: Color::TRANSPARENT,
+            },
+            ..Default::default()
+        });
 
-        pl_col = pl_col.push(btn);
+        let item: Element<'_, Message> = if dragging_src.is_some() {
+            let show_top = valid_drop_target == Some(idx);
+            let show_bot = idx + 1 == pl_len && valid_drop_target == Some(pl_len);
+            let line = |visible: bool| {
+                container(space())
+                    .width(Length::Fill)
+                    .height(2)
+                    .style(move |_| container::Style {
+                        background: visible.then_some(Background::Color(p.accent_text)),
+                        border: Border {
+                            radius: Radius::from(1.0),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+            };
+            let hit_halves = column![
+                mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
+                    .on_enter(Message::PlaylistGapHover(Some(idx))),
+                mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
+                    .on_enter(Message::PlaylistGapHover(Some(idx + 1))),
+            ]
+            .width(Length::Fill)
+            .height(34);
+            stack![
+                row_card,
+                column![line(show_top), space::vertical(), line(show_bot)]
+                    .width(Length::Fill)
+                    .height(34),
+                hit_halves,
+            ]
+            .width(Length::Fill)
+            .into()
+        } else {
+            mouse_area(row_card)
+                .on_press(Message::PlaylistPressDown(idx, pl.name.clone()))
+                .on_right_press(Message::OpenPlaylistContextMenu(idx))
+                .on_enter(Message::SidebarPlaylistEnter(idx))
+                .on_exit(Message::SidebarPlaylistExit(idx))
+                .into()
+        };
+
+        pl_col = pl_col.push(item);
     }
 
     let add_active = state.page == NavPage::AddPlaylist || state.file_drag_hovered;
@@ -581,7 +679,6 @@ fn view_rail(state: &AppState, p: style::Palette) -> Element<'_, Message> {
     .spacing(16)
     .height(Length::Fill);
 
-    let (rail_w, _) = state.clamped_pane_widths();
     container(body)
         .width(rail_w)
         .height(Length::Fill)
@@ -592,6 +689,125 @@ fn view_rail(state: &AppState, p: style::Palette) -> Element<'_, Message> {
             left: 10.0,
         })
         .style(move |_| style::pane_bg(p.main_bg))
+        .into()
+}
+
+fn view_playlist_context_menu<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    menu: &'a super::PlaylistContextMenu,
+) -> Element<'a, Message> {
+    let menu_w = 184.0;
+    let menu_h = 46.0;
+    let x = menu.x.clamp(8.0, (state.window_width - menu_w - 12.0).max(8.0));
+    let y = menu.y.clamp(8.0, (state.window_height - menu_h - 12.0).max(8.0));
+
+    let items = column![
+        button(
+            row![
+                super::tint_svg(&state.icons.trash, 13.0, p.red_text),
+                text("Delete Playlist").size(12.5).color(p.red_text),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .padding([6, 10])
+        .on_press(Message::OpenDeletePlaylistModal)
+        .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+    ]
+    .spacing(3);
+
+    let card = opaque(
+        container(items)
+            .width(menu_w)
+            .padding(6)
+            .style(move |_| style::context_menu_card(p)),
+    );
+    let positioned = container(card).padding(Padding {
+        top: y,
+        left: x,
+        right: 0.0,
+        bottom: 0.0,
+    });
+    let backdrop = mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
+        .on_press(Message::ClosePlaylistContextMenu)
+        .on_right_press(Message::ClosePlaylistContextMenu);
+    stack![backdrop, positioned].into()
+}
+
+fn view_delete_playlist_modal<'a>(
+    _state: &'a AppState,
+    p: style::Palette,
+    modal: &'a super::DeletePlaylistModal,
+) -> Element<'a, Message> {
+    let mut content = column![
+        text("Delete Playlist").size(18).color(p.text),
+        text(format!(
+            "This removes '{}' from ypm and deletes its downloaded audio, .m3u8 files, cover art, and cache.",
+            modal.name
+        ))
+        .size(12.5)
+        .color(p.muted),
+        iced::widget::checkbox(modal.delete_md)
+            .label("Also delete .md file")
+            .on_toggle(Message::ToggleDeletePlaylistMd)
+            .text_size(12.5),
+    ]
+    .spacing(12);
+
+    if modal.inside_playlists_dir && !modal.delete_md {
+        content = content.push(
+            text("Note: keeping an .md file inside your playlists folder means ypm will auto-rediscover it on restart.")
+                .size(11.5)
+                .color(p.yellow_text),
+        );
+    }
+    if let Some(err) = &modal.error {
+        content = content.push(text(err).size(12).color(p.red_text));
+    }
+
+    content = content.push(
+        row![
+            space::horizontal(),
+            button(text("Cancel").size(12).color(p.muted))
+                .padding([7, 14])
+                .on_press(Message::CloseDeletePlaylistModal)
+                .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+            button(text("Delete Playlist").size(12).color(p.primary_text))
+                .padding([7, 16])
+                .on_press(Message::ConfirmDeletePlaylist)
+                .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
+        ]
+        .spacing(8),
+    );
+
+    opaque(
+        container(content)
+            .width(440)
+            .padding(20)
+            .style(move |_| style::modal_card(p)),
+    )
+    .into()
+}
+
+fn view_playlist_drag_ghost<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    drag: &'a super::DragPlaylist,
+) -> Element<'a, Message> {
+    let x = (state.cursor_pos.0 + 14.0).clamp(0.0, (state.window_width - 240.0).max(0.0));
+    let y = (state.cursor_pos.1 + 10.0).clamp(0.0, (state.window_height - 40.0).max(0.0));
+    let pill = container(text(&drag.name).size(12).color(p.text))
+        .padding([4, 9])
+        .style(move |_| style::context_menu_card(p));
+    container(pill)
+        .padding(Padding {
+            top: y,
+            left: x,
+            right: 0.0,
+            bottom: 0.0,
+        })
         .into()
 }
 

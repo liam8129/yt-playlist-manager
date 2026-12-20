@@ -797,7 +797,7 @@ fn view_visual_tracks<'a>(
                             .size(12.5)
                             .color(p.text)
                             .wrapping(text::Wrapping::None),
-                        text("Click a + slot to insert")
+                        text("Click where to place it")
                             .size(11)
                             .color(p.muted)
                             .wrapping(text::Wrapping::None),
@@ -841,6 +841,19 @@ fn view_visual_tracks<'a>(
         .into()
 }
 
+fn is_noop_track_gap(state: &AppState, sec_idx: Option<usize>, insert_idx: usize) -> bool {
+    let src = state
+        .drag_track
+        .as_ref()
+        .filter(|d| d.active)
+        .map(|d| (d.section_idx, d.item_idx))
+        .or_else(|| state.moving_track.as_ref().map(|m| (m.section_idx, m.item_idx)));
+    let Some((src_sec, src_idx)) = src else {
+        return false;
+    };
+    sec_idx == src_sec && (insert_idx == src_idx || insert_idx == src_idx + 1)
+}
+
 fn insert_gap_slot<'a>(
     state: &'a AppState,
     p: style::Palette,
@@ -850,16 +863,37 @@ fn insert_gap_slot<'a>(
 ) -> Element<'a, Message> {
     let is_moving = state.moving_track.is_some();
     let is_dragging = state.drag_track.as_ref().is_some_and(|d| d.active);
-    let show_slots = is_moving || is_dragging;
-    let is_drop_target = is_dragging && state.drag_target == Some((section_idx, item_idx));
+    let is_reordering = is_moving || is_dragging;
     let is_hovered = state.hovered_gap == Some((section_idx, item_idx));
 
-    let inner: Element<'_, Message> = if show_slots || is_hovered {
-        let press_msg = if is_moving {
-            Message::PlaceMovingTrack(section_idx, item_idx)
+    if is_reordering {
+        let is_target = (state.drag_target == Some((section_idx, item_idx)) || is_hovered)
+            && !is_noop_track_gap(state, section_idx, item_idx);
+        let line: Element<'_, Message> = if is_target {
+            container(space())
+                .width(Length::Fill)
+                .height(2)
+                .style(move |_| iced::widget::container::Style {
+                    background: Some(iced::Background::Color(p.accent_text)),
+                    border: iced::Border {
+                        radius: iced::border::Radius::from(1.0),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .into()
         } else {
-            Message::OpenAddSongModal(section_idx, item_idx, sec_name.to_string())
+            space().width(Length::Fill).height(2).into()
         };
+        return container(line)
+            .width(Length::Fill)
+            .height(22)
+            .center_y(22)
+            .into();
+    }
+
+    let inner: Element<'_, Message> = if is_hovered {
+        let press_msg = Message::OpenAddSongModal(section_idx, item_idx, sec_name.to_string());
         let plus_btn = button(
             container(super::tint_svg(&state.icons.plus, 12.0, p.text))
                 .width(22)
@@ -870,9 +904,9 @@ fn insert_gap_slot<'a>(
         .width(22)
         .height(22)
         .padding(0)
-        .on_press_maybe((!is_dragging).then_some(press_msg))
+        .on_press(press_msg)
         .style(move |_, s| {
-            style::insert_plus_button(p, matches!(s, button::Status::Hovered) || is_drop_target)
+            style::insert_plus_button(p, matches!(s, button::Status::Hovered))
         });
 
         container(plus_btn)
@@ -934,6 +968,49 @@ fn track_matches_query(
         || up.to_lowercase().contains(q)
         || t.id.to_lowercase().contains(q)
         || sec_name.to_lowercase().contains(q)
+}
+
+/// Estimates rendered width in pixels for proportional UI sans-serif text.
+pub fn estimate_text_px(s: &str, font_size: f32) -> f32 {
+    let units: f32 = s
+        .chars()
+        .map(|c| match c {
+            'i' | 'l' | 'I' | '!' | '|' | '.' | ',' | ':' | ';' | '\'' | '`' => 0.28,
+            'j' | 'f' | 'r' | 't' | ' ' | '-' | '(' | ')' | '[' | ']' | '/' | '\\' => 0.37,
+            'm' | 'w' | 'M' | 'W' | 'G' | 'O' | 'Q' | 'D' | 'H' | 'N' | 'U' | '&' | '@' | '%' => 0.79,
+            'A'..='Z' => 0.65,
+            '0'..='9' => 0.56,
+            _ => 0.53,
+        })
+        .sum();
+    units * font_size
+}
+
+/// Truncates text to fit within `max_px` using proportional character widths, appending `...`.
+pub fn truncate_to_px(s: &str, font_size: f32, max_px: f32) -> String {
+    if estimate_text_px(s, font_size) <= max_px {
+        return s.to_string();
+    }
+    let trimmed = s.trim_end();
+    if trimmed.ends_with("...") && estimate_text_px(trimmed, font_size) <= max_px {
+        return trimmed.to_string();
+    }
+    let ellipsis_px = estimate_text_px("...", font_size);
+    let budget = (max_px - ellipsis_px).max(0.0);
+    let mut used = 0.0_f32;
+    let mut end_byte = 0usize;
+    for (idx, ch) in s.char_indices() {
+        let mut buf = [0u8; 4];
+        let w = estimate_text_px(ch.encode_utf8(&mut buf), font_size);
+        if used + w > budget {
+            break;
+        }
+        used += w;
+        end_byte = idx + ch.len_utf8();
+    }
+    let mut out = s[..end_byte].trim_end().to_string();
+    out.push_str("...");
+    out
 }
 
 pub fn truncate_title(s: &str, max_chars: usize) -> String {
@@ -1013,27 +1090,56 @@ fn view_compact_track_row<'a>(
     let (rail_w, sections_w) = state.clamped_pane_widths();
     let songs_w = (state.window_width - rail_w - sections_w - 48.0).max(280.0);
     let status_w = if state.hovered_status_track.as_deref() == Some(t.id.as_str()) {
-        100.0
+        104.0
     } else {
         26.0
     };
-    // Fixed pixels outside title+section inside list rows:
-    // outer padding(36) + scroll gutter(14) + card pad(12) + side(2) + num(28) + thumb(42)
-    // + inner gaps(30) + folder/status/outer gaps(58) + safety margin(8) = 230px (plus extra status pill width).
-    let content_w = (state.window_width - rail_w - sections_w - 204.0 - status_w).max(80.0);
-    let min_title_budget = 250.0_f32;
-    let sec_budget = (content_w - min_title_budget - 14.0).clamp(0.0, 155.0);
-    let show_inline_sec = sec_budget >= 68.0;
-    let title_budget = if show_inline_sec {
-        (content_w - sec_budget - 14.0).max(60.0)
-    } else {
-        content_w
-    };
-    let max_chars = ((title_budget / 7.7).floor() as usize).clamp(8, 76);
-    let sub_max_chars = ((title_budget / 6.5).floor() as usize).clamp(10, 84);
+    // Exact fixed px outside title + optional section:
+    // border(2) + dividers(12) + main_pad(36) + scroll_pad(14) + folder/status/gaps(34 + status_w)
+    // + card_pad(12) + side/num/thumb/gaps(102) = 212 + status_w.
+    let base_avail = (state.window_width - rail_w - sections_w - 212.0 - status_w).max(80.0);
     let raw_title = display_track_title(pl, t);
-    let title_shown = truncate_title(raw_title, max_chars);
-    let sub_shown = truncate_title(&sub, sub_max_chars);
+    let title_natural = estimate_text_px(raw_title, 13.0);
+    let sub_natural = estimate_text_px(&sub, 11.0);
+    let sec_natural = estimate_text_px(entry.sec_name, 11.0);
+    let inline_gap = 18.0_f32;
+    let title_need = title_natural.max(sub_natural);
+
+    // Allocate space per row: keep left (title/sub) and right (section) full until they would meet.
+    let (title_shown, sub_shown, sec_shown_opt) = if title_need + inline_gap + sec_natural <= base_avail {
+        (
+            raw_title.to_string(),
+            sub.clone(),
+            (!entry.sec_name.is_empty()).then(|| (entry.sec_name.to_string(), sec_natural)),
+        )
+    } else {
+        let with_sec_avail = (base_avail - inline_gap).max(80.0);
+        if title_need + sec_natural.min(68.0) <= with_sec_avail {
+            // Left side fits untouched; trim only the section to remaining width.
+            let sec_b = (with_sec_avail - title_need).min(sec_natural);
+            let sec_opt = (!entry.sec_name.is_empty() && (sec_b >= 68.0 || sec_b >= sec_natural))
+                .then(|| (truncate_to_px(entry.sec_name, 11.0, sec_b), sec_b));
+            (raw_title.to_string(), sub.clone(), sec_opt)
+        } else {
+            // Both would collide: prioritize left side while keeping a readable section when room allows.
+            let min_title = (with_sec_avail * 0.65).max(240.0);
+            let sec_b = (with_sec_avail - min_title).max(0.0).min(sec_natural);
+            if !entry.sec_name.is_empty() && (sec_b >= 68.0 || sec_b >= sec_natural) {
+                let left_b = (with_sec_avail - sec_b).max(80.0);
+                (
+                    truncate_to_px(raw_title, 13.0, left_b),
+                    truncate_to_px(&sub, 11.0, left_b),
+                    Some((truncate_to_px(entry.sec_name, 11.0, sec_b), sec_b)),
+                )
+            } else {
+                (
+                    truncate_to_px(raw_title, 13.0, base_avail),
+                    truncate_to_px(&sub, 11.0, base_avail),
+                    None,
+                )
+            }
+        }
+    };
 
     let status_item = view_status_pill(state, p, pl, t);
     let sec_folder_btn = button(
@@ -1080,9 +1186,7 @@ fn view_compact_track_row<'a>(
     ]
     .spacing(10)
     .align_y(Vertical::Center);
-    if show_inline_sec {
-        let sec_chars = ((sec_budget / 6.5).floor() as usize).max(6);
-        let sec_shown = truncate_title(entry.sec_name, sec_chars);
+    if let Some((sec_shown, sec_budget)) = sec_shown_opt {
         card_row = card_row.push(
             container(
                 text(sec_shown)
@@ -1090,7 +1194,7 @@ fn view_compact_track_row<'a>(
                     .color(p.dim)
                     .wrapping(text::Wrapping::None),
             )
-            .max_width(sec_budget)
+            .max_width(sec_budget + 6.0)
             .clip(true),
         );
     }
@@ -1137,6 +1241,25 @@ fn view_compact_track_row<'a>(
         full_row.into()
     };
 
+    let is_moving = state.moving_track.is_some();
+    let is_dragging = state.drag_track.as_ref().is_some_and(|d| d.active);
+    if is_moving || is_dragging {
+        let top_gap = (entry.section_idx, entry.item_idx);
+        let bot_gap = (entry.section_idx, entry.item_idx + 1);
+        let mut top_ma = mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
+            .on_enter(Message::HoverGap(Some(top_gap)));
+        let mut bot_ma = mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
+            .on_enter(Message::HoverGap(Some(bot_gap)));
+        if is_moving {
+            top_ma = top_ma.on_press(Message::PlaceMovingTrack(top_gap.0, top_gap.1));
+            bot_ma = bot_ma.on_press(Message::PlaceMovingTrack(bot_gap.0, bot_gap.1));
+        }
+        let hit_halves = column![top_ma, bot_ma]
+            .width(Length::Fill)
+            .height(if show_reason { 66 } else { 40 });
+        return stack![row_content, hit_halves].width(Length::Fill).into();
+    }
+
     mouse_area(row_content)
         .on_press(Message::TrackPressDown(
             entry.section_idx,
@@ -1167,13 +1290,7 @@ fn grid_layout_metrics(state: &AppState, show_reason: bool) -> (usize, f32, f32,
     } else {
         2
     };
-    let show_slots = state.moving_track.is_some()
-        || state.drag_track.as_ref().is_some_and(|d| d.active);
-    let slot_reserve = if show_slots {
-        28.0 * (cols as f32 + 1.0)
-    } else {
-        14.0 * (cols.saturating_sub(1) as f32)
-    };
+    let slot_reserve = 14.0 * (cols.saturating_sub(1) as f32);
     let card_w = ((avail_w - slot_reserve) / cols as f32).max(110.0);
     let thumb_h = ((card_w - 12.0) * 9.0 / 16.0).clamp(84.0, 148.0);
     let reason_h = if show_reason { 33.0 } else { 0.0 };
@@ -1231,35 +1348,6 @@ fn view_track_grid<'a>(
         left: 0.0,
     });
 
-    let is_dragging = state.drag_track.as_ref().is_some_and(|d| d.active);
-    let show_slots = state.moving_track.is_some() || is_dragging;
-    let grid_plus_btn = |sec_idx, item_idx| {
-        let is_drop_target = is_dragging && state.drag_target == Some((sec_idx, item_idx));
-        let slot: Element<'_, Message> = container(
-            button(
-                container(super::tint_svg(&state.icons.plus, 11.0, p.text))
-                    .width(22)
-                    .height(22)
-                    .center_x(22)
-                    .center_y(22),
-            )
-            .width(22)
-            .height(22)
-            .padding(0)
-            .on_press_maybe((!is_dragging).then_some(Message::PlaceMovingTrack(sec_idx, item_idx)))
-            .style(move |_, s| {
-                style::insert_plus_button(p, matches!(s, button::Status::Hovered) || is_drop_target)
-            }),
-        )
-        .height(thumb_h)
-        .center_y(thumb_h)
-        .into();
-
-        mouse_area(slot)
-            .on_enter(Message::HoverGap(Some((sec_idx, item_idx))))
-            .on_exit(Message::HoverGap(None))
-    };
-
     // Virtualize Grid rows around the viewport so large playlists open and scroll smoothly.
     let total_rows = matching.len().div_ceil(cols);
     let vis_row = (state.tracks_scroll_y.max(0.0) / grid_row_stride).floor() as usize;
@@ -1274,25 +1362,21 @@ fn view_track_grid<'a>(
         let start = row_idx * cols;
         let end = (start + cols).min(matching.len());
         let chunk = &matching[start..end];
-        let mut r = Row::new()
-            .spacing(if show_slots { 6 } else { 14 })
-            .align_y(Vertical::Top);
-        if show_slots {
-            if let Some(first) = chunk.first() {
-                r = r.push(grid_plus_btn(first.section_idx, first.item_idx));
-            }
-        }
-        for entry in chunk {
-            r = r.push(view_grid_track_card(state, p, pl, entry, thumb_h, card_w));
-            if show_slots {
-                r = r.push(grid_plus_btn(entry.section_idx, entry.item_idx + 1));
-            }
+        let mut r = Row::new().spacing(14).align_y(Vertical::Top);
+        for (col_idx, entry) in chunk.iter().enumerate() {
+            let is_last_in_row = col_idx + 1 == chunk.len();
+            r = r.push(view_grid_track_card(
+                state,
+                p,
+                pl,
+                entry,
+                thumb_h,
+                card_w,
+                is_last_in_row,
+            ));
         }
         for _ in chunk.len()..cols {
             r = r.push(space().width(Length::FillPortion(1)));
-            if show_slots {
-                r = r.push(space().width(22));
-            }
         }
         rows = rows.push(container(r).height(grid_row_stride));
     }
@@ -1322,6 +1406,7 @@ fn view_grid_track_card<'a>(
     entry: &TrackEntry<'a>,
     thumb_h: f32,
     card_w: f32,
+    is_last_in_row: bool,
 ) -> Element<'a, Message> {
     let t = entry.track;
     let is_selected = is_track_selected(state, entry);
@@ -1348,19 +1433,17 @@ fn view_grid_track_card<'a>(
         .map(|sec| format!("{}:{:02}", sec / 60, sec % 60))
         .unwrap_or_else(|| "--:--".to_string());
     let uploader = track_uploader(pl, t);
-    let fixed_sub = format!("{} ·  · {dur}", entry.num).chars().count();
-    let total_sub_chars = ((card_w - 20.0) / 6.3).max(16.0) as usize;
-    let uploader_max = total_sub_chars.saturating_sub(fixed_sub).max(6);
+    let sub_avail = (card_w - 14.0).max(40.0);
     let sub = if uploader.is_empty() {
         format!("{} · {dur}", entry.num)
     } else {
-        let up_shown = truncate_title(&uploader, uploader_max);
+        let fixed_sub = estimate_text_px(&format!("{} ·  · {dur}", entry.num), 11.0);
+        let up_shown = truncate_to_px(&uploader, 11.0, (sub_avail - fixed_sub).max(24.0));
         format!("{} · {up_shown} · {dur}", entry.num)
     };
 
     let raw_title = display_track_title(pl, t);
-    let line_chars = ((card_w - 18.0) / 7.0).max(12.0) as usize;
-    let grid_title = truncate_title(raw_title, (line_chars * 2).clamp(22, 54));
+    let grid_title = truncate_to_px(raw_title, 12.5, (card_w - 14.0).max(60.0) * 1.9);
 
     let mut card_col = Column::new().spacing(5);
     card_col = card_col
@@ -1415,8 +1498,7 @@ fn view_grid_track_card<'a>(
     let pill_expanded = state.hovered_status_track.as_deref() == Some(t.id.as_str());
     let reserved_right = if pill_expanded { 106.0 } else { 28.0 };
     let text_max_w = (card_w - 12.0 - reserved_right - 30.0).max(24.0);
-    let sec_max_chars = ((text_max_w / 5.2) as usize).max(6);
-    let sec_shown = truncate_title(entry.sec_name, sec_max_chars);
+    let sec_shown = truncate_to_px(entry.sec_name, 10.5, text_max_w);
     let sec_label_el = container(
         text(sec_shown)
             .size(10.5)
@@ -1444,6 +1526,59 @@ fn view_grid_track_card<'a>(
 
     let is_pending = !state.downloaded_ids.contains(&t.id) && !is_track_unavailable(pl, t);
     let track_url = format!("https://youtu.be/{}", t.id);
+
+    let is_moving = state.moving_track.is_some();
+    let is_dragging = state.drag_track.as_ref().is_some_and(|d| d.active);
+    if is_moving || is_dragging {
+        let left_gap = (entry.section_idx, entry.item_idx);
+        let right_gap = (entry.section_idx, entry.item_idx + 1);
+        let active_gap = state.drag_target.or(state.hovered_gap);
+        let show_left =
+            active_gap == Some(left_gap) && !is_noop_track_gap(state, left_gap.0, left_gap.1);
+        let show_right = is_last_in_row
+            && active_gap == Some(right_gap)
+            && !is_noop_track_gap(state, right_gap.0, right_gap.1);
+        let vbar = |visible: bool| {
+            container(space())
+                .width(3)
+                .height(thumb_h)
+                .style(move |_| iced::widget::container::Style {
+                    background: visible.then_some(iced::Background::Color(p.accent_text)),
+                    border: iced::Border {
+                        radius: iced::border::Radius::from(1.5),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+        };
+        let mut left_ma = mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
+            .on_enter(Message::HoverGap(Some(left_gap)));
+        let mut right_ma = mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
+            .on_enter(Message::HoverGap(Some(right_gap)));
+        if is_moving {
+            left_ma = left_ma.on_press(Message::PlaceMovingTrack(left_gap.0, left_gap.1));
+            right_ma = right_ma.on_press(Message::PlaceMovingTrack(right_gap.0, right_gap.1));
+        }
+        return container(
+            stack![
+                full_card,
+                row![vbar(show_left), space::horizontal(), vbar(show_right)]
+                    .width(Length::Fill)
+                    .padding(Padding {
+                        top: 6.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    }),
+                row![left_ma, right_ma]
+                    .width(Length::Fill)
+                    .height(thumb_h + 90.0),
+            ]
+            .width(Length::Fill),
+        )
+        .width(Length::FillPortion(1))
+        .into();
+    }
 
     mouse_area(full_card)
         .on_press(Message::TrackPressDown(
