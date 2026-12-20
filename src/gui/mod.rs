@@ -409,6 +409,11 @@ pub struct AppState {
     pub main_win_pos: Option<(f32, f32)>,
     pub console_win_pos: Option<(f32, f32)>,
     pub console_win_width: f32,
+    pub main_maximized: bool,
+    pub main_restored_size: (f32, f32),
+    pub console_maximized: bool,
+    pub console_restored_size: (f32, f32),
+    pub titlebar_drag: Option<(window::Id, f32, f32)>,
     pub console_window_dragging: bool,
     pub console_snap_hover: bool,
     pub sections_open: bool,
@@ -542,6 +547,7 @@ pub enum Message {
     StartDrag(DragPane),
     CursorMoved(f32, f32),
     WindowResized(window::Id, f32, f32),
+    WindowMaximized(window::Id, bool),
     WindowMoved(window::Id, f32, f32),
     WindowPosReady(window::Id, Option<Point>),
     DragPollTick,
@@ -628,9 +634,6 @@ fn subscription(state: &AppState) -> Subscription<Message> {
         Event::Window(window::Event::Resized(size)) => {
             Some(Message::WindowResized(win_id, size.width, size.height))
         }
-        Event::Window(window::Event::Moved(pos)) => {
-            Some(Message::WindowMoved(win_id, pos.x, pos.y))
-        }
         Event::Window(window::Event::Closed) => Some(Message::WindowClosed(win_id)),
         Event::Window(window::Event::FileHovered(path)) => {
             Some(Message::FileHovered(win_id, path))
@@ -697,6 +700,14 @@ fn subscription(state: &AppState) -> Subscription<Message> {
     });
 
     if state.console_window_dragging {
+        // Only listen for window moves while dragging the detached console window to avoid
+        // forcing full Iced view redraws on every pixel when dragging the main window.
+        let move_events = iced::event::listen_with(|event, _, win_id| match event {
+            Event::Window(window::Event::Moved(pos)) => {
+                Some(Message::WindowMoved(win_id, pos.x, pos.y))
+            }
+            _ => None,
+        });
         let drag_poll = Subscription::run(|| {
             iced::stream::channel(8, |mut tx: iced::futures::channel::mpsc::Sender<Message>| async move {
                 std::thread::spawn(move || {
@@ -711,7 +722,7 @@ fn subscription(state: &AppState) -> Subscription<Message> {
                 std::future::pending::<()>().await;
             })
         });
-        Subscription::batch([ticker, drag_poll, events])
+        Subscription::batch([ticker, drag_poll, move_events, events])
     } else {
         Subscription::batch([ticker, events])
     }
@@ -919,6 +930,11 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
         main_win_pos: None,
         console_win_pos: None,
         console_win_width: 760.0,
+        main_maximized: true,
+        main_restored_size: (win_w, win_h),
+        console_maximized: false,
+        console_restored_size: (760.0, 320.0),
+        titlebar_drag: None,
         console_window_dragging: false,
         console_snap_hover: false,
         sections_open: saved.sections_open,
@@ -2560,6 +2576,40 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
             } else {
                 Task::none()
             };
+            let mut task = Task::none();
+            if let Some((drag_win, sx, sy)) = state.titlebar_drag {
+                if (x - sx).hypot(y - sy) > 6.0 {
+                    state.titlebar_drag = None;
+                    let is_console = Some(drag_win) == state.console_window;
+                    let (mx, my) = if is_console {
+                        state.console_win_pos.unwrap_or((0.0, 0.0))
+                    } else {
+                        state.main_win_pos.unwrap_or((0.0, 0.0))
+                    };
+                    let cur_w = if is_console {
+                        state.console_win_width
+                    } else {
+                        state.window_width
+                    };
+                    let restored_w = if is_console {
+                        state.console_restored_size.0
+                    } else {
+                        state.main_restored_size.0
+                    };
+                    if is_console {
+                        state.console_maximized = false;
+                        state.console_window_dragging = true;
+                    } else {
+                        state.main_maximized = false;
+                    }
+                    let ratio = (sx / cur_w.max(1.0)).clamp(0.05, 0.95);
+                    let target_x = (mx + x) - restored_w * ratio;
+                    let target_y = (my + y - 15.0).max(0.0);
+                    task = window::maximize(drag_win, false)
+                        .chain(window::move_to(drag_win, iced::Point::new(target_x, target_y)))
+                        .chain(window::drag(drag_win));
+                }
+            }
             let drag_task = match state.dragging {
                 Some(DragPane::Rail) => {
                     let (rw, _) = clamped_widths_for(state.window_width, x, state.sections_width);
@@ -2593,10 +2643,12 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
                 }
                 None => Task::none(),
             };
-            Task::batch([drag_scroll, drag_task])
+            Task::batch([drag_scroll, task, drag_task])
         }
         Message::WindowResized(win_id, w, h) => {
-            let mut task = Task::none();
+            let mut tasks = vec![
+                window::is_maximized(win_id).map(move |m| Message::WindowMaximized(win_id, m)),
+            ];
             if Some(win_id) == state.console_window {
                 state.console_win_width = w;
             } else if Some(win_id) == state.main_window {
@@ -2609,10 +2661,24 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
                 }
                 if state.pending_scroll_restore && !state.boot_loading {
                     state.pending_scroll_restore = false;
-                    task = restore_scroll_tasks(state);
+                    tasks.push(restore_scroll_tasks(state));
                 }
             }
-            task
+            Task::batch(tasks)
+        }
+        Message::WindowMaximized(win_id, is_max) => {
+            if Some(win_id) == state.main_window {
+                state.main_maximized = is_max;
+                if !is_max && state.window_width >= 760.0 && state.window_height >= 460.0 {
+                    state.main_restored_size = (state.window_width, state.window_height);
+                }
+            } else if Some(win_id) == state.console_window {
+                state.console_maximized = is_max;
+                if !is_max && state.console_win_width >= 300.0 {
+                    state.console_restored_size.0 = state.console_win_width;
+                }
+            }
+            Task::none()
         }
         Message::WindowMoved(win_id, x, y) => {
             if Some(win_id) == state.main_window {
@@ -2715,6 +2781,12 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
             Task::none()
         }
         Message::DragWindow(win_id) => {
+            let is_max = (Some(win_id) == state.main_window && state.main_maximized)
+                || (Some(win_id) == state.console_window && state.console_maximized);
+            if is_max {
+                state.titlebar_drag = Some((win_id, state.cursor_pos.0, state.cursor_pos.1));
+                return Task::none();
+            }
             if Some(win_id) == state.console_window {
                 state.console_window_dragging = true;
                 if let Some(main_id) = state.main_window {
@@ -2737,6 +2809,7 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         }
         Message::StartWindowResize(win_id, dir) => window::drag_resize(win_id, dir),
         Message::StopDrag => {
+            state.titlebar_drag = None;
             if state.dragging.take().is_some() {
                 state.gui_state_dirty = true;
             }
@@ -3588,8 +3661,8 @@ fn snapshot_gui_state(state: &AppState) -> SavedGuiState {
         rail_width: state.rail_width,
         sections_width: state.sections_width,
         console_height: state.console_height,
-        window_width: state.window_width,
-        window_height: state.window_height,
+        window_width: state.main_restored_size.0,
+        window_height: state.main_restored_size.1,
         tracks_scroll_y: state.tracks_scroll_y,
         raw_scroll_y: state.raw_scroll_y,
         sections_scroll_y: state.sections_scroll_y,
