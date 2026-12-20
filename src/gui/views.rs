@@ -336,14 +336,20 @@ fn view_top_toolbar(state: &AppState, p: style::Palette) -> Element<'_, Message>
         search_input = search_input.on_submit(Message::RawSearchStep(1));
     }
 
-    let left_est = if compact_brand { 145.0 } else { 244.0 };
-    let right_est = if state.page == NavPage::PlaylistDetail {
+    let pad_x = if state.window_width < 880.0 { 10.0 } else { 15.0 };
+    let left_est: f32 = if compact_brand { 145.0 } else { 244.0 };
+    let right_est: f32 = if state.page == NavPage::PlaylistDetail {
         320.0
     } else {
         0.0
     };
-    let reserved_sides = left_est + right_est + 78.0;
-    let max_search_w = (state.window_width - reserved_sides).max(96.0);
+    let max_side = left_est.max(right_est);
+    let can_anchor_center = state.window_width >= (max_side * 2.0) + 180.0 + (pad_x * 2.0);
+    let max_search_w = if can_anchor_center {
+        (state.window_width - (max_side * 2.0) - (pad_x * 2.0) - 32.0).max(96.0)
+    } else {
+        (state.window_width - left_est - right_est - 78.0).max(96.0)
+    };
     let search_w = (state.window_width * 0.34).clamp(96.0, 460.0).min(max_search_w);
     let mut search_row = row![
         super::tint_svg(&state.icons.search, 13.0, p.muted),
@@ -436,8 +442,19 @@ fn view_top_toolbar(state: &AppState, p: style::Palette) -> Element<'_, Message>
         right_row = right_row.push(push_pill).push(layout_toggle).push(mode_toggle);
     }
 
-    let pad_x = if state.window_width < 880.0 { 10.0 } else { 15.0 };
-    container(
+    let toolbar_body: Element<'_, Message> = if can_anchor_center {
+        stack![
+            row![left_group, space::horizontal(), right_row]
+                .width(Length::Fill)
+                .align_y(Vertical::Center),
+            container(center_search)
+                .width(Length::Fill)
+                .center_x(Length::Fill)
+                .align_y(Vertical::Center),
+        ]
+        .width(Length::Fill)
+        .into()
+    } else {
         row![
             left_group,
             space::horizontal(),
@@ -445,10 +462,12 @@ fn view_top_toolbar(state: &AppState, p: style::Palette) -> Element<'_, Message>
             space::horizontal(),
             right_row,
         ]
-            .width(Length::Fill)
-            .spacing(8)
-            .align_y(Vertical::Center),
-    )
+        .width(Length::Fill)
+        .spacing(8)
+        .align_y(Vertical::Center)
+        .into()
+    };
+    container(toolbar_body)
     .width(Length::Fill)
     .padding(Padding {
         top: 8.0,
