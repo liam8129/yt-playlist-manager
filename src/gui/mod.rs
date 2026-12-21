@@ -11,6 +11,7 @@ mod views_tracks;
 
 use crate::cache;
 use crate::config::{self, Config, sanitize_name};
+use crate::daemon;
 use crate::markdown::{self, PlaylistDoc};
 use crate::push::{self, PushPreview};
 use crate::sync;
@@ -853,6 +854,7 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
     let wheel_rgba = style::build_color_wheel_rgba(168);
     let color_wheel_handle = image::Handle::from_rgba(168, 168, wheel_rgba);
 
+    let start_daemon_running = !daemon::is_paused(&home);
     let mut state = AppState {
         settings: SettingsForm::from_config(&home, &cfg, &gui_cfg),
         color_picker_target: None,
@@ -939,7 +941,7 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
         file_drag_hovered: false,
         updating_ytdlp: false,
         pending_sync: None,
-        daemon_running: true,
+        daemon_running: start_daemon_running,
         live_log_rx: None,
         push_log_rx: None,
         deps_log_rx: None,
@@ -1048,6 +1050,17 @@ fn logs_as_plain_text(logs: &[LogLine]) -> String {
 fn sync_console_editor(state: &mut AppState) {
     let text = logs_as_plain_text(&state.logs);
     state.console_editor = text_editor::Content::with_text(&text);
+}
+
+/// Expands multi-line log entries so `ConsoleHighlighter` stays 1:1 with `text_editor` lines.
+pub(super) fn console_line_kinds(logs: &[LogLine]) -> Vec<style::LogKind> {
+    let mut kinds = Vec::with_capacity(logs.len());
+    for entry in logs {
+        for _ in entry.text.split('\n') {
+            kinds.push(entry.kind);
+        }
+    }
+    kinds
 }
 
 fn push_log(state: &mut AppState, line: impl Into<String>) -> Task<Message> {
@@ -1960,6 +1973,7 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         Message::ToggleDaemon => {
             state.moving_track = None;
             state.daemon_running = !state.daemon_running;
+            let _ = daemon::set_paused(&state.home, !state.daemon_running);
             if state.daemon_running {
                 let mins = state
                     .cfg
@@ -3057,7 +3071,7 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
             if state.page == NavPage::PlaylistDetail {
                 logs.push(spawn_missing_thumbs(state));
             }
-            if state.tool_report.ytdlp.is_some() {
+            if state.daemon_running && state.tool_report.ytdlp.is_some() {
                 logs.push(start_ytdlp_update(state));
             }
             Task::batch(logs)
@@ -4490,7 +4504,31 @@ fn detect_san_francisco_font() -> (Option<Vec<u8>>, Font) {
 
 #[cfg(test)]
 mod tests {
-    use super::{clamped_widths_for, clean_failure_reason};
+    use super::{clamped_widths_for, clean_failure_reason, console_line_kinds, LogLine, style};
+
+    #[test]
+    fn expands_multiline_logs_for_highlighter_alignment() {
+        let logs = vec![
+            LogLine {
+                text: "line 1\nline 2".to_string(),
+                kind: style::LogKind::Error,
+                track_id: None,
+            },
+            LogLine {
+                text: "ok".to_string(),
+                kind: style::LogKind::Success,
+                track_id: None,
+            },
+        ];
+        assert_eq!(
+            console_line_kinds(&logs),
+            vec![
+                style::LogKind::Error,
+                style::LogKind::Error,
+                style::LogKind::Success,
+            ]
+        );
+    }
 
     #[test]
     fn cleans_multiline_ytdlp_failure_to_single_line() {

@@ -1128,7 +1128,7 @@ fn console_inner(
             }
         });
 
-    let log_kinds: Vec<style::LogKind> = state.logs.iter().map(|l| l.kind).collect();
+    let log_kinds = super::console_line_kinds(&state.logs);
     let log_editor = text_editor(&state.console_editor)
         .on_action(Message::ConsoleAction)
         .highlight_with::<ConsoleHighlighter>(log_kinds, |kind, theme| {
