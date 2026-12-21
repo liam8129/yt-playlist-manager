@@ -67,6 +67,7 @@ impl Highlighter for MarkdownHighlighter {
 
     fn update(&mut self, new_settings: &Self::Settings) {
         self.query = new_settings.trim().to_lowercase();
+        self.current_line = 0;
     }
 
     fn change_line(&mut self, line: usize) {
@@ -248,6 +249,7 @@ impl Highlighter for ConsoleHighlighter {
 
     fn update(&mut self, new_settings: &Self::Settings) {
         self.kinds = new_settings.clone();
+        self.current_line = 0;
     }
 
     fn change_line(&mut self, line: usize) {
@@ -341,6 +343,7 @@ impl Highlighter for PushDiffHighlighter {
     fn update(&mut self, new_settings: &Self::Settings) {
         self.kinds = new_settings.kinds.clone();
         self.query = new_settings.query.trim().to_lowercase();
+        self.current_line = 0;
     }
 
     fn change_line(&mut self, line: usize) {
