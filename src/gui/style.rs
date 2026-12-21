@@ -629,6 +629,15 @@ pub fn search_input(p: Palette, status: text_input::Status) -> text_input::Style
     }
 }
 
+pub fn link_text_button(p: Palette, hovered: bool) -> button::Style {
+    button::Style {
+        background: None,
+        text_color: if hovered { p.accent_text } else { p.muted },
+        border: Border::default(),
+        ..Default::default()
+    }
+}
+
 pub fn dropdown_style(p: Palette, status: pick_list::Status) -> pick_list::Style {
     let active = matches!(
         status,

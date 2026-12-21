@@ -648,12 +648,12 @@ fn view_visual_tracks<'a>(
         None => {
             for (item_idx, t) in pl.doc.root_tracks.iter().enumerate() {
                 track_num += 1;
-                if status_matches(t) && track_matches_query(pl, "Root", t, &q) {
+                if status_matches(t) && track_matches_query(pl, &pl.name, t, &q) {
                     matching.push(TrackEntry {
                         num: track_num,
                         section_idx: None,
                         item_idx,
-                        sec_name: "Root",
+                        sec_name: &pl.name,
                         track: t,
                     });
                 }
@@ -771,7 +771,7 @@ fn view_visual_tracks<'a>(
                     None if !pl.doc.sections.is_empty() => {
                         (Some(0), pl.doc.sections[0].title.as_str())
                     }
-                    None => (None, "Root"),
+                    None => (None, pl.name.as_str()),
                 };
                 rows = rows.push(insert_gap_slot(state, p, sec_opt, 0, sec_name));
             } else {
@@ -1005,6 +1005,29 @@ fn track_uploader<'a>(pl: &'a super::LoadedPlaylist, t: &'a crate::markdown::Tra
     } else {
         pl.uploaders.get(&t.id).map(String::as_str).unwrap_or("")
     }
+}
+
+fn track_channel_url(pl: &super::LoadedPlaylist, video_id: &str, uploader: &str) -> String {
+    if let Some(cid) = pl
+        .cached_tracks
+        .iter()
+        .find(|t| t.id == video_id)
+        .map(|t| t.channel_id.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return format!("https://www.youtube.com/channel/{cid}");
+    }
+    let mut encoded = String::with_capacity(uploader.len());
+    for b in uploader.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(b as char);
+        } else if b == b' ' {
+            encoded.push('+');
+        } else {
+            encoded.push_str(&format!("%{b:02X}"));
+        }
+    }
+    format!("https://www.youtube.com/results?search_query={encoded}&sp=EgIQAg%3D%3D")
 }
 
 fn track_matches_query(
@@ -1320,7 +1343,7 @@ fn view_compact_track_row<'a>(
         .unwrap_or_else(|| "--:--".to_string());
     let uploader = track_uploader(pl, t);
     let sub = if uploader.is_empty() {
-        dur
+        dur.clone()
     } else {
         format!("{uploader} · {dur}")
     };
@@ -1360,6 +1383,11 @@ fn view_compact_track_row<'a>(
         }
     };
 
+    let m3u8_sec = if entry.section_idx.is_none() {
+        "Root".to_string()
+    } else {
+        entry.sec_name.to_string()
+    };
     let status_item = view_status_pill(state, p, pl, t);
     let sec_folder_btn = button(
         container(super::tint_svg(&state.icons.folder, 11.0, p.muted))
@@ -1371,12 +1399,31 @@ fn view_compact_track_row<'a>(
     .width(22)
     .height(22)
     .padding(0)
-    .on_press(Message::OpenSectionM3u8(entry.sec_name.to_string()))
+    .on_press(Message::OpenSectionM3u8(m3u8_sec))
     .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered)));
 
     let is_pending = !state.downloaded_ids.contains(&t.id) && !is_track_unavailable(pl, t);
     let is_hovered = state.hovered_grid_track.as_deref() == Some(t.id.as_str());
     let track_url = format!("https://youtu.be/{}", t.id);
+
+    let sub_el: Element<'_, Message> = if uploader.is_empty() {
+        ellipsis_text(sub, 11.0, p.muted)
+    } else {
+        let channel_url = track_channel_url(pl, &t.id, uploader);
+        let up_btn = button(text(uploader).size(11.0).wrapping(text::Wrapping::None))
+            .padding(0)
+            .on_press(Message::OpenUrl(channel_url))
+            .style(move |_, s| style::link_text_button(p, matches!(s, button::Status::Hovered)));
+        row![
+            container(up_btn).clip(true),
+            text(format!(" · {dur}"))
+                .size(11.0)
+                .color(p.muted)
+                .wrapping(text::Wrapping::None),
+        ]
+        .align_y(Vertical::Center)
+        .into()
+    };
 
     let mut card_row = row![
         side_line,
@@ -1390,7 +1437,7 @@ fn view_compact_track_row<'a>(
         container(
             column![
                 ellipsis_text(raw_title, 13.0, p.text),
-                ellipsis_text(sub, 11.0, p.muted),
+                sub_el,
             ]
             .spacing(1),
         )
@@ -1663,6 +1710,29 @@ fn view_grid_track_card<'a>(
 
     let raw_title = display_track_title(pl, t);
 
+    let sub_el: Element<'_, Message> = if uploader.is_empty() {
+        ellipsis_text(sub, 11.0, p.muted)
+    } else {
+        let channel_url = track_channel_url(pl, &t.id, uploader);
+        let up_btn = button(text(uploader).size(11.0).wrapping(text::Wrapping::None))
+            .padding(0)
+            .on_press(Message::OpenUrl(channel_url))
+            .style(move |_, s| style::link_text_button(p, matches!(s, button::Status::Hovered)));
+        row![
+            text(format!("{} · ", entry.num))
+                .size(11.0)
+                .color(p.muted)
+                .wrapping(text::Wrapping::None),
+            container(up_btn).clip(true),
+            text(format!(" · {dur}"))
+                .size(11.0)
+                .color(p.muted)
+                .wrapping(text::Wrapping::None),
+        ]
+        .align_y(Vertical::Center)
+        .into()
+    };
+
     let mut card_col = Column::new().spacing(3);
     card_col = card_col
         .push(thumb)
@@ -1673,7 +1743,7 @@ fn view_grid_track_card<'a>(
                 .clip(true),
         )
         .push(
-            container(ellipsis_text(sub, 11.0, p.muted))
+            container(sub_el)
                 .width(Length::Fill)
                 .height(15)
                 .clip(true),
@@ -1694,6 +1764,11 @@ fn view_grid_track_card<'a>(
 
     let card_body = container(card_col).width(Length::Fill);
 
+    let m3u8_sec = if entry.section_idx.is_none() {
+        "Root".to_string()
+    } else {
+        entry.sec_name.to_string()
+    };
     let status_item = view_status_pill(state, p, pl, t);
     let sec_folder_btn = button(
         container(super::tint_svg(&state.icons.folder, 11.0, p.muted))
@@ -1705,7 +1780,7 @@ fn view_grid_track_card<'a>(
     .width(22)
     .height(22)
     .padding(0)
-    .on_press(Message::OpenSectionM3u8(entry.sec_name.to_string()))
+    .on_press(Message::OpenSectionM3u8(m3u8_sec))
     .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered)));
 
     let sec_label_el = container(ellipsis_text(entry.sec_name, 10.5, p.dim))

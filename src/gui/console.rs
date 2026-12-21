@@ -185,27 +185,47 @@ pub(super) fn drain_live_logs(state: &mut AppState) -> Task<Message> {
     Task::batch([scroll, meta_task])
 }
 
-pub(super) fn open_console_window(state: &mut AppState) -> Task<Message> {
-    open_console_window_at(state, None)
+pub(super) fn docked_console_size(state: &AppState) -> (f32, f32) {
+    let border_gap = if state.gui_cfg.show_pane_borders { 6.0 } else { 0.0 };
+    let w = (state.window_width - state.rail_width - border_gap).max(420.0);
+    let h = state.console_height.max(220.0);
+    (w, h)
 }
 
-pub(super) fn open_console_window_at(state: &mut AppState, pos: Option<Point>) -> Task<Message> {
+pub(super) fn open_console_window(state: &mut AppState) -> Task<Message> {
+    let size = if state.console_restored_size.0 >= 420.0 && state.console_restored_size.1 >= 220.0 {
+        state.console_restored_size
+    } else {
+        docked_console_size(state)
+    };
+    open_console_window_at(state, None, Some(size))
+}
+
+pub(super) fn open_console_window_at(
+    state: &mut AppState,
+    pos: Option<Point>,
+    size: Option<(f32, f32)>,
+) -> Task<Message> {
     if let Some(id) = state.console_window {
         return Task::batch([window::minimize(id, false), window::gain_focus(id)]);
     }
+    let (win_w, win_h) = size.unwrap_or_else(|| docked_console_size(state));
+    let win_w = win_w.max(420.0);
+    let win_h = win_h.max(220.0);
     let position = match pos {
         Some(pt) => window::Position::Specific(pt),
         None => window::Position::Centered,
     };
     let (id, open_task) = window::open(window::Settings {
-        size: iced::Size::new(760.0, 420.0),
+        size: iced::Size::new(win_w, win_h),
         min_size: Some(iced::Size::new(420.0, 220.0)),
         position,
         decorations: false,
         ..Default::default()
     });
     state.console_window = Some(id);
-    state.console_win_width = 760.0;
+    state.console_win_width = win_w;
+    state.console_restored_size = (win_w, win_h);
     state.console_snap_hover = false;
     let style_task = open_task.then(move |_| window::raw_id::<u64>(id).map(Message::ApplyWindowStyle));
     Task::batch([style_task, operation::snap_to_end(state.console_id.clone())])

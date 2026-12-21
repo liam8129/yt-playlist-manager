@@ -28,6 +28,7 @@ struct RemotePlaylist {
     remote_count: Option<usize>,
     tracks: Vec<RemoteTrack>,
     durations: HashMap<String, Option<u64>>,
+    channel_ids: HashMap<String, String>,
 }
 
 /// Progress event streamed from `sync` to callers like the GUI console.
@@ -690,6 +691,11 @@ fn prepare_remote_sync(
     for (id, dur) in remote.durations {
         if let Some(entry) = track_cache.find_mut(&id) {
             entry.duration = dur;
+        }
+    }
+    for (id, cid) in remote.channel_ids {
+        if let Some(entry) = track_cache.find_mut(&id) {
+            entry.channel_id = cid;
         }
     }
     restore_cached_titles(&mut doc, &track_cache);
@@ -1691,6 +1697,7 @@ fn parse_ytdlp_playlist_json(raw: &str, fallback_url: &str) -> Result<RemotePlay
 
     let mut tracks = Vec::new();
     let mut durations = HashMap::new();
+    let mut channel_ids = HashMap::new();
     if let Some(entries) = val.get("entries").and_then(|v| v.as_array()) {
         for item in entries {
             let Some(vid) = item.get("id").and_then(|v| v.as_str()) else {
@@ -1720,6 +1727,14 @@ fn parse_ytdlp_playlist_json(raw: &str, fallback_url: &str) -> Result<RemotePlay
                 .get("duration")
                 .and_then(|v| v.as_f64())
                 .map(|d| d.max(0.0).round() as u64);
+            if let Some(cid) = item
+                .get("channel_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                channel_ids.insert(vid.to_string(), cid.to_string());
+            }
 
             durations.insert(vid.to_string(), dur);
             tracks.push(RemoteTrack {
@@ -1740,6 +1755,7 @@ fn parse_ytdlp_playlist_json(raw: &str, fallback_url: &str) -> Result<RemotePlay
         remote_count,
         tracks,
         durations,
+        channel_ids,
     })
 }
 
@@ -2075,7 +2091,7 @@ mod tests {
             "channel": "Sample Creator",
             "channel_url": "https://example.com/@sample",
             "entries": [
-                {"id": "test_vid_001", "title": "First Track", "uploader": "Artist A", "duration": 185.4},
+                {"id": "test_vid_001", "title": "First Track", "uploader": "Artist A", "channel_id": "UC_TEST_01", "duration": 185.4},
                 {"id": "test_vid_002", "title": "[Private video]", "uploader": null},
                 {"id": "test_vid_003", "title": null, "uploader": null},
                 {"id": "test_vid_004", "title": "Second Track", "channel": "Artist B", "duration": 92.0}
@@ -2092,6 +2108,7 @@ mod tests {
         assert_eq!(parsed.tracks[2].title, "Private video");
         assert_eq!(parsed.tracks[3].uploader, "Artist B");
         assert_eq!(parsed.durations["test_vid_001"], Some(185));
+        assert_eq!(parsed.channel_ids.get("test_vid_001").map(String::as_str), Some("UC_TEST_01"));
     }
 
     #[test]
@@ -2157,6 +2174,7 @@ mod tests {
                 uploader: "Artist A".to_string(),
             }],
             durations: HashMap::new(),
+            channel_ids: HashMap::new(),
         };
 
         let err = sync_with_remote(
