@@ -659,7 +659,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                 cat_btn(SettingsTab::Dependencies, &state.icons.dependencies, "Dependencies"),
                 cat_btn(SettingsTab::Sync, &state.icons.cloud_download, "Sync & Downloads"),
                 cat_btn(SettingsTab::Paths, &state.icons.folder, "Paths & Tools"),
-                cat_btn(SettingsTab::Appearance, &state.icons.customization, "Appearance"),
+                cat_btn(SettingsTab::Appearance, &state.icons.customization, "Personalization"),
                 cat_btn(SettingsTab::Shortcuts, &state.icons.keybinds, "Shortcuts"),
             ]
             .spacing(3),
