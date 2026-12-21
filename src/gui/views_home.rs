@@ -197,13 +197,21 @@ fn view_home_playlist_card<'a>(
 
     let mut meta = Column::new()
         .push(thumb)
-        .push(text(&pl.name).size(13.5).color(p.text))
         .push(
-            text(format!("{total} tracks · {downloaded} downloaded"))
-                .size(11.5)
-                .color(p.muted),
+            container(super::views_tracks::ellipsis_text(&pl.name, 13.5, p.text))
+                .width(224)
+                .clip(true),
         )
-        .spacing(6);
+        .push(
+            container(super::views_tracks::ellipsis_text(
+                format!("{total} tracks · {downloaded} downloaded"),
+                11.5,
+                p.muted,
+            ))
+            .width(224)
+            .clip(true),
+        )
+        .spacing(4);
 
     let owner_clean = pl.owner_name.trim();
     if !owner_clean.is_empty() {
@@ -217,8 +225,12 @@ fn view_home_playlist_card<'a>(
                     .content_fit(ContentFit::Cover),
             );
         }
-        owner_row = owner_row.push(text(owner_clean).size(11).color(p.dim));
-        meta = meta.push(owner_row);
+        owner_row = owner_row.push(
+            container(super::views_tracks::ellipsis_text(owner_clean, 11.0, p.dim))
+                .width(Length::Fill)
+                .clip(true),
+        );
+        meta = meta.push(container(owner_row).width(224));
     }
 
     button(meta)
@@ -266,21 +278,21 @@ fn view_home_section_card<'a>(
             .into(),
     };
 
-    let title_shown = super::views_tracks::truncate_title(&sec.title, 22);
-    let sub_shown = super::views_tracks::truncate_title(&format!("{downloaded}/{total} · {}", pl.name), 25);
     let meta = Column::new()
         .push(thumb)
         .push(
-            text(title_shown)
-                .size(12.5)
-                .color(p.text)
-                .wrapping(text::Wrapping::None),
+            container(super::views_tracks::ellipsis_text(&sec.title, 12.5, p.text))
+                .width(160)
+                .clip(true),
         )
         .push(
-            text(sub_shown)
-                .size(11)
-                .color(p.muted)
-                .wrapping(text::Wrapping::None),
+            container(super::views_tracks::ellipsis_text(
+                format!("{downloaded}/{total} · {}", pl.name),
+                11.0,
+                p.muted,
+            ))
+            .width(160)
+            .clip(true),
         )
         .spacing(4);
 
