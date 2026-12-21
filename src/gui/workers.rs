@@ -1,0 +1,478 @@
+//! Background loaders, thumbnail decoding, sync/update task launchers, and font lookup.
+
+use super::actions::clean_failure_reason;
+use super::console::push_log;
+use super::state::{AppState, LoadedPlaylist, Message, NavPage};
+use crate::cache;
+use crate::config::{self, Config, sanitize_name};
+use crate::markdown;
+use crate::push;
+use crate::sync;
+use crate::tools;
+use iced::widget::image;
+use iced::{Font, Task};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::Instant;
+
+pub(super) fn start_ytdlp_update(state: &mut AppState) -> Task<Message> {
+    if state.tool_report.ytdlp.is_none() || state.busy || state.updating_ytdlp {
+        return Task::none();
+    }
+    state.updating_ytdlp = true;
+    state.next_ytdlp_check_at = Instant::now() + tools::YTDLP_UPDATE_INTERVAL;
+    let scroll = push_log(state, "Checking for yt-dlp updates...");
+    let home = state.home.clone();
+    let cfg = state.cfg.clone();
+    let work = bg_task(
+        move || tools::update_ytdlp(&home, &cfg),
+        Message::YtdlpUpdateFinished,
+    );
+    Task::batch([scroll, work])
+}
+
+pub(super) fn start_sync_task(state: &mut AppState, target: Option<String>) -> Task<Message> {
+    if state.updating_ytdlp {
+        state.pending_sync = Some(target);
+        return Task::none();
+    }
+    if state.busy {
+        return Task::none();
+    }
+    state.busy = true;
+    let scroll = push_log(
+        state,
+        format!("Syncing {}...", target.as_deref().unwrap_or("all playlists")),
+    );
+    let (tx, rx) = mpsc::channel();
+    state.live_log_rx = Some(rx);
+    let cancel = Arc::new(AtomicBool::new(false));
+    state.sync_cancel = Some(cancel.clone());
+
+    let home = state.home.clone();
+    let cfg = state.cfg.clone();
+    let work = bg_task(
+        move || sync::sync_all_with_logs(&home, &cfg, target.as_deref(), Some(&tx), Some(&cancel)),
+        Message::SyncFinished,
+    );
+    Task::batch([scroll, work])
+}
+
+pub(super) fn snapshot_preview_for_active(state: &AppState) -> Option<push::PushPreview> {
+    let pl = state.playlists.get(state.active_pl)?;
+    if pl.cached_tracks.iter().all(|t| t.archived) {
+        return None;
+    }
+    Some(push::preview_from_snapshot(
+        &pl.name,
+        &pl.cached_tracks,
+        &pl.doc,
+    ))
+}
+
+pub(super) fn start_push_preview(state: &mut AppState) -> Task<Message> {
+    if state.updating_ytdlp || state.push_executing {
+        return Task::none();
+    }
+    let Some(target) = state.playlists.get(state.active_pl).map(|p| p.name.clone()) else {
+        return Task::none();
+    };
+    let scroll = push_log(state, format!("Checking remote diff for '{target}'..."));
+    let home = state.home.clone();
+    let cfg = state.cfg.clone();
+    let work = bg_task(
+        move || push::preview(&home, &cfg, &target),
+        Message::PushPreviewFinished,
+    );
+    Task::batch([scroll, work])
+}
+
+pub(super) fn load_workspace_data(
+    home: &Path,
+    cfg: &Config,
+) -> (Vec<LoadedPlaylist>, HashSet<String>) {
+    let mut manifest = cache::load_manifest(home);
+    let downloads_root = config::resolve_path(home, &cfg.downloads_dir);
+    let mut downloaded_ids = HashSet::new();
+    for (id, rel) in &manifest.tracks {
+        if downloads_root.join(rel).is_file() {
+            downloaded_ids.insert(id.clone());
+        }
+    }
+    // Also scan downloads_root on disk so partially completed syncs still register all finished files.
+    let scanned = sync::scan_downloaded_files(&downloads_root);
+    let mut manifest_dirty = false;
+    for (id, rel) in scanned {
+        downloaded_ids.insert(id.clone());
+        if !manifest.tracks.contains_key(&id) {
+            manifest.tracks.insert(id.clone(), rel);
+            manifest.failed.remove(&id);
+            manifest_dirty = true;
+        }
+    }
+    if manifest_dirty {
+        let _ = cache::save_manifest(home, &manifest);
+    }
+
+    let mut playlists = Vec::new();
+    for pl in &cfg.playlists {
+        let md_path = config::resolve_playlist_md_path(home, cfg, pl);
+        let file_missing = !md_path.is_file();
+        let raw_md = if file_missing {
+            String::new()
+        } else {
+            fs::read_to_string(&md_path).unwrap_or_default()
+        };
+        let doc = markdown::parse(&raw_md, &pl.name, &pl.url);
+        let tc = cache::load_track_cache(home, &pl.name);
+        let durations: HashMap<String, Option<u64>> = tc
+            .tracks
+            .iter()
+            .map(|v| (v.id.clone(), v.duration))
+            .collect();
+        let uploaders: HashMap<String, String> = tc
+            .tracks
+            .iter()
+            .filter(|v| !v.uploader.trim().is_empty())
+            .map(|v| (v.id.clone(), v.uploader.clone()))
+            .collect();
+        let mut unavailable_ids: HashSet<String> = tc
+            .tracks
+            .iter()
+            .filter(|v| v.unavailable)
+            .map(|v| v.id.clone())
+            .collect();
+        let mut failed_reasons = HashMap::new();
+        for (id, err) in &manifest.failed {
+            if !downloaded_ids.contains(id) {
+                if sync::is_unavailable_error(err) {
+                    unavailable_ids.insert(id.clone());
+                }
+                let cleaned = clean_failure_reason(err);
+                if !cleaned.is_empty() {
+                    failed_reasons.insert(id.clone(), cleaned);
+                }
+            }
+        }
+        let cached_titles: HashMap<String, String> = tc
+            .tracks
+            .iter()
+            .filter(|v| {
+                !v.title.trim().is_empty() && !sync::is_unavailable_title(&v.title)
+            })
+            .map(|v| (v.id.clone(), v.title.clone()))
+            .collect();
+
+        let (cover_handle, cover_size) = read_cached_image(home, &tc.cover_file, (320, 180));
+        playlists.push(LoadedPlaylist {
+            name: pl.name.clone(),
+            url: pl.url.clone(),
+            md_path,
+            file_missing,
+            owner_name: tc.owner_name,
+            owner_url: tc.owner_url,
+            avatar_handle: read_cached_image(home, &tc.avatar_file, (64, 64)).0,
+            cover_handle,
+            cover_size,
+            remote_count: tc.remote_count,
+            doc,
+            raw_md,
+            durations,
+            uploaders,
+            unavailable_ids,
+            cached_titles,
+            failed_reasons,
+            cached_tracks: tc.tracks,
+        });
+    }
+
+    (playlists, downloaded_ids)
+}
+
+pub(super) fn spawn_cached_thumbs_decode(state: &mut AppState) -> Task<Message> {
+    if state.thumbs_decoding {
+        return Task::none();
+    }
+    const BATCH_LIMIT: usize = 24;
+
+    let mut ordered_ids: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_candidate = |id: &str| {
+        if !state.track_thumbs.contains_key(id)
+            && !state.attempted_disk_thumbs.contains(id)
+            && seen.insert(id.to_string())
+        {
+            ordered_ids.push(id.to_string());
+        }
+    };
+
+    if state.page == NavPage::PlaylistsHome {
+        // Home only needs 1 thumbnail per section card rather than full playlist backlogs.
+        for pl in &state.playlists {
+            for sec in &pl.doc.sections {
+                if let Some(first) = sec.tracks.first() {
+                    if !pl.unavailable_ids.contains(&first.id) {
+                        push_candidate(&first.id);
+                    }
+                }
+            }
+        }
+    } else if let Some(pl) = state.playlists.get(state.active_pl) {
+        if let Some(sec_idx) = state.active_section {
+            if let Some(sec) = pl.doc.sections.get(sec_idx) {
+                for t in &sec.tracks {
+                    if !pl.unavailable_ids.contains(&t.id) {
+                        push_candidate(&t.id);
+                    }
+                }
+            }
+        }
+        let all = pl.doc.all_tracks();
+        // Prioritize tracks around the current scroll offset so visible cards paint first.
+        let approx_start = ((state.tracks_scroll_y / 62.0) as usize).min(all.len());
+        for t in all.iter().skip(approx_start).chain(all.iter().take(approx_start)) {
+            if !pl.unavailable_ids.contains(&t.id) {
+                push_candidate(&t.id);
+            }
+        }
+    }
+
+    if ordered_ids.is_empty() {
+        return Task::none();
+    }
+    let more = ordered_ids.len() > BATCH_LIMIT;
+    let batch_ids: Vec<String> = ordered_ids.into_iter().take(BATCH_LIMIT).collect();
+    for id in &batch_ids {
+        state.attempted_disk_thumbs.insert(id.clone());
+    }
+    state.thumbs_decoding = true;
+
+    let pl_idx = state.active_pl;
+    let home = state.home.clone();
+    bg_task(
+        move || {
+            let mut decoded = Vec::new();
+            for id in batch_ids {
+                let path = home
+                    .join("cache")
+                    .join("thumbs")
+                    .join(format!("{}.jpg", sanitize_name(&id)));
+                if let Ok(bytes) = fs::read(path) {
+                    if let Some((w, h, rgba)) = decode_track_rgba(&bytes) {
+                        decoded.push((id, w, h, rgba));
+                    }
+                }
+            }
+            (pl_idx, decoded, more)
+        },
+        |(pl_idx, items, more)| Message::CachedThumbsReady {
+            pl_idx,
+            items,
+            more,
+        },
+    )
+}
+
+/// Decodes and crops 4:3 letterbox bars while keeping native sharpness (up to 240x135).
+pub(super) fn decode_track_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut img = ::image::load_from_memory(bytes).ok()?;
+    let (w, h) = (img.width(), img.height());
+    if w >= 4 && h >= 4 && w * 3 == h * 4 {
+        let crop_h = (h * 3) / 4;
+        let y = (h - crop_h) / 2;
+        img = img.crop_imm(0, y, w, crop_h);
+    }
+    if img.width() > 240 || img.height() > 135 {
+        img = img.resize(240, 135, ::image::imageops::FilterType::CatmullRom);
+    }
+    let rgba = img.to_rgba8();
+    Some((rgba.width(), rgba.height(), rgba.into_raw()))
+}
+
+pub(super) fn read_cached_image(
+    home: &Path,
+    rel: &str,
+    max_size: (u32, u32),
+) -> (Option<image::Handle>, Option<(u32, u32)>) {
+    let trimmed = rel.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    let Ok(bytes) = fs::read(home.join("cache").join(trimmed)) else {
+        return (None, None);
+    };
+    if let Ok(mut img) = ::image::load_from_memory(&bytes) {
+        let dims = (img.width(), img.height());
+        if img.width() > max_size.0 || img.height() > max_size.1 {
+            img = img.resize(max_size.0, max_size.1, ::image::imageops::FilterType::CatmullRom);
+        }
+        let rgba = img.to_rgba8();
+        return (
+            Some(image::Handle::from_rgba(
+                rgba.width(),
+                rgba.height(),
+                rgba.into_raw(),
+            )),
+            Some(dims),
+        );
+    }
+    (Some(image::Handle::from_bytes(bytes)), None)
+}
+
+pub(super) fn bg_task<T, M>(
+    work: impl FnOnce() -> T + Send + 'static,
+    map: impl FnOnce(T) -> M + Send + 'static,
+) -> Task<M>
+where
+    T: Send + 'static,
+    M: Send + 'static,
+{
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    Task::perform(async move { rx.await }, move |res| {
+        map(res.expect("worker thread dropped without sending"))
+    })
+}
+
+pub(super) fn spawn_media_backfill(state: &mut AppState) -> Task<Message> {
+    let cover_task = spawn_missing_covers(state);
+    let thumb_task = spawn_missing_thumbs(state);
+    Task::batch([cover_task, thumb_task])
+}
+
+pub(super) fn spawn_missing_covers(state: &mut AppState) -> Task<Message> {
+    let missing: Vec<_> = state
+        .cfg
+        .playlists
+        .iter()
+        .enumerate()
+        .filter(|(i, cfg_pl)| {
+            !state.attempted_meta.contains(&cfg_pl.name)
+                && state.playlists.get(*i).is_some_and(|p| {
+                    p.cover_handle.is_none()
+                        || p.avatar_handle.is_none()
+                        || p.remote_count.is_none()
+                        || p.owner_url.is_empty()
+                })
+        })
+        .map(|(_, cfg_pl)| cfg_pl.clone())
+        .collect();
+
+    if missing.is_empty() {
+        return Task::none();
+    }
+    for pl in &missing {
+        state.attempted_meta.insert(pl.name.clone());
+    }
+
+    let home = state.home.clone();
+    let cfg = state.cfg.clone();
+    bg_task(
+        move || {
+            let mut any_ok = false;
+            for pl in &missing {
+                if sync::refresh_playlist_images(&home, &cfg, pl).is_ok() {
+                    any_ok = true;
+                }
+            }
+            any_ok
+        },
+        Message::CoversRefreshed,
+    )
+}
+
+pub(super) fn spawn_missing_thumbs(state: &mut AppState) -> Task<Message> {
+    let Some(pl) = state.playlists.get(state.active_pl) else {
+        return Task::none();
+    };
+    let missing_ids: Vec<String> = pl
+        .doc
+        .all_tracks()
+        .into_iter()
+        .map(|t| t.id.clone())
+        .filter(|id| {
+            !state.track_thumbs.contains_key(id)
+                && !state.attempted_thumbs.contains(id)
+                && !pl.unavailable_ids.contains(id)
+        })
+        .take(16)
+        .collect();
+
+    if missing_ids.is_empty() {
+        return Task::none();
+    }
+    for id in &missing_ids {
+        state.attempted_thumbs.insert(id.clone());
+    }
+
+    let home = state.home.clone();
+    bg_task(
+        move || {
+            let mut loaded = Vec::new();
+            for id in missing_ids {
+                if let Some(bytes) = sync::ensure_track_thumb(&home, &id) {
+                    loaded.push((id, bytes));
+                }
+            }
+            loaded
+        },
+        Message::ThumbsLoaded,
+    )
+}
+
+pub(super) fn detect_consolas_font() -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let Some(w) = std::env::var_os("WINDIR") else {
+        return out;
+    };
+    let fonts_dir = PathBuf::from(w).join("Fonts");
+    for name in ["consola.ttf", "consolab.ttf"] {
+        if let Ok(bytes) = fs::read(fonts_dir.join(name)) {
+            out.push(bytes);
+        }
+    }
+    out
+}
+
+pub(super) fn detect_san_francisco_font() -> (Option<Vec<u8>>, Font) {
+    if cfg!(target_os = "macos") {
+        // macOS system font is already San Francisco
+        return (None, Font::DEFAULT);
+    }
+
+    let mut dirs = Vec::new();
+    if let Some(w) = std::env::var_os("WINDIR") {
+        dirs.push(PathBuf::from(w).join("Fonts"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local).join("Microsoft").join("Windows").join("Fonts"));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let h = PathBuf::from(home);
+        dirs.push(h.join(".local/share/fonts"));
+        dirs.push(PathBuf::from("/usr/share/fonts"));
+    }
+
+    for dir in dirs {
+        for name in [
+            "SF-Pro-Text-Regular.otf",
+            "SF-Pro-Display-Regular.otf",
+            "SFProText-Regular.ttf",
+            "SFProDisplay-Regular.ttf",
+        ] {
+            let p = dir.join(name);
+            if let Ok(bytes) = fs::read(p) {
+                return (Some(bytes), Font::with_name("SF Pro Text"));
+            }
+        }
+    }
+
+    (None, Font::DEFAULT)
+}
+

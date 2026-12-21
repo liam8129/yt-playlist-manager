@@ -1,0 +1,318 @@
+//! Settings form, theme colors, console input, dependency install, and network handlers.
+
+use super::actions::*;
+use super::console::*;
+use super::state::*;
+use super::style;
+use super::workers::*;
+use crate::config;
+use crate::tools;
+use iced::widget::operation;
+use iced::{Task, window};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::time::Instant;
+
+pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Message> {
+    match msg {
+        Message::EditInterval(v) => {
+            state.settings.sync_interval = v;
+            persist_settings(state, false)
+        }
+        Message::EditDownloadsDir(v) => {
+            state.settings.downloads_dir = v;
+            let reload = config::resolve_path(
+                &state.home,
+                &normalize_setting_dir(&state.home, &state.settings.downloads_dir, "downloads"),
+            )
+            .is_dir();
+            persist_settings(state, reload)
+        }
+        Message::EditPlaylistsDir(v) => {
+            state.settings.playlists_dir = v;
+            let reload = config::resolve_path(
+                &state.home,
+                &normalize_setting_dir(&state.home, &state.settings.playlists_dir, "playlists"),
+            )
+            .is_dir();
+            persist_settings(state, reload)
+        }
+        Message::EditYtdlp(v) => {
+            state.settings.ytdlp_path = v;
+            persist_settings(state, false)
+        }
+        Message::EditFfmpeg(v) => {
+            state.settings.ffmpeg_path = v;
+            persist_settings(state, false)
+        }
+        Message::EditJsRuntime(v) => {
+            state.settings.js_runtime_path = v;
+            persist_settings(state, false)
+        }
+        Message::SelectSettingsTab(tab) => {
+            state.settings_tab = tab;
+            state.settings_scroll_y = 0.0;
+            operation::scroll_to(
+                state.settings_scroll_id.clone(),
+                iced::widget::scrollable::AbsoluteOffset {
+                    x: Some(0.0),
+                    y: Some(0.0),
+                },
+            )
+        }
+        Message::SettingsSearchChanged(q) => {
+            state.settings_query = q;
+            Task::none()
+        }
+        Message::ConsoleInputChanged(v) => {
+            state.console_input = v;
+            Task::none()
+        }
+        Message::SubmitConsoleCommand => {
+            let raw = std::mem::take(&mut state.console_input);
+            run_console_command(state, &raw)
+        }
+        Message::EditBrowser(v) => {
+            state.settings.cookies_browser = v;
+            persist_settings(state, false)
+        }
+        Message::ToggleArchiveMissing(v) => {
+            state.settings.archive_missing = v;
+            persist_settings(state, false)
+        }
+        Message::ToggleLightMode(v) => {
+            state.settings.light_mode = v;
+            persist_settings(state, false)
+        }
+        Message::TogglePaneBorders(v) => {
+            state.settings.show_pane_borders = v;
+            state.show_pane_borders = v;
+            persist_settings(state, false)
+        }
+        Message::EditConsoleMode(mode) => {
+            let mut close_win = Task::none();
+            state.settings.console_mode = mode.clone();
+            if mode != "in_app" {
+                state.console_open = false;
+            }
+            if mode != "window" {
+                if let Some(cw) = state.console_window.take() {
+                    close_win = window::close(cw);
+                }
+            }
+            let save_task = persist_settings(state, false);
+            Task::batch([close_win, save_task])
+        }
+        Message::EditBgColor(v) => {
+            state.settings.bg_color = v;
+            persist_settings(state, false)
+        }
+        Message::EditSurfaceColor(v) => {
+            state.settings.surface_color = v;
+            persist_settings(state, false)
+        }
+        Message::EditAccentColor(v) => {
+            state.settings.accent_color = v;
+            persist_settings(state, false)
+        }
+        Message::ToggleColorPicker(target) => {
+            state.color_picker_target = if state.color_picker_target == Some(target) {
+                None
+            } else {
+                Some(target)
+            };
+            Task::none()
+        }
+        Message::ColorWheelChanged(target, h, s) => {
+            let cur = color_target_current(state, target);
+            let (_, _, v) = style::rgb_to_hsv(cur);
+            let next = style::hsv_to_rgb(h, s, if v < 0.04 { 0.75 } else { v });
+            set_color_target_hex(state, target, style::format_hex_color(next))
+        }
+        Message::ColorBrightnessChanged(target, v) => {
+            let cur = color_target_current(state, target);
+            let (h, s, _) = style::rgb_to_hsv(cur);
+            let next = style::hsv_to_rgb(h, s, v.clamp(0.0, 1.0));
+            set_color_target_hex(state, target, style::format_hex_color(next))
+        }
+        Message::ResetGuiColors => {
+            state.settings.bg_color.clear();
+            state.settings.surface_color.clear();
+            state.settings.accent_color.clear();
+            persist_settings(state, false)
+        }
+        Message::EditConcurrency(n) => {
+            state.settings.download_concurrency = n.clamp(1, 4);
+            persist_settings(state, false)
+        }
+        Message::InstallRequiredDeps => {
+            if state.installing_deps || state.installing_firefox || state.installing_js_runtime {
+                return Task::none();
+            }
+            state.installing_deps = true;
+            state.deps_error = None;
+            let initial = if state.tool_report.ytdlp.is_none() {
+                "Downloading yt-dlp..."
+            } else {
+                "Downloading ffmpeg..."
+            };
+            state.deps_status = Some(initial.to_string());
+            let (tx, rx) = mpsc::channel();
+            state.deps_log_rx = Some(rx);
+            let scroll = push_highlight(state, initial);
+            let home = state.home.clone();
+            let cfg = state.cfg.clone();
+            let work = bg_task(
+                move || tools::install_required_tools(&home, &cfg, Some(&tx)),
+                Message::InstallDepsFinished,
+            );
+            Task::batch([scroll, work])
+        }
+        Message::InstallDepsFinished(res) => {
+            let drained = drain_live_logs(state);
+            state.deps_log_rx = None;
+            state.installing_deps = false;
+            state.deps_status = None;
+            if res.is_ok() {
+                if state.cfg.ytdlp_path != "yt-dlp"
+                    && tools::find_binary(&state.home, &state.cfg.ytdlp_path).is_none()
+                    && tools::find_binary(&state.home, "yt-dlp").is_some()
+                {
+                    state.cfg.ytdlp_path = "yt-dlp".to_string();
+                }
+                if state.cfg.ffmpeg_path != "ffmpeg"
+                    && tools::find_binary(&state.home, &state.cfg.ffmpeg_path).is_none()
+                    && tools::find_binary(&state.home, "ffmpeg").is_some()
+                {
+                    state.cfg.ffmpeg_path = "ffmpeg".to_string();
+                }
+                let _ = config::save(&state.home, &state.cfg);
+                state.settings = SettingsForm::from_config(&state.home, &state.cfg, &state.gui_cfg);
+            }
+            refresh_tool_state(state);
+            match res {
+                Ok(msg) => {
+                    state.deps_error = None;
+                    let log = push_log_kind(state, msg, style::LogKind::Success);
+                    Task::batch([drained, log])
+                }
+                Err(err) => {
+                    state.deps_error = Some(err.clone());
+                    let log = push_err(state, format!("Dependency install error: {err}"));
+                    Task::batch([drained, log])
+                }
+            }
+        }
+        Message::InstallFirefox => {
+            if state.installing_deps || state.installing_firefox || state.installing_js_runtime {
+                return Task::none();
+            }
+            state.installing_firefox = true;
+            state.deps_error = None;
+            state.deps_status = Some("Downloading Firefox...".to_string());
+            let scroll = push_highlight(state, "Downloading Firefox...");
+            let work = bg_task(tools::install_firefox, Message::InstallFirefoxFinished);
+            Task::batch([scroll, work])
+        }
+        Message::InstallFirefoxFinished(res) => {
+            state.installing_firefox = false;
+            state.deps_status = None;
+            refresh_tool_state(state);
+            match res {
+                Ok(msg) => {
+                    state.deps_error = None;
+                    push_highlight(state, msg)
+                }
+                Err(err) => {
+                    state.deps_error = Some(err.clone());
+                    push_err(state, format!("Firefox install error: {err}"))
+                }
+            }
+        }
+        Message::InstallJsRuntime => {
+            if state.installing_deps || state.installing_firefox || state.installing_js_runtime {
+                return Task::none();
+            }
+            state.installing_js_runtime = true;
+            state.deps_error = None;
+            state.deps_status = Some("Downloading Deno...".to_string());
+            let scroll = push_highlight(state, "Downloading Deno...");
+            let home = state.home.clone();
+            let work = bg_task(
+                move || tools::install_js_runtime(&home, None),
+                Message::InstallJsRuntimeFinished,
+            );
+            Task::batch([scroll, work])
+        }
+        Message::InstallJsRuntimeFinished(res) => {
+            state.installing_js_runtime = false;
+            state.deps_status = None;
+            refresh_tool_state(state);
+            match res {
+                Ok(msg) => {
+                    state.deps_error = None;
+                    push_log_kind(state, msg, style::LogKind::Success)
+                }
+                Err(err) => {
+                    state.deps_error = Some(err.clone());
+                    push_err(state, format!("Deno install error: {err}"))
+                }
+            }
+        }
+        Message::RecheckDeps => {
+            state.deps_error = None;
+            refresh_tool_state(state);
+            let yt = state.tool_report.ytdlp.is_some();
+            let ff = state.tool_report.ffmpeg.is_some();
+            let fx = state.tool_report.firefox.is_some();
+            let js = state
+                .tool_report
+                .js_runtime
+                .as_ref()
+                .map(|(rt, _)| *rt)
+                .unwrap_or("missing");
+            push_log(
+                state,
+                format!("Dependency check - yt-dlp: {yt}, ffmpeg: {ff}, firefox: {fx}, js: {js}"),
+            )
+        }
+        Message::DismissDepsPrompt => {
+            state.deps_prompt_dismissed = true;
+            Task::none()
+        }
+        Message::NetStatusChecked(is_online) => {
+            state.checking_net = false;
+            state.last_net_check_at = Instant::now();
+            if state.online && !is_online {
+                state.online = false;
+                if state.busy {
+                    if let Some(cancel) = &state.sync_cancel {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+                push_err(state, "Internet connection lost - waiting to reconnect...")
+            } else if !state.online && is_online {
+                state.online = true;
+                let msg = push_highlight(state, "Internet connection restored - restarting sync from start");
+                if state.daemon_running && !state.cfg.playlists.is_empty() {
+                    if !state.busy && !state.updating_ytdlp {
+                        Task::batch([msg, start_sync_task(state, None)])
+                    } else {
+                        state.pending_sync = Some(None);
+                        msg
+                    }
+                } else {
+                    msg
+                }
+            } else {
+                Task::none()
+            }
+        }
+        Message::OpenUrl(url) => {
+            state.context_menu = None;
+            tools::open_url(&url);
+            Task::none()
+        }
+        _ => unreachable!("routed by update.rs"),
+    }
+}

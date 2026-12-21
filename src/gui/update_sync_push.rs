@@ -1,0 +1,460 @@
+//! Sync, daemon pause/resume, file actions, undo/redo, and push review handlers.
+
+use super::actions::*;
+use super::console::*;
+use super::state::*;
+use super::style;
+use super::workers::*;
+use crate::cache;
+use crate::config;
+use crate::daemon;
+use crate::markdown;
+use crate::push;
+use crate::sync;
+use crate::tools;
+use iced::Task;
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Message> {
+    match msg {
+        Message::RunSync => {
+            state.moving_track = None;
+            start_sync_task(
+                state,
+                state.playlists.get(state.active_pl).map(|p| p.name.clone()),
+            )
+        }
+        Message::SyncFinished(res) => {
+            state.busy = false;
+            let drain = drain_live_logs(state);
+            state.live_log_rx = None;
+            state.sync_cancel = None;
+            let mins = state
+                .cfg
+                .sync_interval_minutes
+                .max(config::MIN_SYNC_INTERVAL_MINUTES);
+            state.next_sync_at = Instant::now() + Duration::from_secs(mins * 60);
+            let done_task = match res {
+                Ok(_) => {
+                    reload_all(state);
+                    sync_raw_editor_if_visible(state);
+                    let finish_note = if state.daemon_running {
+                        format!("Sync finished - next automatic sync in {mins}m")
+                    } else {
+                        "Sync finished - automatic sync paused".to_string()
+                    };
+                    let summary_log = push_highlight(state, finish_note);
+                    Task::batch([
+                        drain,
+                        summary_log,
+                        spawn_cached_thumbs_decode(state),
+                        spawn_media_backfill(state),
+                    ])
+                }
+                Err(err) => {
+                    reload_all(state);
+                    let e = push_err(state, format!("Sync error: {err}"));
+                    Task::batch([drain, e])
+                }
+            };
+            if let Some(target) = state
+                .pending_sync
+                .take()
+                .filter(|_| state.daemon_running && !state.updating_ytdlp)
+            {
+                Task::batch([done_task, start_sync_task(state, target)])
+            } else {
+                done_task
+            }
+        }
+        Message::YtdlpUpdateFinished(res) => {
+            state.updating_ytdlp = false;
+            state.next_ytdlp_check_at = Instant::now() + tools::YTDLP_UPDATE_INTERVAL;
+            refresh_tool_state(state);
+            let log_task = match res {
+                Ok(msg) => push_highlight(state, msg),
+                Err(err) => push_err(state, format!("yt-dlp update check failed: {err}")),
+            };
+            if let Some(target) = state.pending_sync.take() {
+                Task::batch([log_task, start_sync_task(state, target)])
+            } else {
+                log_task
+            }
+        }
+        Message::ToggleDaemon => {
+            state.moving_track = None;
+            state.daemon_running = !state.daemon_running;
+            let _ = daemon::set_paused(&state.home, !state.daemon_running);
+            if state.daemon_running {
+                let mins = state
+                    .cfg
+                    .sync_interval_minutes
+                    .max(config::MIN_SYNC_INTERVAL_MINUTES);
+                state.next_sync_at = Instant::now() + Duration::from_secs(mins * 60);
+                let msg = push_highlight(state, "Background daemon resumed");
+                if !state.busy && !state.updating_ytdlp && !state.cfg.playlists.is_empty() {
+                    Task::batch([msg, start_sync_task(state, None)])
+                } else {
+                    if !state.cfg.playlists.is_empty() {
+                        state.pending_sync = Some(None);
+                    }
+                    msg
+                }
+            } else {
+                state.pending_sync = None;
+                if let Some(cancel) = &state.sync_cancel {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                if state.busy {
+                    push_log(state, "Pausing active download and background daemon...")
+                } else {
+                    push_log(state, "Background daemon paused")
+                }
+            }
+        }
+        Message::Tick => {
+            refresh_active_file_missing(state);
+            let mut task = drain_live_logs(state);
+            let now = Instant::now();
+            if state.pending_scroll_restore && !state.boot_loading {
+                state.pending_scroll_restore = false;
+                task = Task::batch([task, restore_scroll_tasks(state)]);
+            }
+            if state.gui_state_dirty && now.duration_since(state.last_gui_save_at) >= Duration::from_secs(1) {
+                flush_gui_state(state);
+            }
+            let net_interval = if state.busy || !state.online {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_secs(15)
+            };
+            if !state.checking_net && now.duration_since(state.last_net_check_at) >= net_interval {
+                state.checking_net = true;
+                task = Task::batch([task, bg_task(sync::has_internet, Message::NetStatusChecked)]);
+            }
+            if !state.boot_loading
+                && state.daemon_running
+                && state.online
+                && !state.busy
+                && !state.updating_ytdlp
+                && !state.installing_deps
+                && state.missing_tools.is_empty()
+            {
+                if now >= state.next_ytdlp_check_at {
+                    task = Task::batch([task, start_ytdlp_update(state)]);
+                } else if !state.cfg.playlists.is_empty() && now >= state.next_sync_at {
+                    task = Task::batch([task, start_sync_task(state, None)]);
+                }
+            }
+            task
+        }
+        Message::AiOrganizeNotice => {
+            state.moving_track = None;
+            push_log(
+                state,
+                "AI Organize is disabled in v2 until sorting & tagging are validated separately.",
+            )
+        }
+        Message::PickPlaylistFile => {
+            if state.picking_file {
+                return Task::none();
+            }
+            state.moving_track = None;
+            let pl_idx = state.active_pl;
+            let Some(pl) = state.playlists.get(pl_idx) else {
+                return Task::none();
+            };
+            state.picking_file = true;
+            let init_dir = pl
+                .md_path
+                .parent()
+                .filter(|p| p.is_dir())
+                .map(Path::to_path_buf)
+                .or_else(|| {
+                    let pd = config::resolve_path(&state.home, &state.cfg.playlists_dir);
+                    pd.is_dir().then_some(pd)
+                });
+            let title = format!("Choose playlist .md file for {}", pl.name);
+            let hint_msg = format!("Choose the .md file path for '{}' in File Explorer...", pl.name);
+            let scroll = push_log(state, hint_msg);
+            let work = bg_task(
+                move || tools::pick_markdown_file(init_dir.as_deref(), &title),
+                move |picked| Message::PlaylistFilePicked(pl_idx, picked),
+            );
+            Task::batch([scroll, work])
+        }
+        Message::PlaylistFilePicked(pl_idx, maybe_path) => {
+            state.picking_file = false;
+            let Some(chosen) = maybe_path else {
+                return Task::none();
+            };
+            let playlists_root = config::resolve_path(&state.home, &state.cfg.playlists_dir);
+            let rel_or_abs = if chosen.parent() == Some(playlists_root.as_path()) {
+                chosen
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| chosen.display().to_string())
+            } else {
+                chosen.display().to_string()
+            };
+            if let Some(cfg_pl) = state.cfg.playlists.get_mut(pl_idx) {
+                cfg_pl.md_file = rel_or_abs;
+            }
+            if let Err(err) = config::save(&state.home, &state.cfg) {
+                return push_err(state, format!("Failed saving config.toml: {err}"));
+            }
+            reload_all(state);
+            if pl_idx == state.active_pl {
+                sync_raw_editor_if_visible(state);
+            }
+            let shown = chosen.display().to_string();
+            Task::batch([
+                push_highlight(state, format!("Updated .md file location: {shown}")),
+                spawn_cached_thumbs_decode(state),
+            ])
+        }
+        Message::OpenPath(path) => {
+            let resolved = config::resolve_path(&state.home, &path);
+            let _ = fs::create_dir_all(&resolved);
+            tools::reveal_in_explorer(&resolved);
+            let shown = resolved.display().to_string();
+            push_log(state, format!("Opened folder: {shown}"))
+        }
+        Message::OpenToolPath(configured) => {
+            let target = tools::find_binary(&state.home, &configured)
+                .unwrap_or_else(|| state.home.join("tools"));
+            if target == state.home.join("tools") {
+                let _ = fs::create_dir_all(&target);
+            }
+            tools::reveal_in_explorer(&target);
+            let shown = target.display().to_string();
+            push_log(state, format!("Opened tool location: {shown}"))
+        }
+        Message::OpenSectionM3u8(sec_name) => {
+            let Some(pl) = state.playlists.get(state.active_pl) else {
+                return Task::none();
+            };
+            let downloads_root = config::resolve_path(&state.home, &state.cfg.downloads_dir);
+            let playlist_dl_dir = downloads_root.join(config::sanitize_name(&pl.name));
+            let m3u8_path =
+                markdown::section_m3u8_path(&playlist_dl_dir, &pl.doc.title, &sec_name);
+            if !m3u8_path.is_file() {
+                let manifest = cache::load_manifest(&state.home);
+                let mut dl_map = HashMap::new();
+                for t in pl.doc.all_tracks() {
+                    if let Some(rel) = manifest.tracks.get(&t.id) {
+                        let full = downloads_root.join(rel);
+                        if full.is_file() {
+                            dl_map.insert(t.id.clone(), full);
+                        }
+                    }
+                }
+                if !dl_map.is_empty() {
+                    let _ = markdown::write_m3u8_files(&pl.doc, &playlist_dl_dir, &dl_map);
+                }
+            }
+            if m3u8_path.is_file() {
+                tools::reveal_in_explorer(&m3u8_path);
+                let shown = m3u8_path.display().to_string();
+                push_log(state, format!("Opened section .m3u8: {shown}"))
+            } else {
+                let _ = fs::create_dir_all(&playlist_dl_dir);
+                tools::reveal_in_explorer(&playlist_dl_dir);
+                push_log(
+                    state,
+                    format!("Opened playlist folder (.m3u8 not created yet for '{sec_name}')"),
+                )
+            }
+        }
+        Message::ToggleSections => {
+            state.moving_track = None;
+            state.sections_open = !state.sections_open;
+            state.gui_state_dirty = true;
+            Task::none()
+        }
+        Message::ToggleTools => {
+            state.moving_track = None;
+            state.tools_open = !state.tools_open;
+            state.gui_state_dirty = true;
+            Task::none()
+        }
+        Message::PushDiffAction(action) => {
+            if !action.is_edit() {
+                state.push_diff_editor.perform(action);
+            }
+            Task::none()
+        }
+        Message::VisualUndo => {
+            if state.page == NavPage::PlaylistDetail
+                && state.mode == ViewMode::Visual
+                && state.push_modal.is_none()
+            {
+                apply_visual_history(state, false)
+            } else {
+                Task::none()
+            }
+        }
+        Message::VisualRedo => {
+            if state.page == NavPage::PlaylistDetail
+                && state.mode == ViewMode::Visual
+                && state.push_modal.is_none()
+            {
+                apply_visual_history(state, true)
+            } else {
+                Task::none()
+            }
+        }
+        Message::OpenPushModal => {
+            if state.push_modal.is_some() {
+                state.push_modal = None;
+                return Task::none();
+            }
+            let Some(pl) = state.playlists.get(state.active_pl) else {
+                return Task::none();
+            };
+            let pl_name = pl.name.clone();
+            let needs_live =
+                !state.push_executing && pl.cached_tracks.iter().all(|t| t.archived) && !state.updating_ytdlp;
+            let running = state.push_executing;
+            let existing = state
+                .push_preview
+                .as_ref()
+                .filter(|pr| pr.playlist == pl_name)
+                .cloned()
+                .or_else(|| snapshot_preview_for_active(state));
+            state.push_modal = Some(PushModal {
+                loading: needs_live,
+                preview: existing,
+                error: None,
+                executing: running,
+                progress: state.push_progress.clone(),
+            });
+            sync_push_diff_editor(state);
+            if needs_live {
+                start_push_preview(state)
+            } else {
+                Task::none()
+            }
+        }
+        Message::ClosePushModal => {
+            state.push_modal = None;
+            Task::none()
+        }
+        Message::PreviewPush => {
+            if state.push_executing {
+                return Task::none();
+            }
+            if let Some(m) = &mut state.push_modal {
+                if m.loading || m.executing {
+                    return Task::none();
+                }
+                m.loading = !state.updating_ytdlp;
+                m.error = None;
+            }
+            start_push_preview(state)
+        }
+        Message::PushPreviewFinished(res) => {
+            match res {
+                Ok(plan) => {
+                    let tc = cache::load_track_cache(&state.home, &plan.playlist);
+                    if let Some(pl) = state.playlists.iter_mut().find(|p| p.name == plan.playlist) {
+                        pl.cached_tracks = tc.tracks;
+                    }
+                    let msg = format!(
+                        "Push diff [{}]: -{} delete, +{} add, {} reorder moves",
+                        plan.playlist,
+                        plan.to_delete.len(),
+                        plan.to_add.len(),
+                        plan.reorder_moves
+                    );
+                    state.push_preview = Some(plan.clone());
+                    if let Some(m) = &mut state.push_modal {
+                        m.loading = false;
+                        m.error = None;
+                        m.preview = Some(plan);
+                    }
+                    sync_push_diff_editor(state);
+                    push_highlight(state, msg)
+                }
+                Err(err) => {
+                    if let Some(m) = &mut state.push_modal {
+                        m.loading = false;
+                        m.error = Some(err.clone());
+                    }
+                    push_err(state, format!("Push preview error: {err}"))
+                }
+            }
+        }
+        Message::ExecutePush => {
+            if state.updating_ytdlp || state.push_executing {
+                return Task::none();
+            }
+            let Some(target) = state.playlists.get(state.active_pl).map(|p| p.name.clone()) else {
+                return Task::none();
+            };
+            state.push_executing = true;
+            state.push_progress = Some(format!("Starting push for '{target}'..."));
+            let (tx, rx) = mpsc::channel();
+            state.push_log_rx = Some(rx);
+            if let Some(m) = &mut state.push_modal {
+                m.executing = true;
+                m.progress = state.push_progress.clone();
+                m.error = None;
+            }
+            let scroll = push_highlight(state, format!("Pushing changes for '{target}'..."));
+            let home = state.home.clone();
+            let cfg = state.cfg.clone();
+            let work = bg_task(
+                move || {
+                    push::execute_with_logs(&home, &cfg, &target, Some(&tx)).map(|s| {
+                        format!(
+                            "Push complete: -{} deleted, +{} added, {} moved",
+                            s.deleted, s.added, s.moves
+                        )
+                    })
+                },
+                Message::PushExecuteFinished,
+            );
+            Task::batch([scroll, work])
+        }
+        Message::PushExecuteFinished(res) => {
+            let drained = drain_live_logs(state);
+            state.push_log_rx = None;
+            state.push_executing = false;
+            state.push_progress = None;
+            match res {
+                Ok(msg) => {
+                    reload_all(state);
+                    let updated = snapshot_preview_for_active(state);
+                    state.push_preview = updated.clone();
+                    if let Some(m) = &mut state.push_modal {
+                        m.executing = false;
+                        m.loading = false;
+                        m.error = None;
+                        m.progress = Some(msg.clone());
+                        m.preview = updated;
+                    }
+                    sync_push_diff_editor(state);
+                    let log_task = push_log_kind(state, msg, style::LogKind::Success);
+                    Task::batch([drained, log_task])
+                }
+                Err(err) => {
+                    if let Some(m) = &mut state.push_modal {
+                        m.executing = false;
+                        m.progress = None;
+                        m.error = Some(err.clone());
+                    }
+                    let err_task = push_err(state, format!("Push error: {err}"));
+                    Task::batch([drained, err_task])
+                }
+            }
+        }
+        _ => unreachable!("routed by update.rs"),
+    }
+}

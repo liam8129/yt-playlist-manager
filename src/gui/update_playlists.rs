@@ -1,0 +1,796 @@
+//! Navigation, playlist management, track actions, and raw editor message handlers.
+
+use super::actions::*;
+use super::console::*;
+use super::persist::StatusFilter;
+use super::raw_editor;
+use super::state::*;
+use super::style;
+use super::views_tracks;
+use super::workers::*;
+use crate::cache;
+use crate::config;
+use crate::markdown;
+use crate::sync;
+use crate::tools;
+use iced::widget::{image, operation};
+use iced::Task;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::Arc;
+
+pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Message> {
+    match msg {
+        Message::SelectPage(page) => {
+            if state.page != page {
+                push_nav_history(state);
+            }
+            if page == NavPage::AddPlaylist
+                && state.tool_report.ytdlp.is_some()
+                && state.tool_report.ffmpeg.is_some()
+            {
+                state.deps_prompt_dismissed = true;
+            }
+            state.page = page;
+            state.connect_error = None;
+            state.hovered_gap = None;
+            state.hovered_status_track = None;
+            state.hovered_grid_track = None;
+            state.push_modal = None;
+            state.context_menu = None;
+            state.moving_track = None;
+            state.gui_state_dirty = true;
+            if page == NavPage::PlaylistDetail || page == NavPage::PlaylistsHome {
+                return Task::batch([
+                    restore_scroll_tasks(state),
+                    spawn_cached_thumbs_decode(state),
+                ]);
+            }
+            restore_scroll_tasks(state)
+        }
+        Message::SelectPlaylist(idx) => select_playlist_view(state, idx, None),
+        Message::SelectPlaylistSection(idx, sec_idx) => {
+            select_playlist_view(state, idx, Some(sec_idx))
+        }
+        Message::PlaylistPressDown(idx, name) => {
+            if state.playlist_context_menu.is_some() || state.delete_playlist_modal.is_some() {
+                return Task::none();
+            }
+            state.drag_playlist = Some(DragPlaylist {
+                playlist_idx: idx,
+                name,
+                start: state.cursor_pos,
+                active: false,
+            });
+            state.drag_playlist_target = None;
+            Task::none()
+        }
+        Message::PlaylistGapHover(gap) => {
+            if state.drag_playlist.as_ref().is_some_and(|d| d.active) {
+                state.drag_playlist_target = gap;
+            }
+            Task::none()
+        }
+        Message::OpenPlaylistContextMenu(idx) => {
+            if idx >= state.playlists.len() {
+                return Task::none();
+            }
+            state.drag_playlist = None;
+            state.drag_playlist_target = None;
+            state.context_menu = None;
+            state.moving_track = None;
+            state.playlist_context_menu = Some(PlaylistContextMenu {
+                playlist_idx: idx,
+                x: state.cursor_pos.0,
+                y: state.cursor_pos.1,
+            });
+            Task::none()
+        }
+        Message::ClosePlaylistContextMenu => {
+            state.playlist_context_menu = None;
+            Task::none()
+        }
+        Message::OpenDeletePlaylistModal => {
+            let Some(menu) = state.playlist_context_menu.take() else {
+                return Task::none();
+            };
+            let Some(cfg_pl) = state.cfg.playlists.get(menu.playlist_idx) else {
+                return Task::none();
+            };
+            let md_path = config::resolve_playlist_md_path(&state.home, &state.cfg, cfg_pl);
+            let pl_dir = config::resolve_path(&state.home, &state.cfg.playlists_dir);
+            let abs_md = fs::canonicalize(&md_path).unwrap_or_else(|_| md_path.clone());
+            let abs_dir = fs::canonicalize(&pl_dir).unwrap_or(pl_dir);
+            let inside = abs_md.parent() == Some(abs_dir.as_path());
+            state.delete_playlist_modal = Some(DeletePlaylistModal {
+                playlist_idx: menu.playlist_idx,
+                name: cfg_pl.name.clone(),
+                inside_playlists_dir: inside,
+                delete_md: inside,
+                error: None,
+            });
+            Task::none()
+        }
+        Message::CloseDeletePlaylistModal => {
+            state.delete_playlist_modal = None;
+            Task::none()
+        }
+        Message::ToggleDeletePlaylistMd(val) => {
+            if let Some(m) = &mut state.delete_playlist_modal {
+                m.delete_md = val;
+            }
+            Task::none()
+        }
+        Message::ConfirmDeletePlaylist => {
+            let Some(modal) = state.delete_playlist_modal.take() else {
+                return Task::none();
+            };
+            if state.busy {
+                return push_log(state, "Wait for current background job before deleting a playlist.");
+            }
+            match sync::delete_playlist_data(
+                &state.home,
+                &mut state.cfg,
+                modal.playlist_idx,
+                modal.delete_md,
+            ) {
+                Ok(msg) => {
+                    let was_active = state.active_pl == modal.playlist_idx;
+                    state.push_preview = None;
+                    state.push_modal = None;
+                    state.context_menu = None;
+                    state.moving_track = None;
+                    reload_all(state);
+                    if was_active || state.playlists.is_empty() {
+                        state.active_pl = 0;
+                        state.active_section = None;
+                        state.active_status = None;
+                        state.page = NavPage::PlaylistsHome;
+                    }
+                    sync_raw_editor_if_visible(state);
+                    state.gui_state_dirty = true;
+                    push_highlight(state, msg)
+                }
+                Err(err) => {
+                    push_err(state, format!("Delete playlist error: {err}"))
+                }
+            }
+        }
+        Message::SelectSection(sec) => {
+            if state.active_section != sec || state.active_status.is_some() {
+                push_nav_history(state);
+            }
+            state.active_section = sec;
+            state.active_status = None;
+            state.tracks_scroll_y = 0.0;
+            state.hovered_gap = None;
+            state.hovered_status_track = None;
+            state.context_menu = None;
+            state.gui_state_dirty = true;
+            operation::scroll_to(
+                state.tracks_scroll_id.clone(),
+                iced::widget::scrollable::AbsoluteOffset {
+                    x: Some(0.0),
+                    y: Some(0.0),
+                },
+            )
+        }
+        Message::SelectStatusFilter(filter) => {
+            if state.active_status != Some(filter) || state.active_section.is_some() {
+                push_nav_history(state);
+            }
+            state.active_status = Some(filter);
+            state.active_section = None;
+            state.tracks_scroll_y = 0.0;
+            state.hovered_gap = None;
+            state.hovered_status_track = None;
+            state.context_menu = None;
+            state.gui_state_dirty = true;
+            operation::scroll_to(
+                state.tracks_scroll_id.clone(),
+                iced::widget::scrollable::AbsoluteOffset {
+                    x: Some(0.0),
+                    y: Some(0.0),
+                },
+            )
+        }
+        Message::NavBack => {
+            let Some(prev) = state.nav_back.pop() else {
+                return Task::none();
+            };
+            state.nav_forward.push(current_nav_snapshot(state));
+            apply_nav_snapshot(state, prev)
+        }
+        Message::NavForward => {
+            let Some(next) = state.nav_forward.pop() else {
+                return Task::none();
+            };
+            state.nav_back.push(current_nav_snapshot(state));
+            apply_nav_snapshot(state, next)
+        }
+        Message::FocusSearch => operation::focus(state.search_id.clone()),
+        Message::SetMode(mode) => {
+            if state.mode != mode {
+                push_nav_history(state);
+            }
+            state.mode = mode;
+            state.hovered_gap = None;
+            state.hovered_status_track = None;
+            state.hovered_grid_track = None;
+            state.context_menu = None;
+            state.moving_track = None;
+            state.gui_state_dirty = true;
+            if mode == ViewMode::Raw && !state.raw_dirty {
+                sync_raw_editor_from_active(state);
+            }
+            restore_scroll_tasks(state)
+        }
+        Message::SetTrackLayout(layout) => {
+            let prev_layout = state.track_layout;
+            if prev_layout != layout || state.mode != ViewMode::Visual {
+                push_nav_history(state);
+            }
+            if prev_layout != layout {
+                let show_reason = matches!(
+                    state.active_status,
+                    Some(StatusFilter::Pending) | Some(StatusFilter::Deleted)
+                );
+                state.tracks_scroll_y =
+                    views_tracks::convert_tracks_scroll_y(state, prev_layout, layout, show_reason);
+            }
+            state.mode = ViewMode::Visual;
+            state.track_layout = layout;
+            state.hovered_gap = None;
+            state.hovered_status_track = None;
+            state.hovered_grid_track = None;
+            state.context_menu = None;
+            state.gui_state_dirty = true;
+            operation::scroll_to(
+                state.tracks_scroll_id.clone(),
+                iced::widget::scrollable::AbsoluteOffset {
+                    x: Some(0.0),
+                    y: Some(state.tracks_scroll_y),
+                },
+            )
+        }
+        Message::SearchChanged(q) => {
+            state.query = q;
+            state.raw_match_idx = 0;
+            state.push_diff_match_idx = 0;
+            state.hovered_gap = None;
+            state.hovered_status_track = None;
+            state.context_menu = None;
+            state.gui_state_dirty = true;
+            if state.query.trim().is_empty() {
+                Task::none()
+            } else if state.push_modal.is_some() {
+                jump_push_diff_match(state, 0)
+            } else if state.page == NavPage::PlaylistDetail && state.mode == ViewMode::Raw {
+                jump_raw_match(state, 0)
+            } else {
+                Task::none()
+            }
+        }
+        Message::RawSearchStep(step) => {
+            if state.push_modal.is_some() {
+                jump_push_diff_match(state, step)
+            } else if state.page == NavPage::PlaylistDetail && state.mode == ViewMode::Raw {
+                jump_raw_match(state, step)
+            } else {
+                Task::none()
+            }
+        }
+        Message::HoverGap(gap) => {
+            state.hovered_gap = gap;
+            if state.drag_track.as_ref().is_some_and(|d| d.active) {
+                state.drag_target = gap;
+            }
+            Task::none()
+        }
+        Message::HoverTrackStatus(id) => {
+            state.hovered_status_track = id;
+            Task::none()
+        }
+        Message::GridCardEnter(id) => {
+            state.hovered_grid_track = Some(id);
+            Task::none()
+        }
+        Message::GridCardExit(id) => {
+            if state.hovered_grid_track.as_deref() == Some(id.as_str()) {
+                state.hovered_grid_track = None;
+            }
+            Task::none()
+        }
+        Message::SidebarPlaylistEnter(idx) => {
+            state.hovered_playlist = Some(idx);
+            Task::none()
+        }
+        Message::SidebarPlaylistExit(idx) => {
+            if state.hovered_playlist == Some(idx) {
+                state.hovered_playlist = None;
+            }
+            Task::none()
+        }
+        Message::TrackPressDown(sec_idx, item_idx, title, url) => {
+            state.context_menu = None;
+            state.suppress_next_open = false;
+            if state.moving_track.is_none() {
+                state.drag_track = Some(DragTrack {
+                    playlist_idx: state.active_pl,
+                    section_idx: sec_idx,
+                    item_idx,
+                    title,
+                    url,
+                    start: state.cursor_pos,
+                    active: false,
+                });
+                state.drag_target = None;
+            }
+            Task::none()
+        }
+        Message::OpenTrackContextMenu(sec_idx, item_idx, track_num, id, title, is_pending) => {
+            state.drag_track = None;
+            state.drag_target = None;
+            state.context_menu = Some(TrackContextMenu {
+                playlist_idx: state.active_pl,
+                section_idx: sec_idx,
+                item_idx,
+                track_num,
+                id,
+                title,
+                is_pending,
+                x: state.cursor_pos.0,
+                y: state.cursor_pos.1,
+            });
+            Task::none()
+        }
+        Message::CloseTrackContextMenu => {
+            state.context_menu = None;
+            Task::none()
+        }
+        Message::StartChangePosition => {
+            if let Some(menu) = state.context_menu.take() {
+                state.moving_track = Some(MovingTrack {
+                    playlist_idx: menu.playlist_idx,
+                    section_idx: menu.section_idx,
+                    item_idx: menu.item_idx,
+                    id: menu.id,
+                    title: menu.title,
+                });
+            }
+            restore_tracks_scroll(state)
+        }
+        Message::CancelChangePosition => {
+            state.moving_track = None;
+            restore_tracks_scroll(state)
+        }
+        Message::PlaceMovingTrack(dst_sec, dst_idx) => {
+            let Some(moving) = state.moving_track.take() else {
+                return Task::none();
+            };
+            apply_move_track(
+                state,
+                moving.playlist_idx,
+                moving.section_idx,
+                moving.item_idx,
+                dst_sec,
+                dst_idx,
+                &moving.title,
+            )
+        }
+        Message::RetryDownloadFromMenu => {
+            let Some(menu) = state.context_menu.take() else {
+                return Task::none();
+            };
+            if state.busy || state.updating_ytdlp {
+                return push_log(state, "Wait for current background job before retrying download.");
+            }
+            let Some(cfg_pl) = state.cfg.playlists.get(menu.playlist_idx).cloned() else {
+                return Task::none();
+            };
+            state.busy = true;
+            let scroll = push_log_entry(
+                state,
+                LogLine {
+                    text: format!("[{}] Downloading: {} ({})", cfg_pl.name, menu.title, menu.id),
+                    kind: style::LogKind::Info,
+                    track_id: Some(menu.id.clone()),
+                },
+            );
+            let home = state.home.clone();
+            let cfg = state.cfg.clone();
+            let cancel = Arc::new(AtomicBool::new(false));
+            state.sync_cancel = Some(cancel.clone());
+            let work = bg_task(
+                move || {
+                    sync::download_one_track(
+                        &home,
+                        &cfg,
+                        &cfg_pl.name,
+                        &menu.id,
+                        &menu.title,
+                        menu.track_num,
+                        cfg_pl.number_files,
+                        Some(&cancel),
+                    )
+                },
+                Message::RetryDownloadFinished,
+            );
+            Task::batch([scroll, work])
+        }
+        Message::RetryDownloadFinished(res) => {
+            state.busy = false;
+            let was_cancelled = state
+                .sync_cancel
+                .take()
+                .is_some_and(|c| c.load(Ordering::Relaxed));
+            let res_task = match res {
+                Ok(video_id) => {
+                    reload_all(state);
+                    mark_track_downloaded(state, &video_id);
+                    Task::none()
+                }
+                Err(_) if was_cancelled => {
+                    reload_all(state);
+                    push_log(state, "Download paused")
+                }
+                Err(err) => {
+                    reload_all(state);
+                    push_err(state, err)
+                }
+            };
+            if let Some(target) = state.pending_sync.take().filter(|_| state.daemon_running && !state.updating_ytdlp) {
+                Task::batch([res_task, start_sync_task(state, target)])
+            } else {
+                res_task
+            }
+        }
+        Message::DeleteTrackFromMenu => {
+            let Some(menu) = state.context_menu.take() else {
+                return Task::none();
+            };
+            let Some(pl) = state.playlists.get_mut(menu.playlist_idx) else {
+                return Task::none();
+            };
+            let Some(removed) = markdown::remove_track_at(&mut pl.doc, menu.section_idx, menu.item_idx) else {
+                return Task::none();
+            };
+            if state.moving_track.as_ref().is_some_and(|m| m.id == removed.id) {
+                state.moving_track = None;
+            }
+            persist_doc_change(
+                state,
+                menu.playlist_idx,
+                -1,
+                format!("Deleted '{}'", removed.title),
+            )
+        }
+        Message::CancelInteractive => {
+            state.context_menu = None;
+            state.playlist_context_menu = None;
+            state.delete_playlist_modal = None;
+            state.drag_playlist = None;
+            state.drag_playlist_target = None;
+            state.moving_track = None;
+            state.add_song_modal = None;
+            state.push_modal = None;
+            state.drag_track = None;
+            state.drag_target = None;
+            Task::none()
+        }
+        Message::OpenAddSongModal(section_idx, item_idx, section_name) => {
+            state.hovered_gap = None;
+            state.add_song_modal = Some(AddSongModal {
+                playlist_idx: state.active_pl,
+                section_idx,
+                item_idx,
+                section_name,
+                input: String::new(),
+                error: None,
+                submitting: false,
+            });
+            Task::none()
+        }
+        Message::CloseAddSongModal => {
+            state.add_song_modal = None;
+            Task::none()
+        }
+        Message::AddSongInputChanged(val) => {
+            if let Some(m) = &mut state.add_song_modal {
+                m.input = val;
+                m.error = None;
+            }
+            Task::none()
+        }
+        Message::SubmitAddSong => {
+            let Some(m) = &mut state.add_song_modal else {
+                return Task::none();
+            };
+            if m.submitting {
+                return Task::none();
+            }
+            let Some(vid) = markdown::parse_song_id(&m.input) else {
+                m.error = Some("Enter a valid YouTube video ID or link.".to_string());
+                return Task::none();
+            };
+            m.submitting = true;
+            m.error = None;
+
+            let pl_idx = m.playlist_idx;
+            let sec_idx = m.section_idx;
+            let item_idx = m.item_idx;
+            let home = state.home.clone();
+            let cfg = state.cfg.clone();
+
+            bg_task(
+                move || {
+                    let (track, dur) = sync::fetch_single_track_info(&home, &cfg, &vid)?;
+                    let thumb = sync::ensure_track_thumb(&home, &vid);
+                    Ok((pl_idx, sec_idx, item_idx, track, dur, thumb))
+                },
+                Message::AddSongFinished,
+            )
+        }
+        Message::AddSongFinished(res) => match res {
+            Ok((pl_idx, sec_idx, item_idx, remote_track, dur, thumb)) => {
+                state.add_song_modal = None;
+                let mut log_msg = format!("Added track {}", remote_track.id);
+                if let Some(pl) = state.playlists.get_mut(pl_idx) {
+                    let track = markdown::Track {
+                        id: remote_track.id.clone(),
+                        title: remote_track.title.clone(),
+                        uploader: remote_track.uploader.clone(),
+                        archived: false,
+                    };
+                    markdown::insert_track_at(&mut pl.doc, sec_idx, item_idx, track);
+                    let serialized = markdown::serialize(&pl.doc);
+                    if let Some(parent) = pl.md_path.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    if let Err(err) = fs::write(&pl.md_path, &serialized) {
+                        let msg = format!("Failed writing {}: {err}", pl.md_path.display());
+                        return push_err(state, msg);
+                    }
+                    pl.raw_md = serialized;
+                    pl.durations.insert(remote_track.id.clone(), dur);
+                    if !remote_track.uploader.is_empty() {
+                        pl.uploaders
+                            .insert(remote_track.id.clone(), remote_track.uploader.clone());
+                    }
+
+                    let mut tc = cache::load_track_cache(&state.home, &pl.name);
+                    let entry = tc.ensure_mut(&remote_track.id);
+                    entry.title = remote_track.title.clone();
+                    if !remote_track.uploader.is_empty() {
+                        entry.uploader = remote_track.uploader.clone();
+                    }
+                    entry.duration = dur;
+                    entry.archived = false;
+                    entry.unavailable = false;
+                    if let Some(cnt) = tc.remote_count.as_mut() {
+                        *cnt += 1;
+                    }
+                    pl.remote_count = tc.remote_count;
+                    let _ = cache::save_track_cache(&state.home, &pl.name, &tc);
+                    log_msg = format!("Added '{}' to '{}'", remote_track.title, pl.name);
+                }
+                if pl_idx == state.active_pl {
+                    sync_raw_editor_if_visible(state);
+                }
+                if let Some(bytes) = thumb {
+                    if let Some((w, h, rgba)) = decode_track_rgba(&bytes) {
+                        state
+                            .track_thumbs
+                            .insert(remote_track.id, image::Handle::from_rgba(w, h, rgba));
+                    }
+                }
+                push_highlight(state, log_msg)
+            }
+            Err(err) => {
+                if let Some(m) = &mut state.add_song_modal {
+                    m.submitting = false;
+                    m.error = Some(err.clone());
+                }
+                push_err(state, format!("Add song error: {err}"))
+            }
+        },
+        Message::RawAction(action) => {
+            if action.is_edit() {
+                let kind = raw_editor::classify_action(&action);
+                let before_text = state.raw_editor.text();
+                let before_cursor = state.raw_editor.cursor();
+                state.raw_editor.perform(action);
+                let after_text = state.raw_editor.text();
+                if after_text != before_text {
+                    let after_cursor = state.raw_editor.cursor();
+                    state
+                        .raw_history
+                        .record_edit(before_text, before_cursor, after_cursor, kind);
+                }
+                state.raw_dirty = state.raw_history.is_dirty(&after_text);
+            } else {
+                state.raw_editor.perform(action);
+            }
+            Task::none()
+        }
+        Message::RawUndo => {
+            if state.raw_history.undo(&mut state.raw_editor) {
+                let text = state.raw_editor.text();
+                state.raw_dirty = state.raw_history.is_dirty(&text);
+            }
+            Task::none()
+        }
+        Message::RawRedo => {
+            if state.raw_history.redo(&mut state.raw_editor) {
+                let text = state.raw_editor.text();
+                state.raw_dirty = state.raw_history.is_dirty(&text);
+            }
+            Task::none()
+        }
+        Message::RawEditCmd(cmd) => {
+            let before_text = state.raw_editor.text();
+            let before_cursor = state.raw_editor.cursor();
+            if raw_editor::apply_cmd(&mut state.raw_editor, cmd) {
+                let after_text = state.raw_editor.text();
+                let after_cursor = state.raw_editor.cursor();
+                let kind = match cmd {
+                    raw_editor::RawEditCmd::DeleteWordLeft
+                    | raw_editor::RawEditCmd::DeleteWordRight => raw_editor::EditKind::Deleting,
+                    _ => raw_editor::EditKind::Discrete,
+                };
+                state
+                    .raw_history
+                    .record_edit(before_text, before_cursor, after_cursor, kind);
+                state.raw_dirty = state.raw_history.is_dirty(&after_text);
+            }
+            Task::none()
+        }
+        Message::SaveRawIfRaw => {
+            if state.page == NavPage::PlaylistDetail && state.mode == ViewMode::Raw && !state.busy {
+                save_raw_md(state)
+            } else {
+                Task::none()
+            }
+        }
+        Message::ConnectUrlChanged(u) => {
+            state.connect_url = u;
+            state.connect_error = None;
+            Task::none()
+        }
+        Message::PickConnectMdFile => {
+            if state.picking_file {
+                return Task::none();
+            }
+            state.connect_error = None;
+            state.picking_file = true;
+            let pd = config::resolve_path(&state.home, &state.cfg.playlists_dir);
+            let init_dir = pd.is_dir().then_some(pd);
+            bg_task(
+                move || {
+                    tools::pick_markdown_file(
+                        init_dir.as_deref(),
+                        "Select an existing playlist .md file",
+                    )
+                },
+                Message::ConnectMdFilePicked,
+            )
+        }
+        Message::ConnectMdFilePicked(maybe_path) => {
+            state.picking_file = false;
+            if let Some(chosen) = maybe_path {
+                apply_connect_md_path(state, &chosen);
+            }
+            Task::none()
+        }
+        Message::SubmitConnect => {
+            let raw_input = state
+                .connect_url
+                .trim()
+                .trim_matches(|c| c == '"' || c == '\'')
+                .trim()
+                .to_string();
+            if raw_input.is_empty() || state.busy {
+                return Task::none();
+            }
+            state.connect_error = None;
+
+            if sync::looks_like_local_md_input(&raw_input) {
+                return match sync::register_existing_md(&state.home, &mut state.cfg, Path::new(&raw_input)) {
+                    Ok((pl, added_msg)) => {
+                        state.connect_url.clear();
+                        reload_all(state);
+                        let target_url = sync::normalize_playlist_url(&pl.url);
+                        state.active_pl = state
+                            .playlists
+                            .iter()
+                            .position(|p| sync::normalize_playlist_url(&p.url) == target_url)
+                            .unwrap_or_else(|| state.playlists.len().saturating_sub(1));
+                        state.page = NavPage::PlaylistDetail;
+                        state.active_section = None;
+                        sync_raw_editor_if_visible(state);
+
+                        let log_task = push_highlight(state, added_msg);
+                        let decode_task = spawn_cached_thumbs_decode(state);
+                        let backfill_task = spawn_media_backfill(state);
+                        let sync_task = if state.online && !state.missing_tools.contains(&"yt-dlp") {
+                            start_sync_task(state, Some(pl.name))
+                        } else {
+                            Task::none()
+                        };
+                        Task::batch([log_task, decode_task, backfill_task, sync_task])
+                    }
+                    Err(err) => {
+                        state.connect_error = Some(err.clone());
+                        push_err(state, format!("Connect error: {err}"))
+                    }
+                };
+            }
+
+            if state.updating_ytdlp {
+                state.connect_error = Some("Checking yt-dlp updates - please wait a moment and try again.".to_string());
+                return Task::none();
+            }
+            if state.busy {
+                state.connect_error = Some("A sync or download is already running - please wait a moment and try again.".to_string());
+                return Task::none();
+            }
+
+            let url = raw_input;
+            state.busy = true;
+            let scroll = push_log(state, format!("Connecting {url}..."));
+            let (tx, rx) = mpsc::channel();
+            state.live_log_rx = Some(rx);
+            let cancel = Arc::new(AtomicBool::new(false));
+            state.sync_cancel = Some(cancel.clone());
+
+            let home = state.home.clone();
+            let mut cfg = state.cfg.clone();
+            let work = bg_task(
+                move || sync::connect_url_only(&home, &mut cfg, &url, Some(&tx), Some(&cancel)),
+                Message::ConnectFinished,
+            );
+            Task::batch([scroll, work])
+        }
+        Message::ConnectFinished(res) => {
+            state.busy = false;
+            let drain = drain_live_logs(state);
+            state.live_log_rx = None;
+            state.sync_cancel = None;
+            match res {
+                Ok((pl, _)) => {
+                    state.connect_url.clear();
+                    state.connect_error = None;
+                    reload_all(state);
+                    let target_url = sync::normalize_playlist_url(&pl.url);
+                    state.active_pl = state
+                        .playlists
+                        .iter()
+                        .position(|p| sync::normalize_playlist_url(&p.url) == target_url)
+                        .unwrap_or_else(|| state.playlists.len().saturating_sub(1));
+                    state.page = NavPage::PlaylistDetail;
+                    state.active_section = None;
+                    sync_raw_editor_if_visible(state);
+                    let sync_task = if state.online && !state.missing_tools.contains(&"yt-dlp") {
+                        start_sync_task(state, Some(pl.name))
+                    } else {
+                        Task::none()
+                    };
+                    Task::batch([
+                        drain,
+                        spawn_cached_thumbs_decode(state),
+                        spawn_media_backfill(state),
+                        sync_task,
+                    ])
+                }
+                Err(err) => {
+                    state.connect_error = Some(err.clone());
+                    let e = push_err(state, format!("Connect error: {err}"));
+                    Task::batch([drain, e])
+                }
+            }
+        }
+        _ => unreachable!("routed by update.rs"),
+    }
+}

@@ -1,0 +1,649 @@
+//! Shared GUI state structs, enums, messages, and bundled icon handles.
+
+use super::actions::clamped_widths_for;
+use super::persist::{self, StatusFilter};
+use super::raw_editor;
+use super::style;
+use crate::cache;
+use crate::config::{self, Config};
+use crate::markdown::PlaylistDoc;
+use crate::push::PushPreview;
+use crate::sync;
+use crate::tools;
+use iced::widget::{Id, image, svg, text_editor};
+use iced::{Font, Point, window};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::Receiver;
+use std::sync::Arc;
+use std::time::Instant;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavPage {
+    PlaylistsHome,
+    PlaylistDetail,
+    AddPlaylist,
+    #[allow(dead_code)]
+    Push,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    Visual,
+    Raw,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackLayout {
+    List,
+    Grid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavSnapshot {
+    pub page: NavPage,
+    pub active_pl: usize,
+    pub active_section: Option<usize>,
+    pub active_status: Option<StatusFilter>,
+    pub mode: ViewMode,
+    pub track_layout: TrackLayout,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollTarget {
+    Home,
+    Sections,
+    Tracks,
+    Raw,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DragPane {
+    Rail,
+    Sections,
+    Console,
+    ConsoleDockDrag,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorTarget {
+    Bg,
+    Surface,
+    Accent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    All,
+    Dependencies,
+    Sync,
+    Paths,
+    Appearance,
+    Shortcuts,
+}
+
+#[derive(Debug, Clone)]
+pub struct AddSongModal {
+    pub playlist_idx: usize,
+    pub section_idx: Option<usize>,
+    pub item_idx: usize,
+    pub section_name: String,
+    pub input: String,
+    pub error: Option<String>,
+    pub submitting: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct PushModal {
+    pub loading: bool,
+    pub preview: Option<PushPreview>,
+    pub error: Option<String>,
+    pub executing: bool,
+    pub progress: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TrackContextMenu {
+    pub playlist_idx: usize,
+    pub section_idx: Option<usize>,
+    pub item_idx: usize,
+    pub track_num: usize,
+    pub id: String,
+    pub title: String,
+    pub is_pending: bool,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct MovingTrack {
+    pub playlist_idx: usize,
+    pub section_idx: Option<usize>,
+    pub item_idx: usize,
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DragTrack {
+    pub playlist_idx: usize,
+    pub section_idx: Option<usize>,
+    pub item_idx: usize,
+    pub title: String,
+    pub url: String,
+    pub start: (f32, f32),
+    pub active: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct PlaylistContextMenu {
+    pub playlist_idx: usize,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeletePlaylistModal {
+    pub playlist_idx: usize,
+    pub name: String,
+    pub inside_playlists_dir: bool,
+    pub delete_md: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DragPlaylist {
+    pub playlist_idx: usize,
+    pub name: String,
+    pub start: (f32, f32),
+    pub active: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedPlaylist {
+    pub name: String,
+    pub url: String,
+    pub md_path: PathBuf,
+    pub file_missing: bool,
+    pub owner_name: String,
+    pub owner_url: String,
+    pub avatar_handle: Option<image::Handle>,
+    pub cover_handle: Option<image::Handle>,
+    #[allow(dead_code)]
+    pub cover_size: Option<(u32, u32)>,
+    pub remote_count: Option<usize>,
+    pub doc: PlaylistDoc,
+    pub raw_md: String,
+    pub durations: HashMap<String, Option<u64>>,
+    pub uploaders: HashMap<String, String>,
+    pub unavailable_ids: HashSet<String>,
+    pub cached_titles: HashMap<String, String>,
+    pub failed_reasons: HashMap<String, String>,
+    pub cached_tracks: Vec<cache::CachedTrack>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BootPayload {
+    pub cfg_playlists: Vec<config::PlaylistConfig>,
+    pub discovered: Vec<String>,
+    pub playlists: Vec<LoadedPlaylist>,
+    pub downloaded_ids: HashSet<String>,
+    pub report: tools::ToolReport,
+}
+
+impl LoadedPlaylist {
+    pub fn total_count(&self) -> usize {
+        self.remote_count.unwrap_or_else(|| self.doc.all_tracks().len())
+    }
+}
+
+pub struct SettingsForm {
+    pub sync_interval: String,
+    pub downloads_dir: String,
+    pub playlists_dir: String,
+    pub ytdlp_path: String,
+    pub ffmpeg_path: String,
+    pub js_runtime_path: String,
+    pub cookies_browser: String,
+    pub archive_missing: bool,
+    pub light_mode: bool,
+    pub show_pane_borders: bool,
+    pub console_mode: String,
+    pub bg_color: String,
+    pub surface_color: String,
+    pub accent_color: String,
+    pub download_concurrency: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct LogLine {
+    pub text: String,
+    pub kind: style::LogKind,
+    pub track_id: Option<String>,
+}
+
+pub struct Icons {
+    pub playlists: svg::Handle,
+    pub settings: svg::Handle,
+    pub play: svg::Handle,
+    pub pause: svg::Handle,
+    pub sync: svg::Handle,
+    pub ai: svg::Handle,
+    pub trash: svg::Handle,
+    pub reload: svg::Handle,
+    pub folder: svg::Handle,
+    pub drop_file: svg::Handle,
+    pub checkmark: svg::Handle,
+    pub archive: svg::Handle,
+    pub x: svg::Handle,
+    pub plus: svg::Handle,
+    pub search: svg::Handle,
+    pub grid: svg::Handle,
+    pub list: svg::Handle,
+    pub console: svg::Handle,
+    pub chevron_up: svg::Handle,
+    pub chevron_down: svg::Handle,
+    pub sections: svg::Handle,
+    pub wrench: svg::Handle,
+    pub ytdlp: svg::Handle,
+    pub ffmpeg: svg::Handle,
+    pub firefox: svg::Handle,
+    pub javascript: svg::Handle,
+    pub git_compare: svg::Handle,
+    pub git_pr: svg::Handle,
+    pub git_branch_check: svg::Handle,
+    pub git_branch_x: svg::Handle,
+    pub settings_home: svg::Handle,
+    pub dependencies: svg::Handle,
+    pub cloud_download: svg::Handle,
+    pub customization: svg::Handle,
+    pub keybinds: svg::Handle,
+}
+
+impl Icons {
+    pub(super) fn load() -> Self {
+        Self {
+            playlists: svg::Handle::from_memory(include_bytes!("../../assets/playlists-icon.svg").as_slice()),
+            settings: svg::Handle::from_memory(include_bytes!("../../assets/settings-icon.svg").as_slice()),
+            play: svg::Handle::from_memory(include_bytes!("../../assets/play-icon.svg").as_slice()),
+            pause: svg::Handle::from_memory(include_bytes!("../../assets/pause-icon.svg").as_slice()),
+            sync: svg::Handle::from_memory(include_bytes!("../../assets/sync-icon.svg").as_slice()),
+            ai: svg::Handle::from_memory(include_bytes!("../../assets/ai-icon.svg").as_slice()),
+            trash: svg::Handle::from_memory(include_bytes!("../../assets/trash-icon.svg").as_slice()),
+            reload: svg::Handle::from_memory(include_bytes!("../../assets/reload-icon.svg").as_slice()),
+            folder: svg::Handle::from_memory(include_bytes!("../../assets/folder-icon.svg").as_slice()),
+            drop_file: svg::Handle::from_memory(include_bytes!("../../assets/drop-file-icon.svg").as_slice()),
+            checkmark: svg::Handle::from_memory(include_bytes!("../../assets/checkmark-icon.svg").as_slice()),
+            archive: svg::Handle::from_memory(include_bytes!("../../assets/archive-icon.svg").as_slice()),
+            x: svg::Handle::from_memory(include_bytes!("../../assets/x-icon.svg").as_slice()),
+            plus: svg::Handle::from_memory(
+                b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#000' d='M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z'/></svg>".as_slice(),
+            ),
+            search: svg::Handle::from_memory(include_bytes!("../../assets/magnifyingGlass-icon.svg").as_slice()),
+            grid: svg::Handle::from_memory(include_bytes!("../../assets/grid-icon.svg").as_slice()),
+            list: svg::Handle::from_memory(include_bytes!("../../assets/list-icon.svg").as_slice()),
+            console: svg::Handle::from_memory(include_bytes!("../../assets/console-icon.svg").as_slice()),
+            chevron_up: svg::Handle::from_memory(
+                b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#000' d='M12 7.5l8 8-1.5 1.5L12 10.5 5.5 17 4 15.5z'/></svg>".as_slice(),
+            ),
+            chevron_down: svg::Handle::from_memory(
+                b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#000' d='M12 16.5l-8-8L5.5 7 12 13.5 18.5 7 20 8.5z'/></svg>".as_slice(),
+            ),
+            sections: svg::Handle::from_memory(include_bytes!("../../assets/sections-icon.svg").as_slice()),
+            wrench: svg::Handle::from_memory(include_bytes!("../../assets/wrench-icon.svg").as_slice()),
+            ytdlp: svg::Handle::from_memory(include_bytes!("../../assets/yt-dlp.svg").as_slice()),
+            ffmpeg: svg::Handle::from_memory(include_bytes!("../../assets/ffmpeg.svg").as_slice()),
+            firefox: svg::Handle::from_memory(include_bytes!("../../assets/firefox.svg").as_slice()),
+            javascript: svg::Handle::from_memory(include_bytes!("../../assets/javascript.svg").as_slice()),
+            git_compare: svg::Handle::from_memory(include_bytes!("../../assets/git-compare.svg").as_slice()),
+            git_pr: svg::Handle::from_memory(include_bytes!("../../assets/git-pull-request.svg").as_slice()),
+            git_branch_check: svg::Handle::from_memory(include_bytes!("../../assets/git-branch-check.svg").as_slice()),
+            git_branch_x: svg::Handle::from_memory(include_bytes!("../../assets/git-branch-x.svg").as_slice()),
+            settings_home: svg::Handle::from_memory(include_bytes!("../../assets/settings-home-icon.svg").as_slice()),
+            dependencies: svg::Handle::from_memory(include_bytes!("../../assets/dependencies-icon.svg").as_slice()),
+            cloud_download: svg::Handle::from_memory(include_bytes!("../../assets/cloud-download-icon.svg").as_slice()),
+            customization: svg::Handle::from_memory(include_bytes!("../../assets/customization-icon.svg").as_slice()),
+            keybinds: svg::Handle::from_memory(include_bytes!("../../assets/keybinds-icon.svg").as_slice()),
+        }
+    }
+}
+
+
+pub struct AppState {
+    pub home: PathBuf,
+    pub cfg: Config,
+    pub gui_cfg: persist::GuiConfig,
+    pub mono_font: Font,
+    pub console_font: Font,
+    pub console_id: Id,
+    pub logo_handle: image::Handle,
+    pub icons: Icons,
+    pub playlists: Vec<LoadedPlaylist>,
+    pub downloaded_ids: HashSet<String>,
+    pub track_thumbs: HashMap<String, image::Handle>,
+    pub attempted_thumbs: HashSet<String>,
+    pub attempted_disk_thumbs: HashSet<String>,
+    pub thumbs_decoding: bool,
+    pub attempted_meta: HashSet<String>,
+    pub page: NavPage,
+    pub mode: ViewMode,
+    pub track_layout: TrackLayout,
+    pub active_pl: usize,
+    pub active_section: Option<usize>,
+    pub active_status: Option<StatusFilter>,
+    pub hovered_gap: Option<(Option<usize>, usize)>,
+    pub hovered_status_track: Option<String>,
+    pub hovered_grid_track: Option<String>,
+    pub hovered_playlist: Option<usize>,
+    pub add_song_modal: Option<AddSongModal>,
+    pub push_modal: Option<PushModal>,
+    pub context_menu: Option<TrackContextMenu>,
+    pub playlist_context_menu: Option<PlaylistContextMenu>,
+    pub delete_playlist_modal: Option<DeletePlaylistModal>,
+    pub drag_playlist: Option<DragPlaylist>,
+    pub drag_playlist_target: Option<usize>,
+    pub moving_track: Option<MovingTrack>,
+    pub drag_track: Option<DragTrack>,
+    pub drag_target: Option<(Option<usize>, usize)>,
+    pub suppress_next_open: bool,
+    pub cursor_pos: (f32, f32),
+    pub query: String,
+    pub raw_editor: text_editor::Content,
+    pub raw_history: raw_editor::RawHistory,
+    pub raw_dirty: bool,
+    pub push_diff_editor: text_editor::Content,
+    pub home_scroll_id: Id,
+    pub sections_scroll_id: Id,
+    pub tracks_scroll_id: Id,
+    pub raw_scroll_id: Id,
+    pub push_diff_scroll_id: Id,
+    pub settings_scroll_id: Id,
+    pub search_id: Id,
+    pub nav_back: Vec<NavSnapshot>,
+    pub nav_forward: Vec<NavSnapshot>,
+    pub doc_undo: Vec<(usize, String)>,
+    pub doc_redo: Vec<(usize, String)>,
+    pub home_scroll_y: f32,
+    pub sections_scroll_y: f32,
+    pub tracks_scroll_y: f32,
+    pub raw_scroll_y: f32,
+    pub settings_scroll_y: f32,
+    pub gui_state_dirty: bool,
+    pub last_gui_save_at: Instant,
+    pub started_at: Instant,
+    pub startup_logged: bool,
+    pub boot_loading: bool,
+    pub boot_saved_playlist: Option<String>,
+    pub boot_saved_section: Option<usize>,
+    pub pending_scroll_restore: bool,
+    pub raw_match_idx: usize,
+    pub push_diff_match_idx: usize,
+    pub connect_url: String,
+    pub connect_error: Option<String>,
+    pub push_preview: Option<PushPreview>,
+    pub settings: SettingsForm,
+    pub color_picker_target: Option<ColorTarget>,
+    pub color_wheel_handle: image::Handle,
+    pub busy: bool,
+    pub picking_file: bool,
+    pub file_drag_hovered: bool,
+    pub updating_ytdlp: bool,
+    pub pending_sync: Option<Option<String>>,
+    pub daemon_running: bool,
+    pub next_sync_at: Instant,
+    pub next_ytdlp_check_at: Instant,
+    pub live_log_rx: Option<Receiver<sync::SyncEvent>>,
+    pub push_log_rx: Option<Receiver<String>>,
+    pub deps_log_rx: Option<Receiver<String>>,
+    pub push_executing: bool,
+    pub push_progress: Option<String>,
+    pub sync_cancel: Option<Arc<AtomicBool>>,
+    pub tool_report: tools::ToolReport,
+    pub missing_tools: Vec<&'static str>,
+    pub installing_deps: bool,
+    pub installing_firefox: bool,
+    pub installing_js_runtime: bool,
+    pub deps_status: Option<String>,
+    pub deps_error: Option<String>,
+    pub deps_prompt_dismissed: bool,
+    pub online: bool,
+    pub checking_net: bool,
+    pub last_net_check_at: Instant,
+    pub console_open: bool,
+    pub console_drag_anchor: (f32, f32),
+    pub main_window: Option<window::Id>,
+    pub console_window: Option<window::Id>,
+    pub main_win_pos: Option<(f32, f32)>,
+    pub console_win_pos: Option<(f32, f32)>,
+    pub console_win_width: f32,
+    pub main_maximized: bool,
+    pub main_restored_size: (f32, f32),
+    pub console_maximized: bool,
+    pub console_restored_size: (f32, f32),
+    pub titlebar_drag: Option<(window::Id, f32, f32)>,
+    pub console_window_dragging: bool,
+    pub console_snap_hover: bool,
+    pub sections_open: bool,
+    pub tools_open: bool,
+    pub logs: Vec<LogLine>,
+    pub console_editor: text_editor::Content,
+    pub console_input: String,
+    pub show_pane_borders: bool,
+    pub settings_tab: SettingsTab,
+    pub settings_query: String,
+    pub rail_width: f32,
+    pub sections_width: f32,
+    pub console_height: f32,
+    pub window_width: f32,
+    pub window_height: f32,
+    pub dragging: Option<DragPane>,
+}
+
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    SelectPage(NavPage),
+    SelectPlaylist(usize),
+    SelectPlaylistSection(usize, usize),
+    PlaylistPressDown(usize, String),
+    PlaylistGapHover(Option<usize>),
+    OpenPlaylistContextMenu(usize),
+    ClosePlaylistContextMenu,
+    OpenDeletePlaylistModal,
+    CloseDeletePlaylistModal,
+    ToggleDeletePlaylistMd(bool),
+    ConfirmDeletePlaylist,
+    SelectSection(Option<usize>),
+    SelectStatusFilter(StatusFilter),
+    NavBack,
+    NavForward,
+    FocusSearch,
+    SetMode(ViewMode),
+    SetTrackLayout(TrackLayout),
+    SearchChanged(String),
+    RawSearchStep(isize),
+    HoverGap(Option<(Option<usize>, usize)>),
+    HoverTrackStatus(Option<String>),
+    GridCardEnter(String),
+    GridCardExit(String),
+    SidebarPlaylistEnter(usize),
+    SidebarPlaylistExit(usize),
+    TrackPressDown(Option<usize>, usize, String, String),
+    OpenTrackContextMenu(Option<usize>, usize, usize, String, String, bool),
+    CloseTrackContextMenu,
+    StartChangePosition,
+    CancelChangePosition,
+    PlaceMovingTrack(Option<usize>, usize),
+    RetryDownloadFromMenu,
+    RetryDownloadFinished(Result<String, String>),
+    DeleteTrackFromMenu,
+    CancelInteractive,
+    OpenAddSongModal(Option<usize>, usize, String),
+    CloseAddSongModal,
+    AddSongInputChanged(String),
+    SubmitAddSong,
+    AddSongFinished(
+        Result<
+            (
+                usize,
+                Option<usize>,
+                usize,
+                crate::markdown::RemoteTrack,
+                Option<u64>,
+                Option<Vec<u8>>,
+            ),
+            String,
+        >,
+    ),
+    RawAction(text_editor::Action),
+    PushDiffAction(text_editor::Action),
+    RawUndo,
+    RawRedo,
+    RawEditCmd(raw_editor::RawEditCmd),
+    SaveRawIfRaw,
+    VisualUndo,
+    VisualRedo,
+    ConnectUrlChanged(String),
+    PickConnectMdFile,
+    ConnectMdFilePicked(Option<PathBuf>),
+    SubmitConnect,
+    ConnectFinished(Result<(config::PlaylistConfig, String), String>),
+    RunSync,
+    SyncFinished(Result<Vec<String>, String>),
+    YtdlpUpdateFinished(Result<String, String>),
+    ToggleDaemon,
+    Tick,
+    AiOrganizeNotice,
+    PickPlaylistFile,
+    PlaylistFilePicked(usize, Option<PathBuf>),
+    OpenPath(PathBuf),
+    OpenToolPath(String),
+    OpenSectionM3u8(String),
+    ToggleSections,
+    ToggleTools,
+    OpenPushModal,
+    ClosePushModal,
+    PreviewPush,
+    PushPreviewFinished(Result<PushPreview, String>),
+    ExecutePush,
+    PushExecuteFinished(Result<String, String>),
+    EditInterval(String),
+    EditDownloadsDir(String),
+    EditPlaylistsDir(String),
+    EditYtdlp(String),
+    EditFfmpeg(String),
+    EditJsRuntime(String),
+    SelectSettingsTab(SettingsTab),
+    SettingsSearchChanged(String),
+    ConsoleInputChanged(String),
+    SubmitConsoleCommand,
+    EditBrowser(String),
+    ToggleArchiveMissing(bool),
+    ToggleLightMode(bool),
+    TogglePaneBorders(bool),
+    EditConsoleMode(String),
+    EditBgColor(String),
+    EditSurfaceColor(String),
+    EditAccentColor(String),
+    ToggleColorPicker(ColorTarget),
+    ColorWheelChanged(ColorTarget, f32, f32),
+    ColorBrightnessChanged(ColorTarget, f32),
+    ResetGuiColors,
+    EditConcurrency(usize),
+    InstallRequiredDeps,
+    InstallDepsFinished(Result<String, String>),
+    InstallFirefox,
+    InstallFirefoxFinished(Result<String, String>),
+    InstallJsRuntime,
+    InstallJsRuntimeFinished(Result<String, String>),
+    RecheckDeps,
+    DismissDepsPrompt,
+    NetStatusChecked(bool),
+    OpenUrl(String),
+    OpenConsoleSidebar,
+    DockConsoleWindow,
+    ConsoleAction(text_editor::Action),
+    ClearLogs,
+    StartDrag(DragPane),
+    CursorMoved(f32, f32),
+    WindowResized(window::Id, f32, f32),
+    WindowMaximized(window::Id, bool),
+    WindowMoved(window::Id, f32, f32),
+    WindowPosReady(window::Id, Option<Point>),
+    DragPollTick,
+    WindowClosed(window::Id),
+    FileHovered(window::Id, PathBuf),
+    FileDropped(window::Id, PathBuf),
+    FilesHoveredLeft(window::Id),
+    ApplyWindowStyle(u64),
+    Scrolled(ScrollTarget, f32),
+    DragWindow(window::Id),
+    MinimizeWindow(window::Id),
+    MaximizeWindow(window::Id),
+    CloseWindow(window::Id),
+    StartWindowResize(window::Id, window::Direction),
+    StopDrag,
+    CachedThumbsReady {
+        pl_idx: usize,
+        items: Vec<(String, u32, u32, Vec<u8>)>,
+        more: bool,
+    },
+    BootReady(BootPayload),
+    ThumbsLoaded(Vec<(String, Vec<u8>)>),
+    CoversRefreshed(bool),
+}
+
+impl AppState {
+    pub fn palette(&self) -> style::Palette {
+        style::theme_palette(
+            self.gui_cfg.light_mode,
+            &self.gui_cfg.bg_color,
+            &self.gui_cfg.surface_color,
+            &self.gui_cfg.accent_color,
+        )
+    }
+
+    pub fn clamped_pane_widths(&self) -> (f32, f32) {
+        clamped_widths_for(self.window_width, self.rail_width, self.sections_width)
+    }
+}
+
+
+impl SettingsForm {
+    pub(super) fn from_config(home: &Path, cfg: &Config, gui: &persist::GuiConfig) -> Self {
+        let ytdlp_display = tools::find_binary(home, &cfg.ytdlp_path)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| cfg.ytdlp_path.clone());
+        let ffmpeg_display = tools::find_binary(home, &cfg.ffmpeg_path)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| cfg.ffmpeg_path.clone());
+        let js_display = tools::find_js_runtime(Some(home), &cfg.js_runtime_path)
+            .map(|(_, p)| p.display().to_string())
+            .unwrap_or_else(|| cfg.js_runtime_path.clone());
+
+        Self {
+            sync_interval: cfg.sync_interval_minutes.to_string(),
+            downloads_dir: config::resolve_path(home, &cfg.downloads_dir)
+                .display()
+                .to_string(),
+            playlists_dir: config::resolve_path(home, &cfg.playlists_dir)
+                .display()
+                .to_string(),
+            ytdlp_path: ytdlp_display,
+            ffmpeg_path: ffmpeg_display,
+            js_runtime_path: js_display,
+            cookies_browser: cfg.cookies_from_browser.clone(),
+            archive_missing: cfg.archive_missing,
+            light_mode: gui.light_mode,
+            show_pane_borders: gui.show_pane_borders,
+            console_mode: gui.console_mode.clone(),
+            bg_color: gui.bg_color.clone(),
+            surface_color: gui.surface_color.clone(),
+            accent_color: gui.accent_color.clone(),
+            download_concurrency: cfg.download_concurrency.clamp(1, 4),
+        }
+    }
+}
