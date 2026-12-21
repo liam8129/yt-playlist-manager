@@ -1,0 +1,313 @@
+//! In-app console log buffer, file persistence, live event drain, and commands.
+
+use super::actions::{refresh_tool_state, reload_all, sync_raw_editor_if_visible};
+use super::state::{AppState, LogLine, Message};
+use super::style;
+use super::update;
+use super::workers::{
+    spawn_cached_thumbs_decode, spawn_media_backfill, start_sync_task, start_ytdlp_update,
+};
+use crate::config;
+use crate::sync;
+use crate::tools;
+use iced::widget::{operation, text_editor};
+use iced::{Point, Task, window};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub(super) fn console_log_file_path(home: &Path) -> PathBuf {
+    home.join("cache").join("console.log")
+}
+
+pub(super) fn reset_console_log_file(state: &AppState) {
+    let path = console_log_file_path(&state.home);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let body: String = state.logs.iter().map(|l| format!("{}\n", l.text)).collect();
+    let _ = fs::write(path, body);
+}
+
+pub(super) fn push_log_entry(state: &mut AppState, entry: LogLine) -> Task<Message> {
+    if let Ok(mut f) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(console_log_file_path(&state.home))
+    {
+        let _ = std::io::Write::write_all(&mut f, format!("{}\n", entry.text).as_bytes());
+    }
+    state.logs.push(entry);
+    if state.logs.len() > 250 {
+        let excess = state.logs.len() - 250;
+        state.logs.drain(0..excess);
+    }
+    sync_console_editor(state);
+    if state.console_open || state.console_window.is_some() {
+        operation::snap_to_end(state.console_id.clone())
+    } else {
+        Task::none()
+    }
+}
+
+pub(super) fn logs_as_plain_text(logs: &[LogLine]) -> String {
+    logs.iter()
+        .map(|l| l.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(super) fn sync_console_editor(state: &mut AppState) {
+    let text = logs_as_plain_text(&state.logs);
+    state.console_editor = text_editor::Content::with_text(&text);
+}
+
+/// Expands multi-line log entries so `ConsoleHighlighter` stays 1:1 with `text_editor` lines.
+pub(super) fn console_line_kinds(logs: &[LogLine]) -> Vec<style::LogKind> {
+    let mut kinds = Vec::with_capacity(logs.len());
+    for entry in logs {
+        for _ in entry.text.split('\n') {
+            kinds.push(entry.kind);
+        }
+    }
+    kinds
+}
+
+pub(super) fn push_log(state: &mut AppState, line: impl Into<String>) -> Task<Message> {
+    push_log_kind(state, line, style::LogKind::Info)
+}
+
+pub(super) fn push_log_kind(
+    state: &mut AppState,
+    line: impl Into<String>,
+    kind: style::LogKind,
+) -> Task<Message> {
+    push_log_entry(
+        state,
+        LogLine {
+            text: line.into(),
+            kind,
+            track_id: None,
+        },
+    )
+}
+
+pub(super) fn push_err(state: &mut AppState, line: impl Into<String>) -> Task<Message> {
+    push_log_kind(state, line, style::LogKind::Error)
+}
+
+pub(super) fn push_highlight(state: &mut AppState, line: impl Into<String>) -> Task<Message> {
+    push_log_kind(state, line, style::LogKind::Highlight)
+}
+
+pub(super) fn mark_track_downloaded(state: &mut AppState, video_id: &str) {
+    state.downloaded_ids.insert(video_id.to_string());
+    if let Some(entry) = state
+        .logs
+        .iter_mut()
+        .rev()
+        .find(|l| l.track_id.as_deref() == Some(video_id))
+    {
+        entry.kind = style::LogKind::Success;
+    }
+}
+
+pub(super) fn drain_live_logs(state: &mut AppState) -> Task<Message> {
+    let mut buffered = Vec::new();
+    if let Some(rx) = &state.live_log_rx {
+        while let Ok(ev) = rx.try_recv() {
+            buffered.push(ev);
+        }
+    }
+    let mut scroll = Task::none();
+    let mut meta_synced = false;
+    for ev in buffered {
+        match ev {
+            sync::SyncEvent::Log(line) => {
+                scroll = push_log(state, line);
+            }
+            sync::SyncEvent::MetadataSynced => {
+                meta_synced = true;
+            }
+            sync::SyncEvent::TrackDownloading { video_id, text } => {
+                scroll = push_log_entry(
+                    state,
+                    LogLine {
+                        text,
+                        kind: style::LogKind::Info,
+                        track_id: Some(video_id),
+                    },
+                );
+            }
+            sync::SyncEvent::TrackDownloaded { video_id } => {
+                mark_track_downloaded(state, &video_id);
+            }
+            sync::SyncEvent::TrackFailed { text } => {
+                scroll = push_err(state, text);
+            }
+            sync::SyncEvent::NetworkLost => {
+                if state.online {
+                    state.online = false;
+                    scroll = push_err(state, "Internet connection lost - waiting to reconnect...");
+                }
+            }
+        }
+    }
+    let meta_task = if meta_synced {
+        reload_all(state);
+        sync_raw_editor_if_visible(state);
+        Task::batch([spawn_cached_thumbs_decode(state), spawn_media_backfill(state)])
+    } else {
+        Task::none()
+    };
+    let mut push_lines = Vec::new();
+    if let Some(rx) = &state.push_log_rx {
+        while let Ok(line) = rx.try_recv() {
+            push_lines.push(line);
+        }
+    }
+    for line in push_lines {
+        state.push_progress = Some(line.clone());
+        if let Some(m) = &mut state.push_modal {
+            m.progress = Some(line.clone());
+        }
+        scroll = push_log(state, line);
+    }
+    let mut deps_lines = Vec::new();
+    if let Some(rx) = &state.deps_log_rx {
+        while let Ok(line) = rx.try_recv() {
+            deps_lines.push(line);
+        }
+    }
+    for line in deps_lines {
+        state.deps_status = Some(line.clone());
+        scroll = push_log(state, line);
+    }
+    Task::batch([scroll, meta_task])
+}
+
+pub(super) fn open_console_window(state: &mut AppState) -> Task<Message> {
+    open_console_window_at(state, None)
+}
+
+pub(super) fn open_console_window_at(state: &mut AppState, pos: Option<Point>) -> Task<Message> {
+    if let Some(id) = state.console_window {
+        return Task::batch([window::minimize(id, false), window::gain_focus(id)]);
+    }
+    let position = match pos {
+        Some(pt) => window::Position::Specific(pt),
+        None => window::Position::Centered,
+    };
+    let (id, open_task) = window::open(window::Settings {
+        size: iced::Size::new(760.0, 420.0),
+        min_size: Some(iced::Size::new(420.0, 220.0)),
+        position,
+        decorations: false,
+        ..Default::default()
+    });
+    state.console_window = Some(id);
+    state.console_win_width = 760.0;
+    state.console_snap_hover = false;
+    let style_task = open_task.then(move |_| window::raw_id::<u64>(id).map(Message::ApplyWindowStyle));
+    Task::batch([style_task, operation::snap_to_end(state.console_id.clone())])
+}
+
+pub(super) fn is_console_in_dock_zone(state: &AppState, cx: f32, cy: f32) -> bool {
+    let Some((mx, my)) = state.main_win_pos else {
+        return false;
+    };
+    let center_x = cx + state.console_win_width * 0.5;
+    let dock_top = my + state.window_height - state.console_height - 56.0;
+    let dock_bottom = my + state.window_height + 64.0;
+    let in_x = center_x >= mx + state.rail_width * 0.5 && center_x <= mx + state.window_width;
+    let in_y = cy >= dock_top && cy <= dock_bottom;
+    in_x && in_y
+}
+
+pub(super) fn dock_console_window(state: &mut AppState) -> Task<Message> {
+    let close_task = match state.console_window.take() {
+        Some(cw) => window::close(cw),
+        None => Task::none(),
+    };
+    state.console_window_dragging = false;
+    state.console_snap_hover = false;
+    state.console_open = true;
+    state.gui_state_dirty = true;
+    Task::batch([close_task, operation::snap_to_end(state.console_id.clone())])
+}
+
+pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Message> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Task::none();
+    }
+    let echo = push_log(state, format!("> {trimmed}"));
+    let mut parts = trimmed.split_whitespace();
+    let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
+    let arg = parts.next().map(|s| s.to_ascii_lowercase());
+
+    let res_task = match cmd.as_str() {
+        "help" | "?" => push_log(
+            state,
+            "Commands: help, check, sync, update, pause, resume, clear, open [data|downloads|playlists]",
+        ),
+        "check" => {
+            refresh_tool_state(state);
+            let r = &state.tool_report;
+            let yt = r.ytdlp.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "missing".to_string());
+            let ff = r.ffmpeg.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "missing".to_string());
+            let fx = r.firefox.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "missing".to_string());
+            let js = r
+                .js_runtime
+                .as_ref()
+                .map(|(rt, p)| format!("{rt} ({})", p.display()))
+                .unwrap_or_else(|| "missing".to_string());
+            push_log(
+                state,
+                format!("yt-dlp: {yt} | ffmpeg: {ff} | firefox: {fx} | js: {js}"),
+            )
+        }
+        "sync" => {
+            if state.busy || state.updating_ytdlp {
+                push_log(state, "A background task is already running.")
+            } else {
+                let target = state.playlists.get(state.active_pl).map(|p| p.name.clone());
+                start_sync_task(state, target)
+            }
+        }
+        "update" => start_ytdlp_update(state),
+        "pause" => {
+            if state.daemon_running {
+                update(state, Message::ToggleDaemon)
+            } else {
+                push_log(state, "Already paused.")
+            }
+        }
+        "resume" => {
+            if !state.daemon_running {
+                update(state, Message::ToggleDaemon)
+            } else {
+                push_log(state, "Already running.")
+            }
+        }
+        "clear" => {
+            state.logs.clear();
+            sync_console_editor(state);
+            reset_console_log_file(state);
+            Task::none()
+        }
+        "open" => {
+            let target = match arg.as_deref() {
+                Some("downloads") => config::resolve_path(&state.home, &state.cfg.downloads_dir),
+                Some("playlists") => config::resolve_path(&state.home, &state.cfg.playlists_dir),
+                _ => state.home.clone(),
+            };
+            tools::open_url(&target.to_string_lossy());
+            push_log(state, format!("Opened {}", target.display()))
+        }
+        _ => push_err(
+            state,
+            format!("Unknown command '{cmd}'. Type 'help' for available commands."),
+        ),
+    };
+    Task::batch([echo, res_task])
+}

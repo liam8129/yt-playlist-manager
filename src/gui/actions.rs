@@ -1,0 +1,737 @@
+//! Track, playlist, editor, navigation, scroll, and settings mutation helpers.
+
+use super::console::{push_err, push_highlight, push_log};
+use super::highlight;
+use super::persist::{self, SavedGuiState, StatusFilter};
+use super::state::{
+    AppState, ColorTarget, Message, NavPage, NavSnapshot, SettingsForm, TrackLayout, ViewMode,
+};
+use super::style;
+use super::views_tracks;
+use super::workers::{
+    load_workspace_data, read_cached_image, spawn_cached_thumbs_decode, spawn_missing_thumbs,
+};
+use crate::cache;
+use crate::config;
+use crate::markdown::{self, PlaylistDoc};
+use crate::sync;
+use crate::tools;
+use iced::widget::{Id, operation, text_editor};
+use iced::Task;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub(super) fn select_playlist_view(state: &mut AppState, idx: usize, sec: Option<usize>) -> Task<Message> {
+    let valid_sec = sec.filter(|&s| {
+        state
+            .playlists
+            .get(idx)
+            .is_some_and(|p| s < p.doc.sections.len())
+    });
+    if state.page != NavPage::PlaylistDetail
+        || state.active_pl != idx
+        || state.active_section != valid_sec
+    {
+        push_nav_history(state);
+    }
+    state.page = NavPage::PlaylistDetail;
+    state.active_pl = idx;
+    state.active_section = valid_sec;
+    state.active_status = None;
+    state.tracks_scroll_y = 0.0;
+    state.raw_scroll_y = 0.0;
+    state.sections_scroll_y = 0.0;
+    state.hovered_gap = None;
+    state.hovered_status_track = None;
+    state.hovered_grid_track = None;
+    state.push_modal = None;
+    state.context_menu = None;
+    state.moving_track = None;
+    state.query.clear();
+    state.push_preview = None;
+    state.gui_state_dirty = true;
+    refresh_active_file_missing(state);
+    sync_raw_editor_if_visible(state);
+    Task::batch([spawn_cached_thumbs_decode(state), spawn_missing_thumbs(state)])
+}
+
+pub(super) fn apply_move_track(
+    state: &mut AppState,
+    pl_idx: usize,
+    src_sec: Option<usize>,
+    src_idx: usize,
+    dst_sec: Option<usize>,
+    dst_idx: usize,
+    title: &str,
+) -> Task<Message> {
+    let Some(pl) = state.playlists.get_mut(pl_idx) else {
+        return Task::none();
+    };
+    if !markdown::move_track_at(&mut pl.doc, src_sec, src_idx, dst_sec, dst_idx) {
+        return Task::none();
+    }
+    let pos_num = if src_sec == dst_sec && src_idx < dst_idx {
+        dst_idx
+    } else {
+        dst_idx + 1
+    };
+    let log_task = persist_doc_change(
+        state,
+        pl_idx,
+        0,
+        format!("Moved '{title}' to position #{pos_num}"),
+    );
+    Task::batch([log_task, restore_tracks_scroll(state)])
+}
+
+pub(super) fn persist_doc_change(
+    state: &mut AppState,
+    pl_idx: usize,
+    remote_delta: isize,
+    log_msg: String,
+) -> Task<Message> {
+    let Some(pl) = state.playlists.get_mut(pl_idx) else {
+        return Task::none();
+    };
+    let prev_raw = pl.raw_md.clone();
+    let serialized = markdown::serialize(&pl.doc);
+    if let Some(parent) = pl.md_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Err(err) = fs::write(&pl.md_path, &serialized) {
+        let path_str = pl.md_path.display().to_string();
+        return push_err(state, format!("Failed writing {path_str}: {err}"));
+    }
+    if prev_raw != serialized {
+        if state.doc_undo.len() >= 50 {
+            state.doc_undo.remove(0);
+        }
+        state.doc_undo.push((pl_idx, prev_raw));
+        state.doc_redo.clear();
+    }
+    pl.raw_md = serialized;
+    if remote_delta != 0 {
+        let mut tc = cache::load_track_cache(&state.home, &pl.name);
+        if let Some(cnt) = tc.remote_count.as_mut() {
+            *cnt = ((*cnt as isize) + remote_delta).max(0) as usize;
+        }
+        pl.remote_count = tc.remote_count;
+        let _ = cache::save_track_cache(&state.home, &pl.name, &tc);
+    }
+    if pl_idx == state.active_pl {
+        sync_raw_editor_if_visible(state);
+    }
+    push_log(state, log_msg)
+}
+
+pub(super) fn apply_visual_history(state: &mut AppState, redo: bool) -> Task<Message> {
+    let entry = if redo {
+        state.doc_redo.pop()
+    } else {
+        state.doc_undo.pop()
+    };
+    let Some((pl_idx, target_raw)) = entry else {
+        return Task::none();
+    };
+    let Some(pl) = state.playlists.get_mut(pl_idx) else {
+        return Task::none();
+    };
+    let current_raw = pl.raw_md.clone();
+    if let Err(err) = fs::write(&pl.md_path, &target_raw) {
+        if redo {
+            state.doc_redo.push((pl_idx, target_raw));
+        } else {
+            state.doc_undo.push((pl_idx, target_raw));
+        }
+        let path_str = pl.md_path.display().to_string();
+        return push_err(state, format!("Failed writing {path_str}: {err}"));
+    }
+    if redo {
+        state.doc_undo.push((pl_idx, current_raw));
+    } else {
+        state.doc_redo.push((pl_idx, current_raw));
+    }
+    pl.doc = markdown::parse(&target_raw, &pl.name, &pl.url);
+    pl.raw_md = target_raw;
+    if pl_idx == state.active_pl {
+        sync_raw_editor_if_visible(state);
+    }
+    push_log(
+        state,
+        if redo {
+            "Redid visual playlist edit"
+        } else {
+            "Undid visual playlist edit"
+        },
+    )
+}
+
+pub fn collect_raw_matches(content: &text_editor::Content, query: &str) -> Vec<(usize, usize, usize)> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (line_idx, line) in content.lines().enumerate() {
+        for range in highlight::find_line_match_ranges(&line.text, &q) {
+            out.push((line_idx, range.start, range.end));
+        }
+    }
+    out
+}
+
+pub(super) fn sync_push_diff_editor(state: &mut AppState) {
+    let text = state
+        .push_modal
+        .as_ref()
+        .and_then(|m| m.preview.as_ref())
+        .map(|pr| {
+            pr.diff_lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    state.push_diff_editor = text_editor::Content::with_text(&text);
+    state.push_diff_match_idx = 0;
+}
+
+pub(super) fn jump_editor_match(
+    content: &mut text_editor::Content,
+    scroll_id: &Id,
+    match_idx: &mut usize,
+    query: &str,
+    step: isize,
+) -> Task<Message> {
+    let matches = collect_raw_matches(content, query);
+    if matches.is_empty() {
+        *match_idx = 0;
+        return Task::none();
+    }
+    let len = matches.len() as isize;
+    let cur = ((*match_idx).min(matches.len() - 1)) as isize;
+    let next_idx = (cur + step).rem_euclid(len) as usize;
+    *match_idx = next_idx;
+    let (line, start, end) = matches[next_idx];
+    content.move_to(text_editor::Cursor {
+        position: text_editor::Position { line, column: end },
+        selection: Some(text_editor::Position { line, column: start }),
+    });
+    let y = (8.0 + line as f32 * 20.0 - 80.0).max(0.0);
+    operation::scroll_to(
+        scroll_id.clone(),
+        iced::widget::scrollable::AbsoluteOffset {
+            x: Some(0.0),
+            y: Some(y),
+        },
+    )
+}
+
+pub(super) fn jump_raw_match(state: &mut AppState, step: isize) -> Task<Message> {
+    jump_editor_match(
+        &mut state.raw_editor,
+        &state.raw_scroll_id,
+        &mut state.raw_match_idx,
+        &state.query,
+        step,
+    )
+}
+
+pub(super) fn jump_push_diff_match(state: &mut AppState, step: isize) -> Task<Message> {
+    jump_editor_match(
+        &mut state.push_diff_editor,
+        &state.push_diff_scroll_id,
+        &mut state.push_diff_match_idx,
+        &state.query,
+        step,
+    )
+}
+
+/// Ensures the song list pane keeps at least 360px and always remains wider than Sections.
+pub fn clamped_widths_for(window_w: f32, rail_w: f32, sections_w: f32) -> (f32, f32) {
+    let min_rail = 165.0_f32;
+    let min_sections = 195.0_f32;
+    let min_songs = 360.0_f32;
+    let dividers = 12.0_f32;
+
+    let max_rail = (window_w - min_sections - min_songs - dividers).clamp(min_rail, 320.0);
+    let rail = rail_w.clamp(min_rail, max_rail);
+
+    let remaining = (window_w - rail - dividers).max(min_sections + min_songs);
+    let max_sections = ((remaining - min_songs).min((remaining - 40.0) * 0.5))
+        .clamp(min_sections, 420.0);
+    let sections = sections_w.clamp(min_sections, max_sections);
+    (rail, sections)
+}
+
+pub(super) fn refresh_active_file_missing(state: &mut AppState) {
+    let Some(pl) = state.playlists.get_mut(state.active_pl) else {
+        return;
+    };
+    let exists = pl.md_path.is_file();
+    if !exists && !pl.file_missing {
+        pl.file_missing = true;
+        pl.doc = PlaylistDoc {
+            title: pl.name.clone(),
+            url: pl.url.clone(),
+            root_tracks: Vec::new(),
+            sections: Vec::new(),
+        };
+        pl.raw_md.clear();
+    } else if exists && pl.file_missing {
+        let raw_md = fs::read_to_string(&pl.md_path).unwrap_or_default();
+        pl.doc = markdown::parse(&raw_md, &pl.name, &pl.url);
+        pl.raw_md = raw_md;
+        pl.file_missing = false;
+    }
+}
+
+pub(super) fn normalize_tool_setting(home: &Path, raw: &str, default_name: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return default_name.to_string();
+    }
+    if let Some(auto) = tools::find_binary(home, default_name) {
+        if Path::new(trimmed) == auto {
+            return default_name.to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+pub(super) fn save_raw_md(state: &mut AppState) -> Task<Message> {
+    let Some(pl) = state.playlists.get_mut(state.active_pl) else {
+        return Task::none();
+    };
+    let text = state.raw_editor.text();
+    if let Some(parent) = pl.md_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Err(err) = fs::write(&pl.md_path, &text) {
+        let path_str = pl.md_path.display().to_string();
+        return push_err(state, format!("Failed saving {path_str}: {err}"));
+    }
+    pl.doc = markdown::parse(&text, &pl.name, &pl.url);
+    state.raw_history.set_baseline(&text);
+    pl.raw_md = text;
+    let saved_path = pl.md_path.display().to_string();
+    state.raw_dirty = false;
+    push_highlight(state, format!("Saved {saved_path}"))
+}
+
+pub(super) fn normalize_setting_dir(home: &Path, raw: &str, default_rel: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return PathBuf::from(default_rel);
+    }
+    let candidate = PathBuf::from(trimmed);
+    if candidate == home.join(default_rel) {
+        PathBuf::from(default_rel)
+    } else {
+        candidate
+    }
+}
+
+pub(super) fn missing_tools_from_report(report: &tools::ToolReport) -> Vec<&'static str> {
+    let mut missing = Vec::new();
+    if report.ytdlp.is_none() {
+        missing.push("yt-dlp");
+    }
+    if report.ffmpeg.is_none() {
+        missing.push("ffmpeg");
+    }
+    missing
+}
+
+pub(super) fn refresh_tool_state(state: &mut AppState) {
+    refresh_tool_state_with(state, true);
+}
+
+pub(super) fn refresh_tool_state_with(state: &mut AppState, allow_auto_promote: bool) {
+    state.tool_report = tools::inspect_tools(&state.home, &state.cfg);
+    state.missing_tools = missing_tools_from_report(&state.tool_report);
+    sync_cookie_browser_with_firefox(state, allow_auto_promote);
+}
+
+pub(super) fn sync_cookie_browser_with_firefox(state: &mut AppState, allow_auto_promote: bool) {
+    let has_fx = state.tool_report.firefox.is_some();
+    let cur = state.cfg.cookies_from_browser.trim();
+    let want = if !has_fx {
+        "auto"
+    } else if allow_auto_promote && (cur.is_empty() || !cur.eq_ignore_ascii_case("firefox")) {
+        "firefox"
+    } else if !cur.eq_ignore_ascii_case("auto") && !cur.eq_ignore_ascii_case("firefox") {
+        "firefox"
+    } else {
+        return;
+    };
+
+    if !cur.eq_ignore_ascii_case(want) {
+        state.cfg.cookies_from_browser = want.to_string();
+        state.settings.cookies_browser = want.to_string();
+        let _ = config::save(&state.home, &state.cfg);
+    }
+}
+
+pub(super) fn current_nav_snapshot(state: &AppState) -> NavSnapshot {
+    NavSnapshot {
+        page: state.page,
+        active_pl: state.active_pl,
+        active_section: state.active_section,
+        active_status: state.active_status,
+        mode: state.mode,
+        track_layout: state.track_layout,
+    }
+}
+
+pub(super) fn push_nav_history(state: &mut AppState) {
+    let snap = current_nav_snapshot(state);
+    if state.nav_back.last() != Some(&snap) {
+        if state.nav_back.len() >= 64 {
+            state.nav_back.remove(0);
+        }
+        state.nav_back.push(snap);
+    }
+    state.nav_forward.clear();
+}
+
+pub(super) fn apply_nav_snapshot(state: &mut AppState, snap: NavSnapshot) -> Task<Message> {
+    let prev_pl = state.active_pl;
+    state.page = if snap.page == NavPage::PlaylistDetail && state.playlists.is_empty() {
+        NavPage::PlaylistsHome
+    } else {
+        snap.page
+    };
+    state.active_pl = snap.active_pl.min(state.playlists.len().saturating_sub(1));
+    state.active_section = snap.active_section.filter(|&idx| {
+        state
+            .playlists
+            .get(state.active_pl)
+            .is_some_and(|p| idx < p.doc.sections.len())
+    });
+    state.active_status = if state.active_section.is_some() {
+        None
+    } else {
+        snap.active_status
+    };
+    let prev_layout = state.track_layout;
+    if state.active_pl == prev_pl && prev_layout != snap.track_layout {
+        let show_reason = matches!(
+            snap.active_status,
+            Some(StatusFilter::Pending) | Some(StatusFilter::Deleted)
+        );
+        state.tracks_scroll_y =
+            views_tracks::convert_tracks_scroll_y(state, prev_layout, snap.track_layout, show_reason);
+    }
+    state.mode = snap.mode;
+    state.track_layout = snap.track_layout;
+    state.hovered_gap = None;
+    state.hovered_status_track = None;
+    state.hovered_grid_track = None;
+    state.push_modal = None;
+    state.context_menu = None;
+    state.moving_track = None;
+    state.gui_state_dirty = true;
+    if state.active_pl != prev_pl {
+        refresh_active_file_missing(state);
+        sync_raw_editor_if_visible(state);
+        Task::batch([spawn_cached_thumbs_decode(state), spawn_missing_thumbs(state)])
+    } else {
+        if state.mode == ViewMode::Raw && !state.raw_dirty {
+            sync_raw_editor_from_active(state);
+        }
+        restore_scroll_tasks(state)
+    }
+}
+
+pub(super) fn snapshot_gui_state(state: &AppState) -> SavedGuiState {
+    let page = match state.page {
+        NavPage::PlaylistsHome => "PlaylistsHome",
+        NavPage::PlaylistDetail => "PlaylistDetail",
+        NavPage::AddPlaylist => "AddPlaylist",
+        NavPage::Push => "PlaylistsHome",
+        NavPage::Settings => "Settings",
+    }
+    .to_string();
+    SavedGuiState {
+        page,
+        active_playlist: state.playlists.get(state.active_pl).map(|p| p.name.clone()),
+        active_section: state.active_section,
+        active_status: state.active_status,
+        mode: match state.mode {
+            ViewMode::Visual => "Visual".to_string(),
+            ViewMode::Raw => "Raw".to_string(),
+        },
+        track_layout: match state.track_layout {
+            TrackLayout::List => "List".to_string(),
+            TrackLayout::Grid => "Grid".to_string(),
+        },
+        query: state.query.clone(),
+        sections_open: state.sections_open,
+        tools_open: state.tools_open,
+        console_open: Some(state.console_open),
+        console_window_open: state.console_window.is_some(),
+        rail_width: state.rail_width,
+        sections_width: state.sections_width,
+        console_height: state.console_height,
+        window_width: state.main_restored_size.0,
+        window_height: state.main_restored_size.1,
+        tracks_scroll_y: state.tracks_scroll_y,
+        raw_scroll_y: state.raw_scroll_y,
+        sections_scroll_y: state.sections_scroll_y,
+        home_scroll_y: state.home_scroll_y,
+        settings_scroll_y: state.settings_scroll_y,
+    }
+}
+
+pub(super) fn flush_gui_state(state: &mut AppState) {
+    let snap = snapshot_gui_state(state);
+    let _ = persist::save(&state.home, &snap);
+    state.gui_state_dirty = false;
+    state.last_gui_save_at = Instant::now();
+}
+
+pub(super) fn restore_scroll_tasks(state: &AppState) -> Task<Message> {
+    let mut tasks = Vec::new();
+    let push_if = |tasks: &mut Vec<Task<Message>>, id: &Id, y: f32| {
+        if y > 0.0 {
+            tasks.push(operation::scroll_to(
+                id.clone(),
+                iced::widget::scrollable::AbsoluteOffset {
+                    x: Some(0.0),
+                    y: Some(y),
+                },
+            ));
+        }
+    };
+    match state.page {
+        NavPage::PlaylistsHome => push_if(&mut tasks, &state.home_scroll_id, state.home_scroll_y),
+        NavPage::PlaylistDetail => {
+            push_if(&mut tasks, &state.sections_scroll_id, state.sections_scroll_y);
+            match state.mode {
+                ViewMode::Visual => {
+                    push_if(&mut tasks, &state.tracks_scroll_id, state.tracks_scroll_y);
+                }
+                ViewMode::Raw => {
+                    push_if(&mut tasks, &state.raw_scroll_id, state.raw_scroll_y);
+                }
+            }
+        }
+        NavPage::Settings => push_if(&mut tasks, &state.settings_scroll_id, state.settings_scroll_y),
+        _ => {}
+    }
+    Task::batch(tasks)
+}
+
+pub(super) fn restore_tracks_scroll(state: &AppState) -> Task<Message> {
+    if state.page == NavPage::PlaylistDetail && state.mode == ViewMode::Visual {
+        operation::scroll_to(
+            state.tracks_scroll_id.clone(),
+            iced::widget::scrollable::AbsoluteOffset {
+                x: Some(0.0),
+                y: Some(state.tracks_scroll_y),
+            },
+        )
+    } else {
+        Task::none()
+    }
+}
+
+pub(super) fn clean_failure_reason(raw: &str) -> String {
+    let lines: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let chosen = lines
+        .iter()
+        .copied()
+        .find(|l| {
+            let s = l.strip_prefix("yt-dlp failed:").unwrap_or(l).trim();
+            s.starts_with("ERROR:")
+        })
+        .or_else(|| lines.first().copied())
+        .unwrap_or("");
+
+    let mut s = chosen.strip_prefix("yt-dlp failed:").unwrap_or(chosen).trim();
+    for prefix in ["ERROR:", "WARNING:"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim();
+        }
+    }
+    if s.starts_with('[') {
+        if let Some(end) = s.find(']') {
+            s = s[end + 1..].trim_start_matches(':').trim();
+        }
+    }
+    if let Some((first, rest)) = s.split_once(": ") {
+        let id_part = first.trim();
+        if !id_part.is_empty() && !id_part.contains(' ') && id_part.len() <= 20 {
+            s = rest.trim();
+        }
+    }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub(super) fn is_md_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+}
+
+pub(super) fn apply_connect_md_path(state: &mut AppState, chosen: &Path) {
+    match sync::validate_existing_md_file(&state.home, &state.cfg, chosen) {
+        Ok(_) => {
+            state.connect_url = chosen.display().to_string();
+            state.connect_error = None;
+        }
+        Err(err) => {
+            state.connect_error = Some(err);
+        }
+    }
+}
+
+pub(super) fn color_target_current(state: &AppState, target: ColorTarget) -> iced::Color {
+    let base = style::palette(state.settings.light_mode);
+    match target {
+        ColorTarget::Bg => style::parse_hex_color(&state.settings.bg_color).unwrap_or(base.main_bg),
+        ColorTarget::Surface => {
+            style::parse_hex_color(&state.settings.surface_color).unwrap_or(base.tray_bg)
+        }
+        ColorTarget::Accent => {
+            style::parse_hex_color(&state.settings.accent_color).unwrap_or(base.maroon)
+        }
+    }
+}
+
+pub(super) fn set_color_target_hex(state: &mut AppState, target: ColorTarget, hex: String) -> Task<Message> {
+    match target {
+        ColorTarget::Bg => state.settings.bg_color = hex,
+        ColorTarget::Surface => state.settings.surface_color = hex,
+        ColorTarget::Accent => state.settings.accent_color = hex,
+    }
+    persist_settings(state, false)
+}
+
+pub(super) fn update_color_setting(raw: &str, dest: &mut String) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        dest.clear();
+    } else if style::parse_hex_color(trimmed).is_some() {
+        let bare = trimmed.strip_prefix('#').unwrap_or(trimmed);
+        *dest = format!("#{}", bare.to_ascii_uppercase());
+    }
+}
+
+pub(super) fn persist_settings(state: &mut AppState, reload_dirs: bool) -> Task<Message> {
+    if let Ok(mins) = state.settings.sync_interval.trim().parse::<u64>() {
+        let clamped = mins.max(config::MIN_SYNC_INTERVAL_MINUTES);
+        state.settings.sync_interval = clamped.to_string();
+        if state.cfg.sync_interval_minutes != clamped {
+            state.cfg.sync_interval_minutes = clamped;
+            state.next_sync_at = Instant::now() + Duration::from_secs(clamped * 60);
+        }
+    }
+    if !state.settings.downloads_dir.trim().is_empty() {
+        state.cfg.downloads_dir =
+            normalize_setting_dir(&state.home, &state.settings.downloads_dir, "downloads");
+    }
+    if !state.settings.playlists_dir.trim().is_empty() {
+        state.cfg.playlists_dir =
+            normalize_setting_dir(&state.home, &state.settings.playlists_dir, "playlists");
+    }
+    state.cfg.ytdlp_path = normalize_tool_setting(&state.home, &state.settings.ytdlp_path, "yt-dlp");
+    state.cfg.ffmpeg_path =
+        normalize_tool_setting(&state.home, &state.settings.ffmpeg_path, "ffmpeg");
+    let js_trimmed = state.settings.js_runtime_path.trim().trim_matches('"');
+    state.cfg.js_runtime_path = if js_trimmed.is_empty() || js_trimmed.eq_ignore_ascii_case("auto") {
+        String::new()
+    } else {
+        js_trimmed.to_string()
+    };
+    state.cfg.cookies_from_browser = state.settings.cookies_browser.trim().to_string();
+    state.cfg.archive_missing = state.settings.archive_missing;
+    state.cfg.download_concurrency = state.settings.download_concurrency.clamp(1, 4);
+
+    state.gui_cfg.light_mode = state.settings.light_mode;
+    state.gui_cfg.show_pane_borders = state.settings.show_pane_borders;
+    state.gui_cfg.console_mode = state.settings.console_mode.clone();
+    update_color_setting(&state.settings.bg_color, &mut state.gui_cfg.bg_color);
+    update_color_setting(&state.settings.surface_color, &mut state.gui_cfg.surface_color);
+    update_color_setting(&state.settings.accent_color, &mut state.gui_cfg.accent_color);
+
+    if let Err(err) = config::save(&state.home, &state.cfg) {
+        return push_err(state, format!("Settings error: {err}"));
+    }
+    if let Err(err) = persist::save_gui_config(&state.home, &state.gui_cfg) {
+        return push_err(state, format!("GUI settings error: {err}"));
+    }
+    refresh_tool_state_with(state, false);
+    if reload_dirs {
+        let _ = sync::discover_folder_playlists(&state.home, &mut state.cfg);
+        let (playlists, downloaded_ids) = load_workspace_data(&state.home, &state.cfg);
+        state.playlists = playlists;
+        state.downloaded_ids = downloaded_ids;
+        if state.active_pl >= state.playlists.len() {
+            state.active_pl = 0;
+        }
+        sync_raw_editor_if_visible(state);
+        return spawn_cached_thumbs_decode(state);
+    }
+    Task::none()
+}
+
+pub(super) fn reload_all(state: &mut AppState) {
+    let prev_name = state.playlists.get(state.active_pl).map(|p| p.name.clone());
+    state.gui_cfg = persist::load_gui_config(&state.home);
+    if let Ok(fresh) = config::load_or_create(&state.home) {
+        state.cfg = fresh;
+        let _ = sync::discover_folder_playlists(&state.home, &mut state.cfg);
+        state.settings = SettingsForm::from_config(&state.home, &state.cfg, &state.gui_cfg);
+    }
+    refresh_tool_state(state);
+    let (playlists, downloaded_ids) = load_workspace_data(&state.home, &state.cfg);
+    state.playlists = playlists;
+    state.downloaded_ids = downloaded_ids;
+    state.active_pl = prev_name
+        .as_deref()
+        .and_then(|name| state.playlists.iter().position(|p| p.name == name))
+        .unwrap_or(state.active_pl)
+        .min(state.playlists.len().saturating_sub(1));
+}
+
+pub(super) fn reload_playlist_meta(state: &mut AppState) {
+    for pl in &mut state.playlists {
+        let tc = cache::load_track_cache(&state.home, &pl.name);
+        pl.owner_name = tc.owner_name;
+        pl.owner_url = tc.owner_url;
+        pl.remote_count = tc.remote_count;
+        pl.avatar_handle = read_cached_image(&state.home, &tc.avatar_file, (48, 48)).0;
+        let (cover_h, cover_sz) = read_cached_image(&state.home, &tc.cover_file, (320, 180));
+        pl.cover_handle = cover_h;
+        pl.cover_size = cover_sz;
+    }
+}
+
+pub(super) fn sync_raw_editor_from_active(state: &mut AppState) {
+    let raw = state
+        .playlists
+        .get(state.active_pl)
+        .map(|p| p.raw_md.as_str())
+        .unwrap_or("");
+    state.raw_editor = text_editor::Content::with_text(raw);
+    state.raw_history.reset(raw);
+    state.raw_dirty = false;
+}
+
+pub(super) fn sync_raw_editor_if_visible(state: &mut AppState) {
+    if state.page == NavPage::PlaylistDetail && state.mode == ViewMode::Raw {
+        sync_raw_editor_from_active(state);
+    } else {
+        state.raw_editor = text_editor::Content::new();
+        state.raw_history.reset("");
+        state.raw_dirty = false;
+    }
+}

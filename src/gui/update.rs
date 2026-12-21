@@ -1,0 +1,143 @@
+//! Top-level GUI message router delegating to focused `update_*` modules.
+
+use super::state::{AppState, Message};
+use super::{update_playlists, update_settings, update_sync_push, update_window};
+use iced::Task;
+
+pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
+    match msg {
+        Message::SelectPage(..)
+        | Message::SelectPlaylist(..)
+        | Message::SelectPlaylistSection(..)
+        | Message::PlaylistPressDown(..)
+        | Message::PlaylistGapHover(..)
+        | Message::OpenPlaylistContextMenu(..)
+        | Message::ClosePlaylistContextMenu
+        | Message::OpenDeletePlaylistModal
+        | Message::CloseDeletePlaylistModal
+        | Message::ToggleDeletePlaylistMd(..)
+        | Message::ConfirmDeletePlaylist
+        | Message::SelectSection(..)
+        | Message::SelectStatusFilter(..)
+        | Message::NavBack
+        | Message::NavForward
+        | Message::FocusSearch
+        | Message::SetMode(..)
+        | Message::SetTrackLayout(..)
+        | Message::SearchChanged(..)
+        | Message::RawSearchStep(..)
+        | Message::HoverGap(..)
+        | Message::HoverTrackStatus(..)
+        | Message::GridCardEnter(..)
+        | Message::GridCardExit(..)
+        | Message::SidebarPlaylistEnter(..)
+        | Message::SidebarPlaylistExit(..)
+        | Message::TrackPressDown(..)
+        | Message::OpenTrackContextMenu(..)
+        | Message::CloseTrackContextMenu
+        | Message::StartChangePosition
+        | Message::CancelChangePosition
+        | Message::PlaceMovingTrack(..)
+        | Message::RetryDownloadFromMenu
+        | Message::RetryDownloadFinished(..)
+        | Message::DeleteTrackFromMenu
+        | Message::CancelInteractive
+        | Message::OpenAddSongModal(..)
+        | Message::CloseAddSongModal
+        | Message::AddSongInputChanged(..)
+        | Message::SubmitAddSong
+        | Message::AddSongFinished(..)
+        | Message::RawAction(..)
+        | Message::RawUndo
+        | Message::RawRedo
+        | Message::RawEditCmd(..)
+        | Message::SaveRawIfRaw
+        | Message::ConnectUrlChanged(..)
+        | Message::PickConnectMdFile
+        | Message::ConnectMdFilePicked(..)
+        | Message::SubmitConnect
+        | Message::ConnectFinished(..) => update_playlists::handle_playlists(state, msg),
+        Message::RunSync
+        | Message::SyncFinished(..)
+        | Message::YtdlpUpdateFinished(..)
+        | Message::ToggleDaemon
+        | Message::Tick
+        | Message::AiOrganizeNotice
+        | Message::PickPlaylistFile
+        | Message::PlaylistFilePicked(..)
+        | Message::OpenPath(..)
+        | Message::OpenToolPath(..)
+        | Message::OpenSectionM3u8(..)
+        | Message::ToggleSections
+        | Message::ToggleTools
+        | Message::PushDiffAction(..)
+        | Message::VisualUndo
+        | Message::VisualRedo
+        | Message::OpenPushModal
+        | Message::ClosePushModal
+        | Message::PreviewPush
+        | Message::PushPreviewFinished(..)
+        | Message::ExecutePush
+        | Message::PushExecuteFinished(..) => update_sync_push::handle_sync_push(state, msg),
+        Message::EditInterval(..)
+        | Message::EditDownloadsDir(..)
+        | Message::EditPlaylistsDir(..)
+        | Message::EditYtdlp(..)
+        | Message::EditFfmpeg(..)
+        | Message::EditJsRuntime(..)
+        | Message::SelectSettingsTab(..)
+        | Message::SettingsSearchChanged(..)
+        | Message::ConsoleInputChanged(..)
+        | Message::SubmitConsoleCommand
+        | Message::EditBrowser(..)
+        | Message::ToggleArchiveMissing(..)
+        | Message::ToggleLightMode(..)
+        | Message::TogglePaneBorders(..)
+        | Message::EditConsoleMode(..)
+        | Message::EditBgColor(..)
+        | Message::EditSurfaceColor(..)
+        | Message::EditAccentColor(..)
+        | Message::ToggleColorPicker(..)
+        | Message::ColorWheelChanged(..)
+        | Message::ColorBrightnessChanged(..)
+        | Message::ResetGuiColors
+        | Message::EditConcurrency(..)
+        | Message::InstallRequiredDeps
+        | Message::InstallDepsFinished(..)
+        | Message::InstallFirefox
+        | Message::InstallFirefoxFinished(..)
+        | Message::InstallJsRuntime
+        | Message::InstallJsRuntimeFinished(..)
+        | Message::RecheckDeps
+        | Message::DismissDepsPrompt
+        | Message::NetStatusChecked(..)
+        | Message::OpenUrl(..) => update_settings::handle_settings(state, msg),
+        Message::OpenConsoleSidebar
+        | Message::DockConsoleWindow
+        | Message::ConsoleAction(..)
+        | Message::ClearLogs
+        | Message::StartDrag(..)
+        | Message::CursorMoved(..)
+        | Message::WindowResized(..)
+        | Message::WindowMaximized(..)
+        | Message::WindowMoved(..)
+        | Message::WindowPosReady(..)
+        | Message::DragPollTick
+        | Message::WindowClosed(..)
+        | Message::FileHovered(..)
+        | Message::FilesHoveredLeft(..)
+        | Message::FileDropped(..)
+        | Message::ApplyWindowStyle(..)
+        | Message::Scrolled(..)
+        | Message::DragWindow(..)
+        | Message::MinimizeWindow(..)
+        | Message::MaximizeWindow(..)
+        | Message::CloseWindow(..)
+        | Message::StartWindowResize(..)
+        | Message::StopDrag
+        | Message::BootReady(..)
+        | Message::CachedThumbsReady { .. }
+        | Message::ThumbsLoaded(..)
+        | Message::CoversRefreshed(..) => update_window::handle_window(state, msg),
+    }
+}

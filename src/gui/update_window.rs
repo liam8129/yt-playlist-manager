@@ -1,0 +1,490 @@
+//! Console window, pane resizing, window events, drag-and-drop, and boot media handlers.
+
+use super::actions::*;
+use super::console::*;
+use super::persist;
+use super::state::*;
+use super::workers::*;
+use crate::config;
+use crate::tools;
+use iced::widget::{image, operation};
+use iced::{Point, Task, window};
+
+pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message> {
+    match msg {
+        Message::OpenConsoleSidebar => {
+            state.moving_track = None;
+            state.gui_state_dirty = true;
+            if let Some(id) = state.console_window {
+                return Task::batch([window::minimize(id, false), window::gain_focus(id)]);
+            }
+            match state.gui_cfg.console_mode.as_str() {
+                "window" => open_console_window(state),
+                "terminal" => {
+                    tools::open_external_terminal(&console_log_file_path(&state.home));
+                    push_log(state, "Opened external terminal console")
+                }
+                _ => {
+                    if state.console_open {
+                        state.console_open = false;
+                        Task::none()
+                    } else {
+                        state.console_open = true;
+                        operation::snap_to_end(state.console_id.clone())
+                    }
+                }
+            }
+        }
+        Message::DockConsoleWindow => dock_console_window(state),
+        Message::ConsoleAction(action) => {
+            if !action.is_edit() {
+                state.console_editor.perform(action);
+            }
+            Task::none()
+        }
+        Message::ClearLogs => {
+            state.moving_track = None;
+            state.logs.clear();
+            sync_console_editor(state);
+            reset_console_log_file(state);
+            Task::none()
+        }
+        Message::StartDrag(pane) => {
+            state.dragging = Some(pane);
+            state.console_drag_anchor = state.cursor_pos;
+            Task::none()
+        }
+        Message::CursorMoved(x, y) => {
+            state.cursor_pos = (x, y);
+            let mut activated_drag = false;
+            if let Some(drag) = &mut state.drag_track {
+                if !drag.active && (x - drag.start.0).hypot(y - drag.start.1) > 8.0 {
+                    drag.active = true;
+                    activated_drag = true;
+                }
+            }
+            if let Some(dp) = &mut state.drag_playlist {
+                if !dp.active && (x - dp.start.0).hypot(y - dp.start.1) > 6.0 {
+                    dp.active = true;
+                }
+            }
+            let drag_scroll = if activated_drag {
+                restore_tracks_scroll(state)
+            } else {
+                Task::none()
+            };
+            let mut task = Task::none();
+            if let Some((drag_win, sx, sy)) = state.titlebar_drag {
+                if (x - sx).hypot(y - sy) > 6.0 {
+                    state.titlebar_drag = None;
+                    let is_console = Some(drag_win) == state.console_window;
+                    let (mx, my) = if is_console {
+                        state.console_win_pos.unwrap_or((0.0, 0.0))
+                    } else {
+                        state.main_win_pos.unwrap_or((0.0, 0.0))
+                    };
+                    let cur_w = if is_console {
+                        state.console_win_width
+                    } else {
+                        state.window_width
+                    };
+                    let restored_w = if is_console {
+                        state.console_restored_size.0
+                    } else {
+                        state.main_restored_size.0
+                    };
+                    if is_console {
+                        state.console_maximized = false;
+                        state.console_window_dragging = true;
+                    } else {
+                        state.main_maximized = false;
+                    }
+                    let ratio = (sx / cur_w.max(1.0)).clamp(0.05, 0.95);
+                    let target_x = (mx + x) - restored_w * ratio;
+                    let target_y = (my + y - 15.0).max(0.0);
+                    task = window::maximize(drag_win, false)
+                        .chain(window::move_to(drag_win, iced::Point::new(target_x, target_y)))
+                        .chain(window::drag(drag_win));
+                }
+            }
+            let drag_task = match state.dragging {
+                Some(DragPane::Rail) => {
+                    let (rw, _) = clamped_widths_for(state.window_width, x, state.sections_width);
+                    state.rail_width = rw;
+                    Task::none()
+                }
+                Some(DragPane::Sections) => {
+                    let (rw, sw) =
+                        clamped_widths_for(state.window_width, state.rail_width, x - state.rail_width - 6.0);
+                    state.rail_width = rw;
+                    state.sections_width = sw;
+                    Task::none()
+                }
+                Some(DragPane::Console) => {
+                    let max_h = (state.window_height * 0.65).max(180.0);
+                    state.console_height = (state.window_height - y - 10.0).clamp(96.0, max_h);
+                    Task::none()
+                }
+                Some(DragPane::ConsoleDockDrag) => {
+                    let (ax, ay) = state.console_drag_anchor;
+                    if (x - ax).hypot(y - ay) > 14.0 {
+                        state.dragging = None;
+                        state.console_open = false;
+                        let spawn = state.main_win_pos.map(|(mx, my)| {
+                            Point::new(mx + (x - 180.0).max(0.0), my + (y - 16.0).max(0.0))
+                        });
+                        open_console_window_at(state, spawn)
+                    } else {
+                        Task::none()
+                    }
+                }
+                None => Task::none(),
+            };
+            Task::batch([drag_scroll, task, drag_task])
+        }
+        Message::WindowResized(win_id, w, h) => {
+            let mut tasks = vec![
+                window::is_maximized(win_id).map(move |m| Message::WindowMaximized(win_id, m)),
+            ];
+            if Some(win_id) == state.console_window {
+                state.console_win_width = w;
+            } else if Some(win_id) == state.main_window {
+                state.window_width = w;
+                state.window_height = h;
+                state.gui_state_dirty = true;
+                let max_h = (h * 0.65).max(180.0);
+                if state.console_height > max_h {
+                    state.console_height = max_h;
+                }
+                if state.pending_scroll_restore && !state.boot_loading {
+                    state.pending_scroll_restore = false;
+                    tasks.push(restore_scroll_tasks(state));
+                }
+            }
+            Task::batch(tasks)
+        }
+        Message::WindowMaximized(win_id, is_max) => {
+            if Some(win_id) == state.main_window {
+                state.main_maximized = is_max;
+                if !is_max && state.window_width >= 760.0 && state.window_height >= 460.0 {
+                    state.main_restored_size = (state.window_width, state.window_height);
+                }
+            } else if Some(win_id) == state.console_window {
+                state.console_maximized = is_max;
+                if !is_max && state.console_win_width >= 300.0 {
+                    state.console_restored_size.0 = state.console_win_width;
+                }
+            }
+            Task::none()
+        }
+        Message::WindowMoved(win_id, x, y) => {
+            if Some(win_id) == state.main_window {
+                state.main_win_pos = Some((x, y));
+            } else if Some(win_id) == state.console_window {
+                state.console_win_pos = Some((x, y));
+                if state.console_window_dragging {
+                    state.console_snap_hover = is_console_in_dock_zone(state, x, y);
+                }
+            }
+            Task::none()
+        }
+        Message::WindowPosReady(win_id, pos_opt) => {
+            if let Some(pos) = pos_opt {
+                if Some(win_id) == state.main_window {
+                    state.main_win_pos = Some((pos.x, pos.y));
+                } else if Some(win_id) == state.console_window {
+                    state.console_win_pos = Some((pos.x, pos.y));
+                }
+            }
+            Task::none()
+        }
+        Message::DragPollTick => {
+            if state.console_window_dragging && !tools::is_left_mouse_down() {
+                state.console_window_dragging = false;
+                if state.console_snap_hover {
+                    state.console_snap_hover = false;
+                    return dock_console_window(state);
+                }
+            }
+            Task::none()
+        }
+        Message::WindowClosed(win_id) => {
+            if Some(win_id) == state.console_window {
+                state.console_window = None;
+                state.console_open = false;
+                state.console_window_dragging = false;
+                state.console_snap_hover = false;
+                state.gui_state_dirty = true;
+                Task::none()
+            } else if Some(win_id) == state.main_window {
+                flush_gui_state(state);
+                if let Some(cw) = state.console_window.take() {
+                    Task::batch([window::close(cw), iced::exit()])
+                } else {
+                    iced::exit()
+                }
+            } else {
+                Task::none()
+            }
+        }
+        Message::FileHovered(win_id, path) => {
+            if Some(win_id) == state.main_window
+                && (state.page == NavPage::AddPlaylist || is_md_path(&path))
+            {
+                state.file_drag_hovered = true;
+            }
+            Task::none()
+        }
+        Message::FilesHoveredLeft(win_id) => {
+            if Some(win_id) == state.main_window {
+                state.file_drag_hovered = false;
+            }
+            Task::none()
+        }
+        Message::FileDropped(win_id, path) => {
+            state.file_drag_hovered = false;
+            if Some(win_id) == state.main_window
+                && !state.busy
+                && (state.page == NavPage::AddPlaylist || is_md_path(&path))
+            {
+                if state.page != NavPage::AddPlaylist {
+                    push_nav_history(state);
+                    state.page = NavPage::AddPlaylist;
+                    state.gui_state_dirty = true;
+                }
+                apply_connect_md_path(state, &path);
+            }
+            Task::none()
+        }
+        Message::ApplyWindowStyle(raw_hwnd) => {
+            persist::apply_rounded_corners(raw_hwnd);
+            if !state.startup_logged {
+                state.startup_logged = true;
+                let ms = state.started_at.elapsed().as_millis();
+                return push_highlight(state, format!("GUI opened in {ms}ms"));
+            }
+            Task::none()
+        }
+        Message::Scrolled(target, y) => {
+            let y = y.max(0.0);
+            match target {
+                ScrollTarget::Home => state.home_scroll_y = y,
+                ScrollTarget::Sections => state.sections_scroll_y = y,
+                ScrollTarget::Tracks => state.tracks_scroll_y = y,
+                ScrollTarget::Raw => state.raw_scroll_y = y,
+                ScrollTarget::Settings => state.settings_scroll_y = y,
+            }
+            state.gui_state_dirty = true;
+            Task::none()
+        }
+        Message::DragWindow(win_id) => {
+            let is_max = (Some(win_id) == state.main_window && state.main_maximized)
+                || (Some(win_id) == state.console_window && state.console_maximized);
+            if is_max {
+                state.titlebar_drag = Some((win_id, state.cursor_pos.0, state.cursor_pos.1));
+                return Task::none();
+            }
+            if Some(win_id) == state.console_window {
+                state.console_window_dragging = true;
+                if let Some(main_id) = state.main_window {
+                    return Task::batch([
+                        window::position(main_id)
+                            .map(move |pos| Message::WindowPosReady(main_id, pos)),
+                        window::drag(win_id),
+                    ]);
+                }
+            }
+            window::drag(win_id)
+        }
+        Message::MinimizeWindow(win_id) => window::minimize(win_id, true),
+        Message::MaximizeWindow(win_id) => window::toggle_maximize(win_id),
+        Message::CloseWindow(win_id) => {
+            if Some(win_id) == state.main_window {
+                flush_gui_state(state);
+            }
+            window::close(win_id)
+        }
+        Message::StartWindowResize(win_id, dir) => window::drag_resize(win_id, dir),
+        Message::StopDrag => {
+            state.titlebar_drag = None;
+            if state.dragging.take().is_some() {
+                state.gui_state_dirty = true;
+            }
+            if let Some(drag) = state.drag_track.take() {
+                let target = state.drag_target.take();
+                if drag.active {
+                    state.suppress_next_open = true;
+                    if let Some((dst_sec, dst_idx)) = target {
+                        return apply_move_track(
+                            state,
+                            drag.playlist_idx,
+                            drag.section_idx,
+                            drag.item_idx,
+                            dst_sec,
+                            dst_idx,
+                            &drag.title,
+                        );
+                    }
+                } else if !state.suppress_next_open && state.moving_track.is_none() {
+                    tools::open_url(&drag.url);
+                } else {
+                    state.suppress_next_open = false;
+                }
+            }
+            if let Some(dp) = state.drag_playlist.take() {
+                let target = state.drag_playlist_target.take();
+                if dp.active {
+                    if let Some(insert_at) = target {
+                        let len = state.cfg.playlists.len();
+                        if insert_at <= len
+                            && dp.playlist_idx < len
+                            && insert_at != dp.playlist_idx
+                            && insert_at != dp.playlist_idx + 1
+                        {
+                            let active_name =
+                                state.playlists.get(state.active_pl).map(|p| p.name.clone());
+                            let moved = state.cfg.playlists.remove(dp.playlist_idx);
+                            let dst = if insert_at > dp.playlist_idx {
+                                insert_at - 1
+                            } else {
+                                insert_at
+                            };
+                            state.cfg.playlists.insert(dst, moved);
+                            if let Err(err) = config::save(&state.home, &state.cfg) {
+                                return push_err(
+                                    state,
+                                    format!("Failed saving playlist order: {err}"),
+                                );
+                            }
+                            reload_all(state);
+                            if let Some(name) = active_name {
+                                if let Some(new_idx) =
+                                    state.playlists.iter().position(|p| p.name == name)
+                                {
+                                    state.active_pl = new_idx;
+                                }
+                            }
+                            return push_log(state, format!("Moved playlist '{}'", dp.name));
+                        }
+                    }
+                    return Task::none();
+                } else {
+                    return select_playlist_view(state, dp.playlist_idx, None);
+                }
+            }
+            state.drag_target = None;
+            Task::none()
+        }
+        Message::BootReady(payload) => {
+            state.boot_loading = false;
+            state.cfg.playlists = payload.cfg_playlists;
+            state.playlists = payload.playlists;
+            state.downloaded_ids = payload.downloaded_ids;
+            state.active_pl = state
+                .boot_saved_playlist
+                .take()
+                .as_deref()
+                .and_then(|name| state.playlists.iter().position(|p| p.name == name))
+                .unwrap_or(0)
+                .min(state.playlists.len().saturating_sub(1));
+            if state.page == NavPage::PlaylistDetail && state.playlists.is_empty() {
+                state.page = NavPage::PlaylistsHome;
+            }
+            state.active_section = state.boot_saved_section.take().filter(|&idx| {
+                state
+                    .playlists
+                    .get(state.active_pl)
+                    .is_some_and(|p| idx < p.doc.sections.len())
+            });
+            if state.active_section.is_some() {
+                state.active_status = None;
+            }
+            state.tool_report = payload.report;
+            state.missing_tools = missing_tools_from_report(&state.tool_report);
+            sync_cookie_browser_with_firefox(state, true);
+            sync_raw_editor_if_visible(state);
+
+            let ws_ms = state.started_at.elapsed().as_millis();
+            let mut logs = vec![
+                push_highlight(
+                    state,
+                    format!(
+                        "Loaded {} playlist(s), {} downloaded track(s) ({ws_ms}ms)",
+                        state.playlists.len(),
+                        state.downloaded_ids.len()
+                    ),
+                ),
+            ];
+            let checks = [
+                ("yt-dlp", state.tool_report.ytdlp.clone()),
+                ("ffmpeg", state.tool_report.ffmpeg.clone()),
+                ("firefox", state.tool_report.firefox.clone()),
+            ];
+            for (name, path) in checks {
+                let task = match path {
+                    Some(p) => push_highlight(state, format!("Init check [{name}]: ready -> {}", p.display())),
+                    None => push_err(state, format!("Init check [{name}]: missing")),
+                };
+                logs.push(task);
+            }
+            if !payload.discovered.is_empty() {
+                logs.push(push_highlight(
+                    state,
+                    format!(
+                        "Discovered {} playlist(s) in playlists folder: {}",
+                        payload.discovered.len(),
+                        payload.discovered.join(", ")
+                    ),
+                ));
+            }
+            if state.pending_scroll_restore {
+                state.pending_scroll_restore = false;
+                logs.push(restore_scroll_tasks(state));
+            }
+            logs.push(spawn_cached_thumbs_decode(state));
+            logs.push(spawn_missing_covers(state));
+            if state.page == NavPage::PlaylistDetail {
+                logs.push(spawn_missing_thumbs(state));
+            }
+            if state.daemon_running && state.tool_report.ytdlp.is_some() {
+                logs.push(start_ytdlp_update(state));
+            }
+            Task::batch(logs)
+        }
+        Message::CachedThumbsReady {
+            pl_idx,
+            items,
+            more,
+        } => {
+            state.thumbs_decoding = false;
+            for (id, w, h, rgba) in items {
+                state.track_thumbs.insert(id, image::Handle::from_rgba(w, h, rgba));
+            }
+            if more && state.page == NavPage::PlaylistDetail && state.active_pl == pl_idx {
+                spawn_cached_thumbs_decode(state)
+            } else {
+                Task::none()
+            }
+        }
+        Message::ThumbsLoaded(items) => {
+            for (id, bytes) in items {
+                let handle = if let Some((w, h, rgba)) = decode_track_rgba(&bytes) {
+                    image::Handle::from_rgba(w, h, rgba)
+                } else {
+                    image::Handle::from_bytes(bytes)
+                };
+                state.track_thumbs.insert(id, handle);
+            }
+            spawn_missing_thumbs(state)
+        }
+        Message::CoversRefreshed(changed) => {
+            if changed {
+                reload_playlist_meta(state);
+                push_log(state, "Updated playlist metadata & remote track counts")
+            } else {
+                Task::none()
+            }
+        }
+        _ => unreachable!("routed by update.rs"),
+    }
+}
