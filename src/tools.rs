@@ -23,6 +23,7 @@ pub struct ToolReport {
     pub ytdlp: Option<PathBuf>,
     pub ffmpeg: Option<PathBuf>,
     pub firefox: Option<PathBuf>,
+    pub js_runtime: Option<(&'static str, PathBuf)>,
 }
 
 pub fn inspect_tools(home: &Path, cfg: &Config) -> ToolReport {
@@ -30,6 +31,7 @@ pub fn inspect_tools(home: &Path, cfg: &Config) -> ToolReport {
         ytdlp: find_binary(home, &cfg.ytdlp_path),
         ffmpeg: find_binary(home, &cfg.ffmpeg_path),
         firefox: find_firefox(),
+        js_runtime: find_js_runtime(Some(home), &cfg.js_runtime_path),
     }
 }
 
@@ -48,6 +50,10 @@ pub fn print_report(home: &Path, cfg: &Config) {
     print_cli_line("yt-dlp", report.ytdlp.as_deref(), "--version");
     print_cli_line("ffmpeg", report.ffmpeg.as_deref(), "-version");
     print_line("firefox", report.firefox.as_deref());
+    match &report.js_runtime {
+        Some((rt, path)) => println!("  [ok]      js ({rt:<7}) {}", path.display()),
+        None => println!("  [missing] js runtime (deno/node/bun/quickjs)"),
+    }
 
     if report.ytdlp.is_none() || report.ffmpeg.is_none() {
         println!(
@@ -483,6 +489,169 @@ pub fn find_firefox() -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn infer_js_runtime_name(path: &Path) -> &'static str {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if stem.starts_with("node") {
+        "node"
+    } else if stem.starts_with("bun") {
+        "bun"
+    } else if stem.starts_with("qjs") || stem.starts_with("quickjs") {
+        "quickjs"
+    } else {
+        "deno"
+    }
+}
+
+/// Finds an installed JavaScript runtime (checks explicit setting, `<home>/tools/deno`, then PATH)
+/// so `yt-dlp` can solve YouTube EJS challenges.
+pub fn find_js_runtime(home: Option<&Path>, configured: &str) -> Option<(&'static str, PathBuf)> {
+    let trimmed = configured.trim().trim_matches('"');
+    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
+        let explicit = PathBuf::from(trimmed);
+        if explicit.is_file() {
+            return Some((infer_js_runtime_name(&explicit), explicit));
+        }
+        if let Some(found) = find_in_path(trimmed) {
+            return Some((infer_js_runtime_name(&found), found));
+        }
+    }
+    if let Some(h) = home {
+        let deno_bin = if cfg!(windows) { "deno.exe" } else { "deno" };
+        let local = h.join("tools").join(deno_bin);
+        if local.is_file() {
+            return Some(("deno", local));
+        }
+    }
+    let candidates: &[(&str, &[&str])] = if cfg!(windows) {
+        &[
+            ("deno", &["deno.exe"]),
+            ("node", &["node.exe"]),
+            ("bun", &["bun.exe"]),
+            ("quickjs", &["qjs.exe", "quickjs.exe"]),
+        ]
+    } else {
+        &[
+            ("deno", &["deno"]),
+            ("node", &["node"]),
+            ("bun", &["bun"]),
+            ("quickjs", &["qjs", "quickjs"]),
+        ]
+    };
+    for &(runtime, bins) in candidates {
+        for &bin in bins {
+            if let Some(path) = find_in_path(bin) {
+                return Some((runtime, path));
+            }
+        }
+    }
+    None
+}
+
+/// Downloads Deno into `<home>/tools` if no supported JS runtime is currently installed.
+pub fn install_js_runtime(home: &Path, log: Option<&Sender<String>>) -> Result<String, String> {
+    if let Some((rt, path)) = find_js_runtime(Some(home), "") {
+        return Ok(format!("JS runtime already installed ({rt}: {})", path.display()));
+    }
+    let emit = |msg: String| {
+        if let Some(tx) = log {
+            let _ = tx.send(msg);
+        }
+    };
+    let tools_dir = home.join("tools");
+    fs::create_dir_all(&tools_dir)
+        .map_err(|e| format!("Failed to create {}: {e}", tools_dir.display()))?;
+
+    emit("Downloading Deno...".to_string());
+    let (url, archive_name, bin_name) = deno_release_asset();
+    let stage = home.join("cache").join("deno_install_tmp");
+    let _ = fs::remove_dir_all(&stage);
+    let extract_dir = stage.join("extracted");
+    fs::create_dir_all(&extract_dir)
+        .map_err(|e| format!("Failed creating staging dir {}: {e}", extract_dir.display()))?;
+
+    let archive_path = stage.join(archive_name);
+    if let Err(err) = download_file_to(url, &archive_path) {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(err);
+    }
+
+    let extract_out = hidden_command("tar")
+        .arg("-xf")
+        .arg(&archive_path)
+        .arg("-C")
+        .arg(&extract_dir)
+        .output()
+        .map_err(|e| {
+            let _ = fs::remove_dir_all(&stage);
+            format!("Failed running tar to extract Deno: {e}")
+        })?;
+    if !extract_out.status.success() {
+        let err = String::from_utf8_lossy(&extract_out.stderr).trim().to_string();
+        let _ = fs::remove_dir_all(&stage);
+        return Err(format!("Failed extracting Deno archive: {err}"));
+    }
+
+    let Some(found_bin) = find_file_named(&extract_dir, bin_name) else {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(format!("Could not locate {bin_name} inside downloaded archive"));
+    };
+
+    let dest = tools_dir.join(bin_name);
+    let tmp_dest = tools_dir.join(format!("{bin_name}.download"));
+    let _ = fs::remove_file(&tmp_dest);
+    if let Err(err) = fs::copy(&found_bin, &tmp_dest) {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(format!("Failed copying {bin_name}: {err}"));
+    }
+    let _ = fs::remove_dir_all(&stage);
+    make_executable_if_unix(&tmp_dest)?;
+    fs::rename(&tmp_dest, &dest).map_err(|e| {
+        let _ = fs::remove_file(&tmp_dest);
+        format!("Failed finalizing {}: {e}", dest.display())
+    })?;
+    emit(format!("Installed Deno -> {}", dest.display()));
+    Ok(format!("Installed Deno -> {}", dest.display()))
+}
+
+fn deno_release_asset() -> (&'static str, &'static str, &'static str) {
+    match (env::consts::OS, env::consts::ARCH) {
+        ("windows", "aarch64") => (
+            "https://github.com/denoland/deno/releases/latest/download/deno-aarch64-pc-windows-msvc.zip",
+            "deno.zip",
+            "deno.exe",
+        ),
+        ("windows", _) => (
+            "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip",
+            "deno.zip",
+            "deno.exe",
+        ),
+        ("macos", "aarch64") => (
+            "https://github.com/denoland/deno/releases/latest/download/deno-aarch64-apple-darwin.zip",
+            "deno.zip",
+            "deno",
+        ),
+        ("macos", _) => (
+            "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-apple-darwin.zip",
+            "deno.zip",
+            "deno",
+        ),
+        (_, "aarch64") => (
+            "https://github.com/denoland/deno/releases/latest/download/deno-aarch64-unknown-linux-gnu.zip",
+            "deno.zip",
+            "deno",
+        ),
+        _ => (
+            "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip",
+            "deno.zip",
+            "deno",
+        ),
+    }
 }
 
 // Debug builds can hide system PATH/OS installs via YPM_TEST_HIDE_SYSTEM_TOOLS without touching release code.

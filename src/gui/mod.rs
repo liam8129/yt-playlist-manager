@@ -83,6 +83,16 @@ pub enum ColorTarget {
     Accent,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    All,
+    Dependencies,
+    Sync,
+    Paths,
+    Appearance,
+    Shortcuts,
+}
+
 #[derive(Debug, Clone)]
 pub struct AddSongModal {
     pub playlist_idx: usize,
@@ -204,9 +214,11 @@ pub struct SettingsForm {
     pub playlists_dir: String,
     pub ytdlp_path: String,
     pub ffmpeg_path: String,
+    pub js_runtime_path: String,
     pub cookies_browser: String,
     pub archive_missing: bool,
     pub light_mode: bool,
+    pub show_pane_borders: bool,
     pub console_mode: String,
     pub bg_color: String,
     pub surface_color: String,
@@ -247,10 +259,16 @@ pub struct Icons {
     pub ytdlp: svg::Handle,
     pub ffmpeg: svg::Handle,
     pub firefox: svg::Handle,
+    pub javascript: svg::Handle,
     pub git_compare: svg::Handle,
     pub git_pr: svg::Handle,
     pub git_branch_check: svg::Handle,
     pub git_branch_x: svg::Handle,
+    pub settings_home: svg::Handle,
+    pub dependencies: svg::Handle,
+    pub cloud_download: svg::Handle,
+    pub customization: svg::Handle,
+    pub keybinds: svg::Handle,
 }
 
 impl Icons {
@@ -287,10 +305,16 @@ impl Icons {
             ytdlp: svg::Handle::from_memory(include_bytes!("../../assets/yt-dlp.svg").as_slice()),
             ffmpeg: svg::Handle::from_memory(include_bytes!("../../assets/ffmpeg.svg").as_slice()),
             firefox: svg::Handle::from_memory(include_bytes!("../../assets/firefox.svg").as_slice()),
+            javascript: svg::Handle::from_memory(include_bytes!("../../assets/javascript.svg").as_slice()),
             git_compare: svg::Handle::from_memory(include_bytes!("../../assets/git-compare.svg").as_slice()),
             git_pr: svg::Handle::from_memory(include_bytes!("../../assets/git-pull-request.svg").as_slice()),
             git_branch_check: svg::Handle::from_memory(include_bytes!("../../assets/git-branch-check.svg").as_slice()),
             git_branch_x: svg::Handle::from_memory(include_bytes!("../../assets/git-branch-x.svg").as_slice()),
+            settings_home: svg::Handle::from_memory(include_bytes!("../../assets/settings-home-icon.svg").as_slice()),
+            dependencies: svg::Handle::from_memory(include_bytes!("../../assets/dependencies-icon.svg").as_slice()),
+            cloud_download: svg::Handle::from_memory(include_bytes!("../../assets/cloud-download-icon.svg").as_slice()),
+            customization: svg::Handle::from_memory(include_bytes!("../../assets/customization-icon.svg").as_slice()),
+            keybinds: svg::Handle::from_memory(include_bytes!("../../assets/keybinds-icon.svg").as_slice()),
         }
     }
 }
@@ -396,6 +420,7 @@ pub struct AppState {
     pub missing_tools: Vec<&'static str>,
     pub installing_deps: bool,
     pub installing_firefox: bool,
+    pub installing_js_runtime: bool,
     pub deps_status: Option<String>,
     pub deps_error: Option<String>,
     pub deps_prompt_dismissed: bool,
@@ -420,6 +445,10 @@ pub struct AppState {
     pub tools_open: bool,
     pub logs: Vec<LogLine>,
     pub console_editor: text_editor::Content,
+    pub console_input: String,
+    pub show_pane_borders: bool,
+    pub settings_tab: SettingsTab,
+    pub settings_query: String,
     pub rail_width: f32,
     pub sections_width: f32,
     pub console_height: f32,
@@ -520,9 +549,15 @@ pub enum Message {
     EditPlaylistsDir(String),
     EditYtdlp(String),
     EditFfmpeg(String),
+    EditJsRuntime(String),
+    SelectSettingsTab(SettingsTab),
+    SettingsSearchChanged(String),
+    ConsoleInputChanged(String),
+    SubmitConsoleCommand,
     EditBrowser(String),
     ToggleArchiveMissing(bool),
     ToggleLightMode(bool),
+    TogglePaneBorders(bool),
     EditConsoleMode(String),
     EditBgColor(String),
     EditSurfaceColor(String),
@@ -536,6 +571,8 @@ pub enum Message {
     InstallDepsFinished(Result<String, String>),
     InstallFirefox,
     InstallFirefoxFinished(Result<String, String>),
+    InstallJsRuntime,
+    InstallJsRuntimeFinished(Result<String, String>),
     RecheckDeps,
     DismissDepsPrompt,
     NetStatusChecked(bool),
@@ -773,6 +810,7 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
 
     let win_w = saved.window_width.clamp(760.0, 3840.0);
     let win_h = saved.window_height.clamp(460.0, 2160.0);
+    let start_pane_borders = gui_cfg.show_pane_borders;
     let start_console_open = if gui_cfg.console_mode == "in_app" && !saved.console_window_open {
         saved.console_open.unwrap_or(true)
     } else {
@@ -913,10 +951,12 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
             ytdlp: None,
             ffmpeg: None,
             firefox: None,
+            js_runtime: None,
         },
         missing_tools: Vec::new(),
         installing_deps: false,
         installing_firefox: false,
+        installing_js_runtime: false,
         deps_status: None,
         deps_error: None,
         deps_prompt_dismissed: false,
@@ -941,6 +981,10 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
         tools_open: saved.tools_open,
         logs: init_logs,
         console_editor: text_editor::Content::with_text(&init_console_text),
+        console_input: String::new(),
+        show_pane_borders: start_pane_borders,
+        settings_tab: SettingsTab::All,
+        settings_query: String::new(),
         rail_width: saved.rail_width.clamp(165.0, 340.0),
         sections_width: saved.sections_width.clamp(210.0, 440.0),
         console_height: saved.console_height.clamp(96.0, (win_h * 0.65).max(180.0)),
@@ -2316,6 +2360,33 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
             state.settings.ffmpeg_path = v;
             persist_settings(state, false)
         }
+        Message::EditJsRuntime(v) => {
+            state.settings.js_runtime_path = v;
+            persist_settings(state, false)
+        }
+        Message::SelectSettingsTab(tab) => {
+            state.settings_tab = tab;
+            state.settings_scroll_y = 0.0;
+            operation::scroll_to(
+                state.settings_scroll_id.clone(),
+                iced::widget::scrollable::AbsoluteOffset {
+                    x: Some(0.0),
+                    y: Some(0.0),
+                },
+            )
+        }
+        Message::SettingsSearchChanged(q) => {
+            state.settings_query = q;
+            Task::none()
+        }
+        Message::ConsoleInputChanged(v) => {
+            state.console_input = v;
+            Task::none()
+        }
+        Message::SubmitConsoleCommand => {
+            let raw = std::mem::take(&mut state.console_input);
+            run_console_command(state, &raw)
+        }
         Message::EditBrowser(v) => {
             state.settings.cookies_browser = v;
             persist_settings(state, false)
@@ -2326,6 +2397,11 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         }
         Message::ToggleLightMode(v) => {
             state.settings.light_mode = v;
+            persist_settings(state, false)
+        }
+        Message::TogglePaneBorders(v) => {
+            state.settings.show_pane_borders = v;
+            state.show_pane_borders = v;
             persist_settings(state, false)
         }
         Message::EditConsoleMode(mode) => {
@@ -2385,7 +2461,7 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
             persist_settings(state, false)
         }
         Message::InstallRequiredDeps => {
-            if state.installing_deps || state.installing_firefox {
+            if state.installing_deps || state.installing_firefox || state.installing_js_runtime {
                 return Task::none();
             }
             state.installing_deps = true;
@@ -2443,7 +2519,7 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
             }
         }
         Message::InstallFirefox => {
-            if state.installing_deps || state.installing_firefox {
+            if state.installing_deps || state.installing_firefox || state.installing_js_runtime {
                 return Task::none();
             }
             state.installing_firefox = true;
@@ -2468,15 +2544,51 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
                 }
             }
         }
+        Message::InstallJsRuntime => {
+            if state.installing_deps || state.installing_firefox || state.installing_js_runtime {
+                return Task::none();
+            }
+            state.installing_js_runtime = true;
+            state.deps_error = None;
+            state.deps_status = Some("Downloading Deno...".to_string());
+            let scroll = push_highlight(state, "Downloading Deno...");
+            let home = state.home.clone();
+            let work = bg_task(
+                move || tools::install_js_runtime(&home, None),
+                Message::InstallJsRuntimeFinished,
+            );
+            Task::batch([scroll, work])
+        }
+        Message::InstallJsRuntimeFinished(res) => {
+            state.installing_js_runtime = false;
+            state.deps_status = None;
+            refresh_tool_state(state);
+            match res {
+                Ok(msg) => {
+                    state.deps_error = None;
+                    push_log_kind(state, msg, style::LogKind::Success)
+                }
+                Err(err) => {
+                    state.deps_error = Some(err.clone());
+                    push_err(state, format!("Deno install error: {err}"))
+                }
+            }
+        }
         Message::RecheckDeps => {
             state.deps_error = None;
             refresh_tool_state(state);
             let yt = state.tool_report.ytdlp.is_some();
             let ff = state.tool_report.ffmpeg.is_some();
             let fx = state.tool_report.firefox.is_some();
+            let js = state
+                .tool_report
+                .js_runtime
+                .as_ref()
+                .map(|(rt, _)| *rt)
+                .unwrap_or("missing");
             push_log(
                 state,
-                format!("Dependency check - yt-dlp: {yt}, ffmpeg: {ff}, firefox: {fx}"),
+                format!("Dependency check - yt-dlp: {yt}, ffmpeg: {ff}, firefox: {fx}, js: {js}"),
             )
         }
         Message::DismissDepsPrompt => {
@@ -3341,6 +3453,9 @@ impl SettingsForm {
         let ffmpeg_display = tools::find_binary(home, &cfg.ffmpeg_path)
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| cfg.ffmpeg_path.clone());
+        let js_display = tools::find_js_runtime(Some(home), &cfg.js_runtime_path)
+            .map(|(_, p)| p.display().to_string())
+            .unwrap_or_else(|| cfg.js_runtime_path.clone());
 
         Self {
             sync_interval: cfg.sync_interval_minutes.to_string(),
@@ -3352,9 +3467,11 @@ impl SettingsForm {
                 .to_string(),
             ytdlp_path: ytdlp_display,
             ffmpeg_path: ffmpeg_display,
+            js_runtime_path: js_display,
             cookies_browser: cfg.cookies_from_browser.clone(),
             archive_missing: cfg.archive_missing,
             light_mode: gui.light_mode,
+            show_pane_borders: gui.show_pane_borders,
             console_mode: gui.console_mode.clone(),
             bg_color: gui.bg_color.clone(),
             surface_color: gui.surface_color.clone(),
@@ -3830,11 +3947,18 @@ fn persist_settings(state: &mut AppState, reload_dirs: bool) -> Task<Message> {
     state.cfg.ytdlp_path = normalize_tool_setting(&state.home, &state.settings.ytdlp_path, "yt-dlp");
     state.cfg.ffmpeg_path =
         normalize_tool_setting(&state.home, &state.settings.ffmpeg_path, "ffmpeg");
+    let js_trimmed = state.settings.js_runtime_path.trim().trim_matches('"');
+    state.cfg.js_runtime_path = if js_trimmed.is_empty() || js_trimmed.eq_ignore_ascii_case("auto") {
+        String::new()
+    } else {
+        js_trimmed.to_string()
+    };
     state.cfg.cookies_from_browser = state.settings.cookies_browser.trim().to_string();
     state.cfg.archive_missing = state.settings.archive_missing;
     state.cfg.download_concurrency = state.settings.download_concurrency.clamp(1, 4);
 
     state.gui_cfg.light_mode = state.settings.light_mode;
+    state.gui_cfg.show_pane_borders = state.settings.show_pane_borders;
     state.gui_cfg.console_mode = state.settings.console_mode.clone();
     update_color_setting(&state.settings.bg_color, &mut state.gui_cfg.bg_color);
     update_color_setting(&state.settings.surface_color, &mut state.gui_cfg.surface_color);
@@ -3859,6 +3983,83 @@ fn persist_settings(state: &mut AppState, reload_dirs: bool) -> Task<Message> {
         return spawn_cached_thumbs_decode(state);
     }
     Task::none()
+}
+
+fn run_console_command(state: &mut AppState, raw: &str) -> Task<Message> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Task::none();
+    }
+    let echo = push_log(state, format!("> {trimmed}"));
+    let mut parts = trimmed.split_whitespace();
+    let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
+    let arg = parts.next().map(|s| s.to_ascii_lowercase());
+
+    let res_task = match cmd.as_str() {
+        "help" | "?" => push_log(
+            state,
+            "Commands: help, check, sync, update, pause, resume, clear, open [data|downloads|playlists]",
+        ),
+        "check" => {
+            refresh_tool_state(state);
+            let r = &state.tool_report;
+            let yt = r.ytdlp.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "missing".to_string());
+            let ff = r.ffmpeg.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "missing".to_string());
+            let fx = r.firefox.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "missing".to_string());
+            let js = r
+                .js_runtime
+                .as_ref()
+                .map(|(rt, p)| format!("{rt} ({})", p.display()))
+                .unwrap_or_else(|| "missing".to_string());
+            push_log(
+                state,
+                format!("yt-dlp: {yt} | ffmpeg: {ff} | firefox: {fx} | js: {js}"),
+            )
+        }
+        "sync" => {
+            if state.busy || state.updating_ytdlp {
+                push_log(state, "A background task is already running.")
+            } else {
+                let target = state.playlists.get(state.active_pl).map(|p| p.name.clone());
+                start_sync_task(state, target)
+            }
+        }
+        "update" => start_ytdlp_update(state),
+        "pause" => {
+            if state.daemon_running {
+                update(state, Message::ToggleDaemon)
+            } else {
+                push_log(state, "Already paused.")
+            }
+        }
+        "resume" => {
+            if !state.daemon_running {
+                update(state, Message::ToggleDaemon)
+            } else {
+                push_log(state, "Already running.")
+            }
+        }
+        "clear" => {
+            state.logs.clear();
+            sync_console_editor(state);
+            reset_console_log_file(state);
+            Task::none()
+        }
+        "open" => {
+            let target = match arg.as_deref() {
+                Some("downloads") => config::resolve_path(&state.home, &state.cfg.downloads_dir),
+                Some("playlists") => config::resolve_path(&state.home, &state.cfg.playlists_dir),
+                _ => state.home.clone(),
+            };
+            tools::open_url(&target.to_string_lossy());
+            push_log(state, format!("Opened {}", target.display()))
+        }
+        _ => push_err(
+            state,
+            format!("Unknown command '{cmd}'. Type 'help' for available commands."),
+        ),
+    };
+    Task::batch([echo, res_task])
 }
 
 fn reload_all(state: &mut AppState) {

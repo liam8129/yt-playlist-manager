@@ -12,6 +12,11 @@ use iced::widget::{
     Column, Row, button, column, container, image, mouse_area, opaque, row, rule, scrollable,
     space, stack, text, text_editor, text_input,
 };
+use iced::advanced::layout::{Limits, Node};
+use iced::advanced::renderer as adv_renderer;
+use iced::advanced::text::Text as AdvText;
+use iced::advanced::widget::tree;
+use iced::advanced::{Clipboard, Layout, Shell, Widget};
 use iced::{Color, ContentFit, Element, Length, Padding, Pixels};
 
 struct TrackEntry<'a> {
@@ -37,7 +42,7 @@ pub fn view_playlists_workspace(state: &AppState) -> Element<'_, Message> {
         sections_ma = sections_ma.on_press(Message::CancelChangePosition);
     }
     let sections_pane: Element<'_, Message> = sections_ma.into();
-    let sec_handle = views::resize_divider(DragPane::Sections, p);
+    let sec_handle = views::resize_divider(DragPane::Sections, p, state.show_pane_borders);
     let main_pane = view_playlist_main(state, p, pl);
 
     row![sections_pane, sec_handle, main_pane]
@@ -104,7 +109,10 @@ fn view_sections_pane<'a>(
 
     let title_col = container(
         column![
-            text(&pl.name).size(18).color(p.text),
+            text(&pl.name)
+                .size(18)
+                .font(style::bold_font())
+                .color(p.text),
             text(format!("{total} tracks · {downloaded} downloaded"))
                 .size(12)
                 .color(p.muted),
@@ -359,7 +367,7 @@ fn view_sections_pane<'a>(
         .width(sections_w)
         .height(Length::Fill)
         .padding(Padding {
-            top: 16.0,
+            top: 10.0,
             right: 2.0,
             bottom: 0.0,
             left: 12.0,
@@ -500,7 +508,7 @@ fn view_playlist_main<'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(Padding {
-            top: 16.0,
+            top: 10.0,
             right: 18.0,
             bottom: 0.0,
             left: 18.0,
@@ -515,11 +523,21 @@ pub fn layout_icon_btn<'a>(
     active: bool,
     msg: Message,
 ) -> Element<'a, Message> {
-    button(super::tint_svg(icon, 14.0, if active { p.text } else { p.muted }))
-        .padding([5, 7])
-        .on_press(msg)
-        .style(move |_, s| style::nav_button(p, active, matches!(s, button::Status::Hovered)))
-        .into()
+    button(
+        container(super::tint_svg(
+            icon,
+            13.0,
+            if active { p.text } else { p.muted },
+        ))
+        .width(Length::Shrink)
+        .height(Length::Fill)
+        .center_y(Length::Fill),
+    )
+    .height(22)
+    .padding([0, 6])
+    .on_press(msg)
+    .style(move |_, s| style::segment_button(p, active, matches!(s, button::Status::Hovered)))
+    .into()
 }
 
 pub fn mode_btn<'a>(
@@ -529,14 +547,79 @@ pub fn mode_btn<'a>(
     msg: Message,
 ) -> Element<'a, Message> {
     button(
-        text(label)
-            .size(12)
-            .color(if active { p.text } else { p.muted }),
+        container(
+            text(label)
+                .size(11.5)
+                .color(if active { p.text } else { p.muted }),
+        )
+        .height(Length::Fill)
+        .center_y(Length::Fill),
     )
-    .padding([4, 9])
+    .height(22)
+    .padding([0, 8])
     .on_press(msg)
-    .style(move |_, s| style::nav_button(p, active, matches!(s, button::Status::Hovered)))
+    .style(move |_, s| style::segment_button(p, active, matches!(s, button::Status::Hovered)))
     .into()
+}
+
+pub fn playlist_toolbar_controls<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+) -> Element<'a, Message> {
+    let grid_active = state.mode == ViewMode::Visual && state.track_layout == TrackLayout::Grid;
+    let list_active = state.mode == ViewMode::Visual && state.track_layout == TrackLayout::List;
+    let push_pill = push_status_pill(state, p);
+
+    let layout_toggle = container(
+        row![
+            layout_icon_btn(
+                p,
+                &state.icons.grid,
+                grid_active,
+                Message::SetTrackLayout(TrackLayout::Grid),
+            ),
+            layout_icon_btn(
+                p,
+                &state.icons.list,
+                list_active,
+                Message::SetTrackLayout(TrackLayout::List),
+            ),
+        ]
+        .spacing(2)
+        .align_y(Vertical::Center),
+    )
+    .height(28)
+    .padding(2)
+    .center_y(28)
+    .style(move |_| style::search_box(p));
+
+    let mode_toggle = container(
+        row![
+            mode_btn(
+                p,
+                "Visual",
+                state.mode == ViewMode::Visual,
+                Message::SetMode(ViewMode::Visual),
+            ),
+            mode_btn(
+                p,
+                "Raw",
+                state.mode == ViewMode::Raw,
+                Message::SetMode(ViewMode::Raw),
+            ),
+        ]
+        .spacing(2)
+        .align_y(Vertical::Center),
+    )
+    .height(28)
+    .padding(2)
+    .center_y(28)
+    .style(move |_| style::search_box(p));
+
+    row![layout_toggle, mode_toggle, push_pill]
+        .spacing(6)
+        .align_y(Vertical::Center)
+        .into()
 }
 
 fn view_visual_tracks<'a>(
@@ -639,25 +722,7 @@ fn view_visual_tracks<'a>(
         format!("{shown} shown")
     };
 
-    let (rail_w, sections_w) = state.clamped_pane_widths();
-    let songs_w = (state.window_width - rail_w - sections_w - 48.0).max(280.0);
-    let right_hint_text = if state.moving_track.is_some() {
-        if songs_w >= 460.0 {
-            "Click outside or press Esc to cancel"
-        } else if songs_w >= 360.0 {
-            "Click outside / Esc"
-        } else {
-            "Esc to cancel"
-        }
-    } else if songs_w >= 510.0 {
-        "Click a song to open its video - right click to edit"
-    } else if songs_w >= 390.0 {
-        "Right-click to edit"
-    } else {
-        ""
-    };
-
-    let mut header_row = row![
+    let header_row = row![
         container(
             text(shown_label)
                 .size(11)
@@ -667,20 +732,10 @@ fn view_visual_tracks<'a>(
         )
         .clip(true),
         space::horizontal(),
+        playlist_toolbar_controls(state, p),
     ]
     .spacing(10)
     .align_y(Vertical::Center);
-    if !right_hint_text.is_empty() {
-        header_row = header_row.push(
-            container(
-                text(right_hint_text)
-                    .size(11)
-                    .color(p.dim)
-                    .wrapping(text::Wrapping::None),
-            )
-            .clip(true),
-        );
-    }
 
     let count_header = container(header_row).padding(Padding {
         top: 0.0,
@@ -970,47 +1025,215 @@ fn track_matches_query(
         || sec_name.to_lowercase().contains(q)
 }
 
-/// Estimates rendered width in pixels for proportional UI sans-serif text.
-pub fn estimate_text_px(s: &str, font_size: f32) -> f32 {
-    let units: f32 = s
-        .chars()
-        .map(|c| match c {
-            'i' | 'l' | 'I' | '!' | '|' | '.' | ',' | ':' | ';' | '\'' | '`' => 0.28,
-            'j' | 'f' | 'r' | 't' | ' ' | '-' | '(' | ')' | '[' | ']' | '/' | '\\' => 0.37,
-            'm' | 'w' | 'M' | 'W' | 'G' | 'O' | 'Q' | 'D' | 'H' | 'N' | 'U' | '&' | '@' | '%' => 0.79,
-            'A'..='Z' => 0.65,
-            '0'..='9' => 0.56,
-            _ => 0.53,
-        })
-        .sum();
-    units * font_size
+#[derive(Default)]
+struct EllipsisState {
+    text: String,
+    size_bits: u32,
+    max_w_q: i32,
+    shown: String,
+    shown_w: f32,
 }
 
-/// Truncates text to fit within `max_px` using proportional character widths, appending `...`.
-pub fn truncate_to_px(s: &str, font_size: f32, max_px: f32) -> String {
-    if estimate_text_px(s, font_size) <= max_px {
-        return s.to_string();
-    }
-    let trimmed = s.trim_end();
-    if trimmed.ends_with("...") && estimate_text_px(trimmed, font_size) <= max_px {
-        return trimmed.to_string();
-    }
-    let ellipsis_px = estimate_text_px("...", font_size);
-    let budget = (max_px - ellipsis_px).max(0.0);
-    let mut used = 0.0_f32;
-    let mut end_byte = 0usize;
-    for (idx, ch) in s.char_indices() {
-        let mut buf = [0u8; 4];
-        let w = estimate_text_px(ch.encode_utf8(&mut buf), font_size);
-        if used + w > budget {
-            break;
+struct EllipsisText {
+    content: String,
+    size: f32,
+    color: Color,
+    font: iced::Font,
+    shrink: bool,
+}
+
+impl EllipsisText {
+    fn fit_string<P: iced::advanced::text::Paragraph<Font = iced::Font>>(
+        &self,
+        max_w: f32,
+    ) -> (String, f32) {
+        let measure = |s: &str| {
+            P::with_text(AdvText {
+                content: s,
+                bounds: iced::Size::INFINITE,
+                size: Pixels(self.size),
+                line_height: text::LineHeight::Relative(1.25),
+                font: self.font,
+                align_x: text::Alignment::Left,
+                align_y: Vertical::Top,
+                shaping: text::Shaping::Auto,
+                wrapping: text::Wrapping::None,
+            })
+            .min_width()
+        };
+        if max_w <= 0.0 {
+            return (String::new(), 0.0);
         }
-        used += w;
-        end_byte = idx + ch.len_utf8();
+        let full_w = measure(&self.content);
+        if full_w <= max_w {
+            return (self.content.clone(), full_w);
+        }
+        let char_ends: Vec<usize> = self
+            .content
+            .char_indices()
+            .map(|(i, c)| i + c.len_utf8())
+            .collect();
+        let (mut lo, mut hi) = (0usize, char_ends.len());
+        let mut best = "...".to_string();
+        let mut best_w = measure("...");
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            let mut candidate = self.content[..char_ends[mid - 1]].trim_end().to_string();
+            candidate.push_str("...");
+            let w = measure(&candidate);
+            if w <= max_w {
+                best = candidate;
+                best_w = w;
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        (best, best_w)
     }
-    let mut out = s[..end_byte].trim_end().to_string();
-    out.push_str("...");
-    out
+}
+
+impl<Theme, Renderer> Widget<Message, Theme, Renderer> for EllipsisText
+where
+    Renderer: iced::advanced::text::Renderer<Font = iced::Font>,
+{
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<EllipsisState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(EllipsisState::default())
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        iced::Size::new(
+            if self.shrink {
+                Length::Shrink
+            } else {
+                Length::Fill
+            },
+            Length::Shrink,
+        )
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut tree::Tree,
+        _renderer: &Renderer,
+        limits: &Limits,
+    ) -> Node {
+        let max_w = limits.max().width.max(0.0);
+        let line_h = (self.size * 1.25).ceil();
+        let size_bits = self.size.to_bits();
+        let max_w_q = (max_w * 2.0).round() as i32;
+        let st = tree.state.downcast_mut::<EllipsisState>();
+        if st.text != self.content || st.size_bits != size_bits || st.max_w_q != max_w_q {
+            let (shown, shown_w) = self.fit_string::<Renderer::Paragraph>(max_w);
+            st.text = self.content.clone();
+            st.size_bits = size_bits;
+            st.max_w_q = max_w_q;
+            st.shown = shown;
+            st.shown_w = shown_w;
+        }
+        let w = if self.shrink {
+            st.shown_w.ceil().min(max_w)
+        } else {
+            max_w
+        };
+        Node::new(iced::Size::new(w, line_h))
+    }
+
+    fn draw(
+        &self,
+        tree: &tree::Tree,
+        renderer: &mut Renderer,
+        _theme: &Theme,
+        _style: &adv_renderer::Style,
+        layout: Layout<'_>,
+        _cursor: iced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let Some(clip) = bounds.intersection(viewport) else {
+            return;
+        };
+        let st = tree.state.downcast_ref::<EllipsisState>();
+        renderer.fill_text(
+            AdvText {
+                content: st.shown.clone(),
+                bounds: bounds.size(),
+                size: Pixels(self.size),
+                line_height: text::LineHeight::Relative(1.25),
+                font: self.font,
+                align_x: text::Alignment::Left,
+                align_y: Vertical::Center,
+                shaping: text::Shaping::Auto,
+                wrapping: text::Wrapping::None,
+            },
+            iced::Point::new(bounds.x, bounds.y + bounds.height * 0.5),
+            self.color,
+            clip,
+        );
+    }
+
+    fn update(
+        &mut self,
+        _tree: &mut tree::Tree,
+        _event: &iced::Event,
+        _layout: Layout<'_>,
+        _cursor: iced::mouse::Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn Clipboard,
+        _shell: &mut Shell<'_, Message>,
+        _viewport: &iced::Rectangle,
+    ) {
+    }
+}
+
+/// Renders single-line text using the real font shaper so `...` lands cleanly at the exact right edge.
+pub fn ellipsis_text<'a>(
+    content: impl Into<String>,
+    size: f32,
+    color: Color,
+) -> Element<'a, Message> {
+    Element::new(EllipsisText {
+        content: content.into(),
+        size,
+        color,
+        font: iced::Font::DEFAULT,
+        shrink: false,
+    })
+}
+
+/// Shrink-wrapped variant of `ellipsis_text` for inline right-aligned labels.
+pub fn ellipsis_text_shrink<'a>(
+    content: impl Into<String>,
+    size: f32,
+    color: Color,
+) -> Element<'a, Message> {
+    Element::new(EllipsisText {
+        content: content.into(),
+        size,
+        color,
+        font: iced::Font::DEFAULT,
+        shrink: true,
+    })
+}
+
+fn measure_text_px(s: &str, size: f32) -> f32 {
+    use iced::advanced::text::Paragraph;
+    <iced::Renderer as iced::advanced::text::Renderer>::Paragraph::with_text(AdvText {
+        content: s,
+        bounds: iced::Size::INFINITE,
+        size: Pixels(size),
+        line_height: text::LineHeight::Relative(1.25),
+        font: iced::Font::DEFAULT,
+        align_x: text::Alignment::Left,
+        align_y: Vertical::Top,
+        shaping: text::Shaping::Auto,
+        wrapping: text::Wrapping::None,
+    })
+    .min_width()
 }
 
 pub fn truncate_title(s: &str, max_chars: usize) -> String {
@@ -1061,16 +1284,30 @@ fn view_compact_track_row<'a>(
         });
 
     let thumb: Element<'_, Message> = match state.track_thumbs.get(&t.id) {
-        Some(handle) => image(handle.clone())
-            .width(42)
-            .height(32)
-            .border_radius(4.0)
-            .content_fit(ContentFit::Cover)
-            .into(),
+        Some(handle) => container(
+            image(handle.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .border_radius(3.5)
+                .content_fit(ContentFit::Cover),
+        )
+        .width(42)
+        .height(32)
+        .padding(1)
+        .clip(true)
+        .style(move |_| iced::widget::container::Style {
+            border: iced::Border {
+                color: p.border_strong,
+                width: 1.0,
+                radius: iced::border::Radius::from(4.0),
+            },
+            ..Default::default()
+        })
+        .into(),
         None => container(text(""))
             .width(42)
             .height(32)
-            .style(move |_| style::pane_bg(p.tray_bg))
+            .style(move |_| style::panel(p, p.tray_bg, 4.0))
             .into(),
     };
 
@@ -1099,45 +1336,26 @@ fn view_compact_track_row<'a>(
     // + card_pad(12) + side/num/thumb/gaps(102) = 212 + status_w.
     let base_avail = (state.window_width - rail_w - sections_w - 212.0 - status_w).max(80.0);
     let raw_title = display_track_title(pl, t);
-    let title_natural = estimate_text_px(raw_title, 13.0);
-    let sub_natural = estimate_text_px(&sub, 11.0);
-    let sec_natural = estimate_text_px(entry.sec_name, 11.0);
+    let title_natural = measure_text_px(raw_title, 13.0);
+    let sub_natural = measure_text_px(&sub, 11.0);
+    let sec_natural = measure_text_px(entry.sec_name, 11.0);
     let inline_gap = 18.0_f32;
     let title_need = title_natural.max(sub_natural);
 
-    // Allocate space per row: keep left (title/sub) and right (section) full until they would meet.
-    let (title_shown, sub_shown, sec_shown_opt) = if title_need + inline_gap + sec_natural <= base_avail {
-        (
-            raw_title.to_string(),
-            sub.clone(),
-            (!entry.sec_name.is_empty()).then(|| (entry.sec_name.to_string(), sec_natural)),
-        )
+    // Allocate space per row using exact shaped widths; keep both sides full until they would meet.
+    let sec_budget_opt = if title_need + inline_gap + sec_natural <= base_avail {
+        (!entry.sec_name.is_empty()).then_some(sec_natural + 1.0)
     } else {
         let with_sec_avail = (base_avail - inline_gap).max(80.0);
         if title_need + sec_natural.min(68.0) <= with_sec_avail {
-            // Left side fits untouched; trim only the section to remaining width.
             let sec_b = (with_sec_avail - title_need).min(sec_natural);
-            let sec_opt = (!entry.sec_name.is_empty() && (sec_b >= 68.0 || sec_b >= sec_natural))
-                .then(|| (truncate_to_px(entry.sec_name, 11.0, sec_b), sec_b));
-            (raw_title.to_string(), sub.clone(), sec_opt)
+            (!entry.sec_name.is_empty() && (sec_b >= 68.0 || sec_b >= sec_natural))
+                .then_some(sec_b + 1.0)
         } else {
-            // Both would collide: prioritize left side while keeping a readable section when room allows.
             let min_title = (with_sec_avail * 0.65).max(240.0);
             let sec_b = (with_sec_avail - min_title).max(0.0).min(sec_natural);
-            if !entry.sec_name.is_empty() && (sec_b >= 68.0 || sec_b >= sec_natural) {
-                let left_b = (with_sec_avail - sec_b).max(80.0);
-                (
-                    truncate_to_px(raw_title, 13.0, left_b),
-                    truncate_to_px(&sub, 11.0, left_b),
-                    Some((truncate_to_px(entry.sec_name, 11.0, sec_b), sec_b)),
-                )
-            } else {
-                (
-                    truncate_to_px(raw_title, 13.0, base_avail),
-                    truncate_to_px(&sub, 11.0, base_avail),
-                    None,
-                )
-            }
+            (!entry.sec_name.is_empty() && (sec_b >= 68.0 || sec_b >= sec_natural))
+                .then_some(sec_b + 1.0)
         }
     };
 
@@ -1170,14 +1388,8 @@ fn view_compact_track_row<'a>(
         thumb,
         container(
             column![
-                text(title_shown)
-                    .size(13)
-                    .color(p.text)
-                    .wrapping(text::Wrapping::None),
-                text(sub_shown)
-                    .size(11)
-                    .color(p.muted)
-                    .wrapping(text::Wrapping::None),
+                ellipsis_text(raw_title, 13.0, p.text),
+                ellipsis_text(sub, 11.0, p.muted),
             ]
             .spacing(1),
         )
@@ -1186,16 +1398,11 @@ fn view_compact_track_row<'a>(
     ]
     .spacing(10)
     .align_y(Vertical::Center);
-    if let Some((sec_shown, sec_budget)) = sec_shown_opt {
+    if let Some(sec_budget) = sec_budget_opt {
         card_row = card_row.push(
-            container(
-                text(sec_shown)
-                    .size(11)
-                    .color(p.dim)
-                    .wrapping(text::Wrapping::None),
-            )
-            .max_width(sec_budget + 6.0)
-            .clip(true),
+            container(ellipsis_text_shrink(entry.sec_name, 11.0, p.dim))
+                .max_width(sec_budget)
+                .clip(true),
         );
     }
 
@@ -1293,8 +1500,8 @@ fn grid_layout_metrics(state: &AppState, show_reason: bool) -> (usize, f32, f32,
     let slot_reserve = 14.0 * (cols.saturating_sub(1) as f32);
     let card_w = ((avail_w - slot_reserve) / cols as f32).max(110.0);
     let thumb_h = ((card_w - 12.0) * 9.0 / 16.0).clamp(84.0, 148.0);
-    let reason_h = if show_reason { 33.0 } else { 0.0 };
-    let grid_row_stride = thumb_h + 114.0 + reason_h;
+    let reason_h = if show_reason { 31.0 } else { 0.0 };
+    let grid_row_stride = thumb_h + 84.0 + reason_h;
     (cols, card_w, thumb_h, grid_row_stride)
 }
 
@@ -1405,7 +1612,7 @@ fn view_grid_track_card<'a>(
     pl: &'a super::LoadedPlaylist,
     entry: &TrackEntry<'a>,
     thumb_h: f32,
-    card_w: f32,
+    _card_w: f32,
     is_last_in_row: bool,
 ) -> Element<'a, Message> {
     let t = entry.track;
@@ -1413,12 +1620,26 @@ fn view_grid_track_card<'a>(
     let is_hovered = state.hovered_grid_track.as_deref() == Some(t.id.as_str());
 
     let thumb: Element<'_, Message> = match state.track_thumbs.get(&t.id) {
-        Some(handle) => image(handle.clone())
-            .width(Length::Fill)
-            .height(thumb_h)
-            .border_radius(8.0)
-            .content_fit(ContentFit::Cover)
-            .into(),
+        Some(handle) => container(
+            image(handle.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .border_radius(7.0)
+                .content_fit(ContentFit::Cover),
+        )
+        .width(Length::Fill)
+        .height(thumb_h)
+        .padding(1)
+        .clip(true)
+        .style(move |_| iced::widget::container::Style {
+            border: iced::Border {
+                color: p.border_strong,
+                width: 1.0,
+                radius: iced::border::Radius::from(8.0),
+            },
+            ..Default::default()
+        })
+        .into(),
         None => container(space())
             .width(Length::Fill)
             .height(thumb_h)
@@ -1433,37 +1654,28 @@ fn view_grid_track_card<'a>(
         .map(|sec| format!("{}:{:02}", sec / 60, sec % 60))
         .unwrap_or_else(|| "--:--".to_string());
     let uploader = track_uploader(pl, t);
-    let sub_avail = (card_w - 14.0).max(40.0);
     let sub = if uploader.is_empty() {
         format!("{} · {dur}", entry.num)
     } else {
-        let fixed_sub = estimate_text_px(&format!("{} ·  · {dur}", entry.num), 11.0);
-        let up_shown = truncate_to_px(&uploader, 11.0, (sub_avail - fixed_sub).max(24.0));
-        format!("{} · {up_shown} · {dur}", entry.num)
+        format!("{} · {uploader} · {dur}", entry.num)
     };
 
     let raw_title = display_track_title(pl, t);
-    let grid_title = truncate_to_px(raw_title, 12.5, (card_w - 14.0).max(60.0) * 1.9);
 
-    let mut card_col = Column::new().spacing(5);
+    let mut card_col = Column::new().spacing(3);
     card_col = card_col
         .push(thumb)
         .push(
-            container(text(grid_title).size(12.5).line_height(1.25).color(p.text))
+            container(ellipsis_text(raw_title, 12.5, p.text))
                 .width(Length::Fill)
-                .height(34)
+                .height(18)
                 .clip(true),
         )
         .push(
-            container(
-                text(sub)
-                    .size(11)
-                    .color(p.muted)
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .height(16)
-            .clip(true),
+            container(ellipsis_text(sub, 11.0, p.muted))
+                .width(Length::Fill)
+                .height(15)
+                .clip(true),
         );
 
     if matches!(
@@ -1495,18 +1707,9 @@ fn view_grid_track_card<'a>(
     .on_press(Message::OpenSectionM3u8(entry.sec_name.to_string()))
     .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered)));
 
-    let pill_expanded = state.hovered_status_track.as_deref() == Some(t.id.as_str());
-    let reserved_right = if pill_expanded { 106.0 } else { 28.0 };
-    let text_max_w = (card_w - 12.0 - reserved_right - 30.0).max(24.0);
-    let sec_shown = truncate_to_px(entry.sec_name, 10.5, text_max_w);
-    let sec_label_el = container(
-        text(sec_shown)
-            .size(10.5)
-            .color(p.dim)
-            .wrapping(text::Wrapping::None),
-    )
-    .max_width(text_max_w)
-    .clip(true);
+    let sec_label_el = container(ellipsis_text(entry.sec_name, 10.5, p.dim))
+        .width(Length::Fill)
+        .clip(true);
     let left_footer = container(
         row![sec_folder_btn, sec_label_el]
             .spacing(5)
@@ -1519,7 +1722,7 @@ fn view_grid_track_card<'a>(
         .spacing(6)
         .align_y(Vertical::Center);
 
-    let full_card = container(column![card_body, footer_row].spacing(4))
+    let full_card = container(column![card_body, footer_row].spacing(2))
         .width(Length::FillPortion(1))
         .padding(6)
         .style(move |_| style::grid_card_container(p, is_selected, is_hovered));
@@ -1572,7 +1775,7 @@ fn view_grid_track_card<'a>(
                     }),
                 row![left_ma, right_ma]
                     .width(Length::Fill)
-                    .height(thumb_h + 90.0),
+                    .height(thumb_h + 62.0),
             ]
             .width(Length::Fill),
         )
@@ -1694,14 +1897,28 @@ fn line_numbered_scroll<'a>(
     code_layer: Element<'a, Message>,
     on_scroll: Option<ScrollTarget>,
 ) -> Element<'a, Message> {
-    let body = row![gutter, code_layer]
+    // Inner horizontal scroll lets long lines pan smoothly while keeping line numbers pinned.
+    let horiz_code = scrollable(container(code_layer).width(Length::Shrink))
         .width(Length::Fill)
-        .align_y(Vertical::Top);
+        .direction(scrollable::Direction::Horizontal(
+            scrollable::Scrollbar::new().width(6).scroller_width(6),
+        ))
+        .style(move |t, s| style::clean_scrollbar(p, t, s));
 
-    let mut sc = scrollable(container(body).width(Length::Fill).padding(Padding {
+    let inner_card = container(
+        row![gutter, horiz_code]
+            .width(Length::Fill)
+            .align_y(Vertical::Top),
+    )
+    .width(Length::Fill)
+    .clip(true)
+    .style(move |_| style::panel(p, p.tray_bg, 8.0));
+
+    // Right padding places the vertical scrollbar outside the rounded box, aligned with grid thumbnails.
+    let mut sc = scrollable(container(inner_card).width(Length::Fill).padding(Padding {
         top: 0.0,
-        right: 8.0,
-        bottom: 0.0,
+        right: 14.0,
+        bottom: 14.0,
         left: 0.0,
     }))
     .id(scroll_id)
@@ -1777,28 +1994,39 @@ fn view_raw_editor(state: &AppState, p: style::Palette) -> Element<'_, Message> 
         })
         .style(move |_, _| style::transparent_code_editor(p));
 
-    let scroll_box = container(line_numbered_scroll(
+    let scroll_box = line_numbered_scroll(
         p,
         state.raw_scroll_id.clone(),
         gutter.into(),
         editor.into(),
         Some(ScrollTarget::Raw),
-    ))
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .clip(true)
-    .style(move |_| style::panel(p, p.tray_bg, 8.0));
+    );
 
-    let raw_hint = row![
-        text(if state.raw_dirty { "Unsaved edits" } else { "" })
-            .size(11)
-            .color(p.dim),
-        space::horizontal(),
-        text("Editing raw Markdown - \"Ctrl\" + \"S\" to save")
-            .size(11)
-            .color(p.dim),
-    ]
-    .align_y(Vertical::Center);
+    let raw_hint = container(
+        row![
+            container(
+                text(if state.raw_dirty {
+                    "Unsaved edits - Ctrl + S to save"
+                } else {
+                    "Editing raw Markdown - \"Ctrl\" + \"S\" to save"
+                })
+                .size(11)
+                .color(p.dim)
+                .wrapping(text::Wrapping::None),
+            )
+            .clip(true),
+            space::horizontal(),
+            playlist_toolbar_controls(state, p),
+        ]
+        .spacing(10)
+        .align_y(Vertical::Center),
+    )
+    .padding(Padding {
+        top: 0.0,
+        right: 14.0,
+        bottom: 0.0,
+        left: 0.0,
+    });
 
     column![raw_hint, scroll_box]
         .spacing(8)
@@ -2063,13 +2291,20 @@ pub fn push_status_pill<'a>(state: &'a AppState, p: style::Palette) -> Element<'
         );
     }
 
-    let inner = button(content_row)
-        .padding([4, 9])
-        .on_press_maybe((!pl.file_missing && pl.md_path.is_file()).then_some(Message::OpenPushModal))
-        .style(move |_, s| style::nav_button(p, false, matches!(s, button::Status::Hovered)));
+    let inner = button(
+        container(content_row)
+            .height(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .height(22)
+    .padding([0, 8])
+    .on_press_maybe((!pl.file_missing && pl.md_path.is_file()).then_some(Message::OpenPushModal))
+    .style(move |_, s| style::segment_button(p, false, matches!(s, button::Status::Hovered)));
 
     container(inner)
-        .padding(3)
+        .height(28)
+        .padding(2)
+        .center_y(28)
         .style(move |_| style::search_box(p))
         .into()
 }

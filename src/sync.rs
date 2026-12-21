@@ -150,22 +150,71 @@ pub fn looks_like_local_md_input(trimmed: &str) -> bool {
         || (trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':')
 }
 
-/// Validates and registers (or updates) an existing `.md` file in `config.toml` immediately.
+/// Validates an existing `.md` file, copies it into `<home>/playlists/` if external,
+/// and registers (or updates) it in `config.toml`.
 pub fn register_existing_md(
     home: &Path,
     cfg: &mut Config,
     md_path: &Path,
 ) -> Result<(PlaylistConfig, String), String> {
-    let (name, url, md_file_setting) = validate_existing_md_file(home, cfg, md_path)?;
+    let (name, url, _) = validate_existing_md_file(home, cfg, md_path)?;
+
+    let playlists_root = config::resolve_path(home, &cfg.playlists_dir);
+    fs::create_dir_all(&playlists_root)
+        .map_err(|e| format!("Failed creating {}: {e}", playlists_root.display()))?;
+    let abs_src = fs::canonicalize(md_path).unwrap_or_else(|_| md_path.to_path_buf());
+    let abs_root = fs::canonicalize(&playlists_root).unwrap_or_else(|_| playlists_root.clone());
+
+    let (md_file_setting, dest_path, copied) = if abs_src.parent() == Some(abs_root.as_path()) {
+        let fname = md_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{}.md", sanitize_name(&name)));
+        (fname, abs_src, false)
+    } else {
+        let base_stem = md_path
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(sanitize_name)
+            .unwrap_or_else(|| sanitize_name(&name));
+        let mut fname = format!("{base_stem}.md");
+        let mut dest = playlists_root.join(&fname);
+        let mut n = 2usize;
+        while dest.exists() {
+            let same_url = fs::read_to_string(&dest)
+                .ok()
+                .map(|raw| normalize_playlist_url(markdown::parse(&raw, &name, "").url.trim()) == url)
+                .unwrap_or(false);
+            if same_url {
+                break;
+            }
+            fname = format!("{base_stem} ({n}).md");
+            dest = playlists_root.join(&fname);
+            n += 1;
+        }
+        fs::copy(md_path, &dest)
+            .map_err(|e| format!("Failed copying .md file into {}: {e}", dest.display()))?;
+        (fname, dest, true)
+    };
 
     if let Some(idx) = cfg.playlists.iter().position(|p| p.url == url) {
         cfg.playlists[idx].md_file = md_file_setting;
         config::save(home, cfg)?;
-        let msg = format!(
-            "Linked '{}' to {}",
-            cfg.playlists[idx].name,
-            md_path.display()
-        );
+        let msg = if copied {
+            format!(
+                "Linked '{}' (copied to {})",
+                cfg.playlists[idx].name,
+                dest_path.display()
+            )
+        } else {
+            format!(
+                "Linked '{}' to {}",
+                cfg.playlists[idx].name,
+                dest_path.display()
+            )
+        };
         Ok((cfg.playlists[idx].clone(), msg))
     } else {
         let entry = PlaylistConfig {
@@ -176,7 +225,11 @@ pub fn register_existing_md(
         };
         cfg.playlists.push(entry.clone());
         config::save(home, cfg)?;
-        let msg = format!("Added '{}' from {}", entry.name, md_path.display());
+        let msg = if copied {
+            format!("Added '{}' (copied to {})", entry.name, dest_path.display())
+        } else {
+            format!("Added '{}' from {}", entry.name, dest_path.display())
+        };
         Ok((entry, msg))
     }
 }
@@ -704,6 +757,7 @@ fn sync_with_remote(
         ytdlp,
         ffmpeg_dir,
         &cfg.cookies_from_browser,
+        &cfg.js_runtime_path,
         cfg.download_concurrency,
         &mut manifest,
         &mut track_cache,
@@ -832,6 +886,7 @@ fn download_missing_tracks(
     ytdlp: &Path,
     ffmpeg_dir: Option<&Path>,
     browser: &str,
+    js_runtime_path: &str,
     concurrency: usize,
     manifest: &mut Manifest,
     track_cache: &mut TrackCache,
@@ -935,9 +990,11 @@ fn download_missing_tracks(
                     }
 
                     let outcome = download_single_track(
+                        home,
                         ytdlp,
                         ffmpeg_dir,
                         browser,
+                        js_runtime_path,
                         &item.id,
                         &item.template,
                         cancel,
@@ -954,8 +1011,10 @@ fn download_missing_tracks(
                                 guard.manifest.tracks.insert(item.id.clone(), rel);
                                 guard.manifest.failed.remove(&item.id);
                                 guard.downloaded += 1;
-                                // Save incrementally so closing mid-sync preserves finished downloads.
+                                // Save incrementally so closing mid-sync preserves finished downloads and .m3u8 files.
                                 let _ = cache::save_manifest(home, guard.manifest);
+                                let dl_map = collect_downloaded_paths(doc, downloads_root, guard.manifest);
+                                let _ = markdown::write_m3u8_files(doc, playlist_dl_dir, &dl_map);
                             }
                             println!("[{playlist_name}] Downloaded: {} ({})", item.title, item.id);
                             if let Some(sender) = log_tx {
@@ -1064,7 +1123,16 @@ pub fn download_one_track(
     );
 
     let mut manifest = cache::load_manifest(home);
-    match download_single_track(&ytdlp, ffmpeg_dir.as_deref(), &cfg.cookies_from_browser, track_id, &template, cancel) {
+    match download_single_track(
+        home,
+        &ytdlp,
+        ffmpeg_dir.as_deref(),
+        &cfg.cookies_from_browser,
+        &cfg.js_runtime_path,
+        track_id,
+        &template,
+        cancel,
+    ) {
         Ok(abs_path) => {
             let rel = abs_path
                 .strip_prefix(&downloads_root)
@@ -1074,6 +1142,14 @@ pub fn download_one_track(
             manifest.tracks.insert(track_id.to_string(), rel);
             manifest.failed.remove(track_id);
             cache::save_manifest(home, &manifest)?;
+            if let Some(pl_cfg) = cfg.playlists.iter().find(|p| p.name == playlist_name) {
+                let md_path = config::resolve_playlist_md_path(home, cfg, pl_cfg);
+                if let Ok(raw) = fs::read_to_string(&md_path) {
+                    let doc = markdown::parse(&raw, &pl_cfg.name, &pl_cfg.url);
+                    let dl_map = collect_downloaded_paths(&doc, &downloads_root, &manifest);
+                    let _ = markdown::write_m3u8_files(&doc, &playlist_dl_dir, &dl_map);
+                }
+            }
             println!("[{playlist_name}] Downloaded: {track_title} ({track_id})");
             Ok(track_id.to_string())
         }
@@ -1135,8 +1211,52 @@ pub fn scan_downloaded_files(downloads_root: &Path) -> HashMap<String, String> {
 }
 
 fn is_non_audio_file(path: &Path) -> bool {
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    name.ends_with(".part") || name.ends_with(".m3u8") || name.ends_with(".json")
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    [
+        ".part", ".m3u8", ".json", ".webp", ".jpg", ".jpeg", ".png", ".ytdl", ".temp",
+    ]
+    .iter()
+    .any(|ext| name.ends_with(ext))
+}
+
+/// Removes leftover artwork and temp files (`.webp`, `.jpg`, `.part`, etc.) created by a failed download.
+fn cleanup_failed_download_artifacts(out_template: &Path) {
+    let (Some(parent), Some(tmpl_name)) = (
+        out_template.parent(),
+        out_template.file_name().and_then(|n| n.to_str()),
+    ) else {
+        return;
+    };
+    let stem = tmpl_name.strip_suffix(".%(ext)s").unwrap_or(tmpl_name);
+    if stem.is_empty() {
+        return;
+    }
+    let prefix = format!("{stem}.");
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = name.to_lowercase();
+        let is_artifact = [
+            ".part", ".webp", ".jpg", ".jpeg", ".png", ".ytdl", ".temp",
+        ]
+        .iter()
+        .any(|ext| lower.ends_with(ext));
+        if name.starts_with(&prefix) && is_artifact {
+            let _ = fs::remove_file(&p);
+        }
+    }
 }
 
 fn existing_playlist_stems(dir: &Path) -> HashSet<String> {
@@ -1211,15 +1331,23 @@ fn extract_watch_id_from_bytes(bytes: &[u8]) -> Option<String> {
 }
 
 fn download_single_track(
+    home: &Path,
     ytdlp: &Path,
     ffmpeg_dir: Option<&Path>,
     browser: &str,
+    js_runtime_path: &str,
     video_id: &str,
     out_template: &Path,
     cancel: Option<&AtomicBool>,
 ) -> Result<PathBuf, String> {
     let url = format!("https://www.youtube.com/watch?v={video_id}");
     let out_tmpl = out_template.to_string_lossy().to_string();
+    let cache_dir = home.join("cache");
+    let _ = fs::create_dir_all(&cache_dir);
+    // Write the final filepath to a UTF-8 file so Windows console code pages cannot corrupt Unicode names.
+    let path_log = cache_dir.join(format!("dl_path_{}.txt", sanitize_name(video_id)));
+    let _ = fs::remove_file(&path_log);
+    let path_log_str = path_log.to_string_lossy().to_string();
 
     let mut args = vec![
         "--no-playlist",
@@ -1230,8 +1358,9 @@ fn download_single_track(
         "0",
         "--embed-metadata",
         "--embed-thumbnail",
-        "--print",
+        "--print-to-file",
         "after_move:filepath",
+        &path_log_str,
         "-o",
         &out_tmpl,
     ];
@@ -1242,16 +1371,43 @@ fn download_single_track(
         args.push("--ffmpeg-location");
         args.push(&ffmpeg_loc_str);
     }
+
+    let js_runtime_spec;
+    if let Some((runtime, runtime_path)) = tools::find_js_runtime(Some(home), js_runtime_path) {
+        js_runtime_spec = format!("{runtime}:{}", runtime_path.to_string_lossy());
+        args.push("--js-runtimes");
+        args.push(&js_runtime_spec);
+        args.push("--remote-components");
+        args.push("ejs:github");
+    }
+
     args.push(&url);
 
-    let out = run_ytdlp_with_cookie_fallback(ytdlp, browser, &args, cancel)?;
+    let out = match run_ytdlp_with_cookie_fallback(ytdlp, browser, &args, cancel) {
+        Ok(out) => out,
+        Err(err) => {
+            let _ = fs::remove_file(&path_log);
+            cleanup_failed_download_artifacts(out_template);
+            return Err(err);
+        }
+    };
+    let logged_path = fs::read_to_string(&path_log).unwrap_or_default();
+    let _ = fs::remove_file(&path_log);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let file_line = stdout
+    let source = if !logged_path.trim().is_empty() {
+        logged_path.as_str()
+    } else {
+        stdout.as_ref()
+    };
+    let Some(file_line) = source
         .lines()
         .rev()
         .find(|l| !l.trim().is_empty())
         .map(|l| PathBuf::from(l.trim()))
-        .ok_or_else(|| "yt-dlp finished without printing output filepath".to_string())?;
+    else {
+        cleanup_failed_download_artifacts(out_template);
+        return Err("yt-dlp finished without printing output filepath".to_string());
+    };
 
     if file_line.is_file() {
         return Ok(file_line);
@@ -1261,6 +1417,7 @@ fn download_single_track(
             return Ok(found);
         }
     }
+    cleanup_failed_download_artifacts(out_template);
     Err(format!("Expected downloaded file missing: {}", file_line.display()))
 }
 
@@ -2178,6 +2335,36 @@ mod tests {
         assert!(!m_after.tracks.contains_key("vid_only_a"));
         assert!(!m_after.failed.contains_key("vid_only_a"));
         assert!(m_after.tracks.contains_key("vid_shared"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_removes_failed_download_artifacts_but_keeps_audio() {
+        let dir = std::env::temp_dir().join(format!("ypm_cleanup_art_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let tmpl = dir.join("Sample Track.%(ext)s");
+        fs::write(dir.join("Sample Track.webp"), b"img").unwrap();
+        fs::write(dir.join("Sample Track.jpg"), b"img").unwrap();
+        fs::write(dir.join("Sample Track.webm.part"), b"part").unwrap();
+        fs::write(dir.join("Sample Track.ytdl"), b"meta").unwrap();
+        fs::write(dir.join("Sample Track.opus"), b"audio").unwrap();
+        fs::write(dir.join("Other Track.webp"), b"other").unwrap();
+
+        assert!(is_non_audio_file(&dir.join("Sample Track.webp")));
+        assert!(is_non_audio_file(&dir.join("Sample Track.JPG")));
+        assert!(is_non_audio_file(&dir.join("Sample Track.webm.part")));
+        assert!(!is_non_audio_file(&dir.join("Sample Track.opus")));
+
+        cleanup_failed_download_artifacts(&tmpl);
+        assert!(!dir.join("Sample Track.webp").exists());
+        assert!(!dir.join("Sample Track.jpg").exists());
+        assert!(!dir.join("Sample Track.webm.part").exists());
+        assert!(!dir.join("Sample Track.ytdl").exists());
+        assert!(dir.join("Sample Track.opus").exists());
+        assert!(dir.join("Other Track.webp").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

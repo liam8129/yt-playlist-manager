@@ -10,9 +10,12 @@ use iced::{ContentFit, Element, Length, Padding};
 
 pub fn view_playlists_home(state: &AppState) -> Element<'_, Message> {
     let p = state.palette();
-    let mut header = row![
+    let header = row![
         column![
-            text("Playlists").size(22).color(p.text),
+            text("Playlists")
+                .size(22)
+                .font(style::bold_font())
+                .color(p.text),
             text(format!("{} playlist(s)", state.playlists.len()))
                 .size(12)
                 .color(p.muted),
@@ -22,14 +25,6 @@ pub fn view_playlists_home(state: &AppState) -> Element<'_, Message> {
     ]
     .spacing(8)
     .align_y(Vertical::Center);
-    if !state.playlists.is_empty() {
-        header = header.push(
-            button(text("+ Add Playlist").size(12).color(p.primary_text))
-                .padding([7, 14])
-                .on_press(Message::SelectPage(NavPage::AddPlaylist))
-                .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
-        );
-    }
 
     let q = state.query.trim().to_lowercase();
     let visible: Vec<(usize, &super::LoadedPlaylist)> = state
