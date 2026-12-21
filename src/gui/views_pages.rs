@@ -1114,9 +1114,18 @@ pub fn view_missing_dependencies_page<'a>(state: &'a AppState) -> Element<'a, Me
 
 fn view_deps_list<'a>(state: &'a AppState, p: style::Palette) -> Element<'a, Message> {
     let r = &state.tool_report;
-    let js_badge = match &r.js_runtime {
-        Some((rt, _)) => format!("Found ({rt})"),
-        None => "Missing".to_string(),
+    let (js_badge, js_icon, js_url) = match &r.js_runtime {
+        Some((rt, _)) => {
+            let (icon, url) = match *rt {
+                "deno" => (&state.icons.deno, "https://deno.com/"),
+                "node" => (&state.icons.nodejs, "https://nodejs.org/"),
+                "bun" => (&state.icons.bun, "https://bun.sh/"),
+                "quickjs" => (&state.icons.quickjs, "https://bellard.org/quickjs/"),
+                _ => (&state.icons.javascript, "https://deno.com/"),
+            };
+            (format!("Found ({rt})"), icon, url)
+        }
+        None => ("Missing".to_string(), &state.icons.javascript, "https://deno.com/"),
     };
     column![
         dep_status_row(
@@ -1156,8 +1165,8 @@ fn view_deps_list<'a>(state: &'a AppState, p: style::Palette) -> Element<'a, Mes
             p,
             "JavaScript Runtime",
             "Recommended · Solves YouTube formats (Deno, Node, Bun, or QuickJS)",
-            &state.icons.javascript,
-            "https://deno.com/",
+            js_icon,
+            js_url,
             r.js_runtime.is_some(),
             false,
             Some(js_badge),

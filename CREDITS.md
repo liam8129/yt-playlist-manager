@@ -1,6 +1,6 @@
 # Credits
 
-Icons used in the desktop application are from flaticon.com.
+*All third-party names and logos belong to their respective owners, and are only used to identify external dependencies.*
 
 - **App Logo (`assets/ypm-logo.png`):** Icon made by [Magnific](https://www.flaticon.com/authors/magnific) ([direct-link](https://www.flaticon.com/free-icon/download-musical-theme-symbol-of-a-music-note-with-an-arrow-pointing-down_26867))
 - **Playlists Icon (`assets/playlists-icon.svg`):** Icon made by [smashingstocks](https://www.flaticon.com/authors/smashingstocks) ([direct-link](https://www.flaticon.com/free-icon/songs-folder_3592805?related_id=3592805&origin=search))
@@ -23,8 +23,9 @@ Icons used in the desktop application are from flaticon.com.
 - **Drop File Icon (`assets/drop-file-icon.svg`):** Icon made by [KP Arts](https://www.flaticon.com/authors/kp-arts) ([direct-link](https://www.flaticon.com/free-icon/download_7475765?term=drop+file&page=1&position=3&origin=search&related_id=7475765))
 - **Git Status & Settings Category Icons (`assets/git-compare.svg`, `assets/git-pull-request.svg`, `assets/git-branch-check.svg`, `assets/git-branch-x.svg`, `assets/settings-home-icon.svg`, `assets/dependencies-icon.svg`, `assets/cloud-download-icon.svg`, `assets/customization-icon.svg`, `assets/keybinds-icon.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
 
-## Attribution links stated as required by flaticon.com
 
+    
+*Attribution links stated as required by flaticon.com*
 - <a href="https://www.flaticon.com/free-icons/download" title="download icons">Download icons created by Magnific - Flaticon</a>
 - <a href="https://www.flaticon.com/free-icons/songs-folder" title="songs folder icons">Songs folder icons created by smashingstocks - Flaticon</a>
 - <a href="https://www.flaticon.com/free-icons/settings" title="settings icons">Settings icons created by Pixel perfect - Flaticon</a>
