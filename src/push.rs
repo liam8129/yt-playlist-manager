@@ -149,12 +149,10 @@ pub fn preview(home: &Path, cfg: &Config, target: &str) -> Result<PushPreview, S
     Ok(build_preview(&ctx))
 }
 
-/// Computes push diff offline using a cached remote snapshot (or IDs) and local Markdown.
+/// Computes push diff offline using cached ordered tracks and local Markdown.
 pub fn preview_from_snapshot(
     playlist_name: &str,
-    snapshot: &[crate::cache::CachedPushItem],
-    remote_ids: &[String],
-    remote_titles: &HashMap<String, String>,
+    snapshot: &[crate::cache::CachedTrack],
     doc: &markdown::PlaylistDoc,
 ) -> PushPreview {
     let active_tracks: Vec<&markdown::Track> = doc
@@ -167,37 +165,20 @@ pub fn preview_from_snapshot(
         .iter()
         .map(|t| (t.id.clone(), t.title.clone()))
         .collect();
-    let remote_items: Vec<RemoteItem> = if !snapshot.is_empty() {
-        snapshot
-            .iter()
-            .enumerate()
-            .map(|(i, item)| RemoteItem {
-                video_id: item.id.clone(),
-                set_video_id: format!("{}#{i}", item.id),
-                title: if item.title.trim().is_empty() {
-                    remote_titles
-                        .get(&item.id)
-                        .cloned()
-                        .unwrap_or_else(|| item.id.clone())
-                } else {
-                    item.title.clone()
-                },
-            })
-            .collect()
-    } else {
-        remote_ids
-            .iter()
-            .enumerate()
-            .map(|(i, id)| RemoteItem {
-                video_id: id.clone(),
-                set_video_id: format!("{id}#{i}"),
-                title: remote_titles
-                    .get(id)
-                    .cloned()
-                    .unwrap_or_else(|| id.clone()),
-            })
-            .collect()
-    };
+    let remote_items: Vec<RemoteItem> = snapshot
+        .iter()
+        .filter(|item| !item.archived)
+        .enumerate()
+        .map(|(i, item)| RemoteItem {
+            video_id: item.id.clone(),
+            set_video_id: format!("{}#{i}", item.id),
+            title: if item.title.trim().is_empty() {
+                item.id.clone()
+            } else {
+                item.title.clone()
+            },
+        })
+        .collect();
     build_preview_items(playlist_name, &remote_items, &target_vids, &target_titles)
 }
 
@@ -233,14 +214,16 @@ pub fn execute_with_logs(
 
 fn save_push_snapshot(home: &Path, target: &str, items: &[RemoteItem]) {
     let mut tc = crate::cache::load_track_cache(home, target);
-    tc.remote_ids = items.iter().map(|i| i.video_id.clone()).collect();
-    tc.push_remote_snapshot = items
+    let remote: Vec<crate::markdown::RemoteTrack> = items
         .iter()
-        .map(|i| crate::cache::CachedPushItem {
+        .map(|i| crate::markdown::RemoteTrack {
             id: i.video_id.clone(),
             title: i.title.clone(),
+            uploader: String::new(),
         })
         .collect();
+    crate::cache::upsert_remote_tracks(&mut tc, &remote);
+    tc.remote_count = Some(items.len());
     tc.push_checked_at_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

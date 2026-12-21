@@ -322,11 +322,8 @@ pub fn delete_playlist_data(
         if !other_tc.cover_file.trim().is_empty() {
             still_used_covers.insert(other_tc.cover_file.clone());
         }
-        for id in other_tc.tracks.keys() {
-            still_used_ids.insert(id.clone());
-        }
-        for id in &other_tc.remote_ids {
-            still_used_ids.insert(id.clone());
+        for t in &other_tc.tracks {
+            still_used_ids.insert(t.id.clone());
         }
         let other_md = config::resolve_playlist_md_path(home, cfg, other);
         if let Ok(raw) = fs::read_to_string(&other_md) {
@@ -337,8 +334,7 @@ pub fn delete_playlist_data(
         }
     }
 
-    let mut doomed_ids: HashSet<String> = tc.tracks.keys().cloned().collect();
-    doomed_ids.extend(tc.remote_ids.iter().cloned());
+    let mut doomed_ids: HashSet<String> = tc.tracks.iter().map(|t| t.id.clone()).collect();
     if let Ok(raw) = fs::read_to_string(&md_path) {
         let doc = markdown::parse(&raw, &pl.name, &pl.url);
         for t in doc.all_tracks() {
@@ -665,15 +661,9 @@ fn prepare_remote_sync(
     // Preserve any real titles/uploaders already recorded in `.md` before syncing remote placeholders.
     for t in doc.all_tracks() {
         if !is_unavailable_title(&t.title) {
-            let entry = track_cache
-                .tracks
-                .entry(t.id.clone())
-                .or_insert_with(|| cache::CachedTrack {
-                    id: t.id.clone(),
-                    ..Default::default()
-                });
-            if entry.raw_title.trim().is_empty() || is_unavailable_title(&entry.raw_title) {
-                entry.raw_title = t.title.clone();
+            let entry = track_cache.ensure_mut(&t.id);
+            if entry.title.trim().is_empty() || is_unavailable_title(&entry.title) {
+                entry.title = t.title.clone();
             }
             if entry.uploader.trim().is_empty() && !t.uploader.trim().is_empty() {
                 entry.uploader = t.uploader.clone();
@@ -681,8 +671,8 @@ fn prepare_remote_sync(
         }
     }
 
-    let prev_remote_set: std::collections::HashSet<&str> = track_cache
-        .remote_ids
+    let prev_remote_ids = track_cache.active_remote_ids();
+    let prev_remote_set: std::collections::HashSet<&str> = prev_remote_ids
         .iter()
         .map(String::as_str)
         .collect();
@@ -696,10 +686,9 @@ fn prepare_remote_sync(
     if remote.remote_count.is_some() {
         track_cache.remote_count = remote.remote_count;
     }
-    track_cache.remote_ids = remote.tracks.iter().map(|t| t.id.clone()).collect();
     cache::upsert_remote_tracks(&mut track_cache, &remote.tracks);
     for (id, dur) in remote.durations {
-        if let Some(entry) = track_cache.tracks.get_mut(&id) {
+        if let Some(entry) = track_cache.find_mut(&id) {
             entry.duration = dur;
         }
     }
@@ -798,12 +787,12 @@ fn sync_with_remote(
 fn restore_cached_titles(doc: &mut PlaylistDoc, track_cache: &TrackCache) {
     let restore = |tracks: &mut Vec<markdown::Track>| {
         for t in tracks.iter_mut() {
-            if let Some(cached) = track_cache.tracks.get(&t.id) {
+            if let Some(cached) = track_cache.find(&t.id) {
                 if is_unavailable_title(&t.title)
-                    && !cached.raw_title.trim().is_empty()
-                    && !is_unavailable_title(&cached.raw_title)
+                    && !cached.title.trim().is_empty()
+                    && !is_unavailable_title(&cached.title)
                 {
-                    t.title = cached.raw_title.clone();
+                    t.title = cached.title.clone();
                 }
                 if t.uploader.trim().is_empty() && !cached.uploader.trim().is_empty() {
                     t.uploader = cached.uploader.clone();
@@ -842,10 +831,7 @@ fn build_download_queue(
             continue;
         }
         if is_unavailable_title(&track.title)
-            || track_cache
-                .tracks
-                .get(&track.id)
-                .is_some_and(|c| c.unavailable)
+            || track_cache.find(&track.id).is_some_and(|c| c.unavailable)
         {
             continue;
         }
@@ -1050,16 +1036,13 @@ fn download_missing_tracks(
                             }
                             if let Ok(mut guard) = shared.lock() {
                                 if is_unavailable_error(&err) {
-                                    let entry = guard
-                                        .track_cache
-                                        .tracks
-                                        .entry(item.id.clone())
-                                        .or_insert_with(|| cache::CachedTrack {
-                                            id: item.id.clone(),
-                                            raw_title: item.title.clone(),
-                                            uploader: item.uploader.clone(),
-                                            ..Default::default()
-                                        });
+                                    let entry = guard.track_cache.ensure_mut(&item.id);
+                                    if entry.title.trim().is_empty() {
+                                        entry.title = item.title.clone();
+                                    }
+                                    if entry.uploader.trim().is_empty() {
+                                        entry.uploader = item.uploader.clone();
+                                    }
                                     entry.unavailable = true;
                                     let _ = cache::save_track_cache(
                                         home,
@@ -1157,14 +1140,10 @@ pub fn download_one_track(
         Err(err) => {
             if is_unavailable_error(&err) {
                 let mut tc = cache::load_track_cache(home, playlist_name);
-                let entry = tc
-                    .tracks
-                    .entry(track_id.to_string())
-                    .or_insert_with(|| cache::CachedTrack {
-                        id: track_id.to_string(),
-                        raw_title: track_title.to_string(),
-                        ..Default::default()
-                    });
+                let entry = tc.ensure_mut(track_id);
+                if entry.title.trim().is_empty() {
+                    entry.title = track_title.to_string();
+                }
                 entry.unavailable = true;
                 let _ = cache::save_track_cache(home, playlist_name, &tc);
             }
@@ -1317,14 +1296,58 @@ fn extract_embedded_video_id(path: &Path) -> Option<String> {
 }
 
 fn extract_watch_id_from_bytes(bytes: &[u8]) -> Option<String> {
+    // Prefer exact Vorbis `PURL=` tags first so we never read the next comment's
+    // length byte (e.g. `0x37` == `'7'`) or a decoy link inside `DESCRIPTION=`.
+    if let Some(id) = find_purl_watch_id(bytes) {
+        return Some(id);
+    }
+    extract_id_after_marker(bytes)
+}
+
+fn find_purl_watch_id(bytes: &[u8]) -> Option<String> {
+    let key = b"purl=";
+    let mut offset = 0;
+    while let Some(rel) = bytes[offset..]
+        .windows(key.len())
+        .position(|w| w.eq_ignore_ascii_case(key))
+    {
+        let pos = offset + rel;
+        let field = if pos >= 4 {
+            let len = u32::from_le_bytes([
+                bytes[pos - 4],
+                bytes[pos - 3],
+                bytes[pos - 2],
+                bytes[pos - 1],
+            ]) as usize;
+            if (10..=512).contains(&len) && pos + len <= bytes.len() {
+                &bytes[pos..pos + len]
+            } else {
+                &bytes[pos..bytes.len().min(pos + 512)]
+            }
+        } else {
+            &bytes[pos..bytes.len().min(pos + 512)]
+        };
+        if let Some(id) = extract_id_after_marker(field) {
+            return Some(id);
+        }
+        offset = pos + key.len();
+    }
+    None
+}
+
+fn extract_id_after_marker(bytes: &[u8]) -> Option<String> {
     let marker = b"watch?v=";
     let pos = bytes.windows(marker.len()).position(|w| w == marker)?;
     let rest = &bytes[pos + marker.len()..];
-    let end = rest
+    let mut end = rest
         .iter()
         .position(|&b| !b.is_ascii_alphanumeric() && b != b'_' && b != b'-')
         .unwrap_or(rest.len());
-    if end < 6 || end > 32 {
+    // Guard against unframed Vorbis comment strings abutting a 32-bit LE length prefix.
+    if end > 1 && rest[end..].starts_with(&[0, 0, 0]) {
+        end -= 1;
+    }
+    if !(6..=32).contains(&end) {
         return None;
     }
     std::str::from_utf8(&rest[..end]).ok().map(str::to_string)
@@ -2165,15 +2188,14 @@ mod tests {
         manifest
             .failed
             .insert("test_vid_fail".to_string(), "transient error".to_string());
-        let mut tc = TrackCache::default();
-        tc.tracks.insert(
-            "test_vid_priv".to_string(),
-            cache::CachedTrack {
+        let tc = TrackCache {
+            tracks: vec![cache::CachedTrack {
                 id: "test_vid_priv".to_string(),
                 unavailable: true,
                 ..Default::default()
-            },
-        );
+            }],
+            ..Default::default()
+        };
 
         let queue = build_download_queue(
             &doc,
@@ -2297,22 +2319,24 @@ mod tests {
         fs::write(dir.join("cache").join("avatars").join("SharedCreator.jpg"), b"av").unwrap();
         fs::write(dir.join("cache").join("covers").join("Mix A.jpg"), b"cov").unwrap();
 
-        let mut tc_a = TrackCache {
+        let tc_a = TrackCache {
             avatar_file: "avatars/SharedCreator.jpg".to_string(),
             cover_file: "covers/Mix A.jpg".to_string(),
-            remote_ids: vec!["vid_only_a".to_string(), "vid_shared".to_string()],
+            tracks: vec![
+                cache::CachedTrack { id: "vid_only_a".to_string(), ..Default::default() },
+                cache::CachedTrack { id: "vid_shared".to_string(), ..Default::default() },
+            ],
             ..Default::default()
         };
-        tc_a.tracks.insert("vid_only_a".to_string(), cache::CachedTrack { id: "vid_only_a".to_string(), ..Default::default() });
-        tc_a.tracks.insert("vid_shared".to_string(), cache::CachedTrack { id: "vid_shared".to_string(), ..Default::default() });
         cache::save_track_cache(&dir, "Mix A", &tc_a).unwrap();
 
-        let mut tc_b = TrackCache {
+        let tc_b = TrackCache {
             avatar_file: "avatars/SharedCreator.jpg".to_string(),
-            remote_ids: vec!["vid_shared".to_string()],
+            tracks: vec![
+                cache::CachedTrack { id: "vid_shared".to_string(), ..Default::default() },
+            ],
             ..Default::default()
         };
-        tc_b.tracks.insert("vid_shared".to_string(), cache::CachedTrack { id: "vid_shared".to_string(), ..Default::default() });
         cache::save_track_cache(&dir, "Mix B", &tc_b).unwrap();
 
         let mut manifest = Manifest::default();
@@ -2367,5 +2391,27 @@ mod tests {
         assert!(dir.join("Other Track.webp").exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_watch_id_handles_vorbis_length_and_decoy_description_links() {
+        let mut buf = Vec::new();
+        let desc = b"DESCRIPTION=see https://www.youtube.com/watch?v=decoy_vid01";
+        buf.extend_from_slice(&(desc.len() as u32).to_le_bytes());
+        buf.extend_from_slice(desc);
+        let purl = b"PURL=https://www.youtube.com/watch?v=test_vid_01";
+        buf.extend_from_slice(&(purl.len() as u32).to_le_bytes());
+        buf.extend_from_slice(purl);
+        // Next Vorbis comment has length 55 (0x37 == ASCII '7'), followed by NUL bytes.
+        let next = b"DESCRIPTION=https://www.youtube.com/watch?v=test_vid_01";
+        buf.extend_from_slice(&(next.len() as u32).to_le_bytes());
+        buf.extend_from_slice(next);
+        assert_eq!(extract_watch_id_from_bytes(&buf).as_deref(), Some("test_vid_01"));
+
+        let raw = b"PURL=https://example.com/watch?v=test_vid_02&t=12s";
+        assert_eq!(extract_watch_id_from_bytes(raw).as_deref(), Some("test_vid_02"));
+
+        let unframed = b"https://example.com/watch?v=test_vid_037\0\0\0DESCRIPTION=";
+        assert_eq!(extract_watch_id_from_bytes(unframed).as_deref(), Some("test_vid_03"));
     }
 }
