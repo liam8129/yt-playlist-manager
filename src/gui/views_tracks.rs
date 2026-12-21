@@ -1050,7 +1050,7 @@ impl EllipsisText {
         let measure = |s: &str| {
             P::with_text(AdvText {
                 content: s,
-                bounds: iced::Size::INFINITE,
+                bounds: iced::Size::new(10_000.0, self.size * 2.0),
                 size: Pixels(self.size),
                 line_height: text::LineHeight::Relative(1.25),
                 font: self.font,
@@ -1064,8 +1064,9 @@ impl EllipsisText {
         if max_w <= 0.0 {
             return (String::new(), 0.0);
         }
+        let fit_w = (max_w - 0.5).max(0.0);
         let full_w = measure(&self.content);
-        if full_w <= max_w {
+        if full_w <= fit_w {
             return (self.content.clone(), full_w);
         }
         let char_ends: Vec<usize> = self
@@ -1081,7 +1082,7 @@ impl EllipsisText {
             let mut candidate = self.content[..char_ends[mid - 1]].trim_end().to_string();
             candidate.push_str("...");
             let w = measure(&candidate);
-            if w <= max_w {
+            if w <= fit_w {
                 best = candidate;
                 best_w = w;
                 lo = mid;
@@ -1161,7 +1162,7 @@ where
         renderer.fill_text(
             AdvText {
                 content: st.shown.clone(),
-                bounds: bounds.size(),
+                bounds: iced::Size::new(bounds.width + 200.0, bounds.height),
                 size: Pixels(self.size),
                 line_height: text::LineHeight::Relative(1.25),
                 font: self.font,
@@ -1224,7 +1225,7 @@ fn measure_text_px(s: &str, size: f32) -> f32 {
     use iced::advanced::text::Paragraph;
     <iced::Renderer as iced::advanced::text::Renderer>::Paragraph::with_text(AdvText {
         content: s,
-        bounds: iced::Size::INFINITE,
+        bounds: iced::Size::new(10_000.0, size * 2.0),
         size: Pixels(size),
         line_height: text::LineHeight::Relative(1.25),
         font: iced::Font::DEFAULT,
@@ -2040,11 +2041,16 @@ pub fn view_track_context_menu<'a>(
 ) -> Element<'a, Message> {
     let p = state.palette();
     let menu_w = 184.0;
-    let menu_h = if menu.is_pending { 116.0 } else { 82.0 };
+    let menu_h = if menu.is_pending { 150.0 } else { 116.0 };
     let x = menu.x.clamp(8.0, (state.window_width - menu_w - 12.0).max(8.0));
     let y = menu.y.clamp(8.0, (state.window_height - menu_h - 12.0).max(8.0));
 
     let mut items = column![
+        button(text("Open on YouTube").size(12.5).color(p.text))
+            .width(Length::Fill)
+            .padding([6, 10])
+            .on_press(Message::OpenUrl(format!("https://youtu.be/{}", menu.id)))
+            .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
         button(text("Change Position").size(12.5).color(p.text))
             .width(Length::Fill)
             .padding([6, 10])
@@ -2196,14 +2202,12 @@ pub fn push_status_pill<'a>(state: &'a AppState, p: style::Palette) -> Element<'
         .filter(|pr| pr.playlist == pl.name)
         .cloned();
     let preview_opt = live_preview.or_else(|| {
-        if pl.cached_push_snapshot.is_empty() && pl.cached_remote_ids.is_empty() {
+        if pl.cached_tracks.iter().all(|t| t.archived) {
             None
         } else {
             Some(crate::push::preview_from_snapshot(
                 &pl.name,
-                &pl.cached_push_snapshot,
-                &pl.cached_remote_ids,
-                &pl.cached_titles,
+                &pl.cached_tracks,
                 &pl.doc,
             ))
         }

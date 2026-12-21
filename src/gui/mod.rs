@@ -190,8 +190,7 @@ pub struct LoadedPlaylist {
     pub unavailable_ids: HashSet<String>,
     pub cached_titles: HashMap<String, String>,
     pub failed_reasons: HashMap<String, String>,
-    pub cached_remote_ids: Vec<String>,
-    pub cached_push_snapshot: Vec<cache::CachedPushItem>,
+    pub cached_tracks: Vec<cache::CachedTrack>,
 }
 
 #[derive(Debug, Clone)]
@@ -1664,17 +1663,14 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
                     }
 
                     let mut tc = cache::load_track_cache(&state.home, &pl.name);
-                    tc.tracks.insert(
-                        remote_track.id.clone(),
-                        cache::CachedTrack {
-                            id: remote_track.id.clone(),
-                            raw_title: remote_track.title.clone(),
-                            uploader: remote_track.uploader.clone(),
-                            duration: dur,
-                            archived: false,
-                            unavailable: false,
-                        },
-                    );
+                    let entry = tc.ensure_mut(&remote_track.id);
+                    entry.title = remote_track.title.clone();
+                    if !remote_track.uploader.is_empty() {
+                        entry.uploader = remote_track.uploader.clone();
+                    }
+                    entry.duration = dur;
+                    entry.archived = false;
+                    entry.unavailable = false;
                     if let Some(cnt) = tc.remote_count.as_mut() {
                         *cnt += 1;
                     }
@@ -2194,7 +2190,7 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
             };
             let pl_name = pl.name.clone();
             let needs_live =
-                !state.push_executing && pl.cached_push_snapshot.is_empty() && !state.updating_ytdlp;
+                !state.push_executing && pl.cached_tracks.iter().all(|t| t.archived) && !state.updating_ytdlp;
             let running = state.push_executing;
             let existing = state
                 .push_preview
@@ -2238,8 +2234,7 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
                 Ok(plan) => {
                     let tc = cache::load_track_cache(&state.home, &plan.playlist);
                     if let Some(pl) = state.playlists.iter_mut().find(|p| p.name == plan.playlist) {
-                        pl.cached_remote_ids = tc.remote_ids;
-                        pl.cached_push_snapshot = tc.push_remote_snapshot;
+                        pl.cached_tracks = tc.tracks;
                     }
                     let msg = format!(
                         "Push diff [{}]: -{} delete, +{} add, {} reorder moves",
@@ -2624,6 +2619,7 @@ fn update(state: &mut AppState, msg: Message) -> Task<Message> {
             }
         }
         Message::OpenUrl(url) => {
+            state.context_menu = None;
             tools::open_url(&url);
             Task::none()
         }
@@ -3642,20 +3638,12 @@ fn dock_console_window(state: &mut AppState) -> Task<Message> {
 
 fn snapshot_preview_for_active(state: &AppState) -> Option<push::PushPreview> {
     let pl = state.playlists.get(state.active_pl)?;
-    if pl.cached_push_snapshot.is_empty() && pl.cached_remote_ids.is_empty() {
+    if pl.cached_tracks.iter().all(|t| t.archived) {
         return None;
-    }
-    let mut titles = pl.cached_titles.clone();
-    for t in pl.doc.all_tracks() {
-        if !t.title.trim().is_empty() && !sync::is_unavailable_title(&t.title) {
-            titles.entry(t.id.clone()).or_insert_with(|| t.title.clone());
-        }
     }
     Some(push::preview_from_snapshot(
         &pl.name,
-        &pl.cached_push_snapshot,
-        &pl.cached_remote_ids,
-        &titles,
+        &pl.cached_tracks,
         &pl.doc,
     ))
 }
@@ -4156,19 +4144,19 @@ fn load_workspace_data(
         let durations: HashMap<String, Option<u64>> = tc
             .tracks
             .iter()
-            .map(|(k, v)| (k.clone(), v.duration))
+            .map(|v| (v.id.clone(), v.duration))
             .collect();
         let uploaders: HashMap<String, String> = tc
             .tracks
             .iter()
-            .filter(|(_, v)| !v.uploader.trim().is_empty())
-            .map(|(k, v)| (k.clone(), v.uploader.clone()))
+            .filter(|v| !v.uploader.trim().is_empty())
+            .map(|v| (v.id.clone(), v.uploader.clone()))
             .collect();
         let mut unavailable_ids: HashSet<String> = tc
             .tracks
             .iter()
-            .filter(|(_, v)| v.unavailable)
-            .map(|(k, _)| k.clone())
+            .filter(|v| v.unavailable)
+            .map(|v| v.id.clone())
             .collect();
         let mut failed_reasons = HashMap::new();
         for (id, err) in &manifest.failed {
@@ -4185,10 +4173,10 @@ fn load_workspace_data(
         let cached_titles: HashMap<String, String> = tc
             .tracks
             .iter()
-            .filter(|(_, v)| {
-                !v.raw_title.trim().is_empty() && !sync::is_unavailable_title(&v.raw_title)
+            .filter(|v| {
+                !v.title.trim().is_empty() && !sync::is_unavailable_title(&v.title)
             })
-            .map(|(k, v)| (k.clone(), v.raw_title.clone()))
+            .map(|v| (v.id.clone(), v.title.clone()))
             .collect();
 
         let (cover_handle, cover_size) = read_cached_image(home, &tc.cover_file, (320, 180));
@@ -4210,8 +4198,7 @@ fn load_workspace_data(
             unavailable_ids,
             cached_titles,
             failed_reasons,
-            cached_remote_ids: tc.remote_ids,
-            cached_push_snapshot: tc.push_remote_snapshot,
+            cached_tracks: tc.tracks,
         });
     }
 
