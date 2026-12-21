@@ -130,10 +130,14 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
                     if (x - ax).hypot(y - ay) > 14.0 {
                         state.dragging = None;
                         state.console_open = false;
+                        let (dock_w, dock_h) = docked_console_size(state);
+                        let border_gap = if state.gui_cfg.show_pane_borders { 6.0 } else { 0.0 };
                         let spawn = state.main_win_pos.map(|(mx, my)| {
-                            Point::new(mx + (x - 180.0).max(0.0), my + (y - 16.0).max(0.0))
+                            let dock_x = mx + state.rail_width + border_gap + (x - ax);
+                            let dock_y = my + state.window_height - dock_h + (y - ay);
+                            Point::new(dock_x.max(0.0), dock_y.max(0.0))
                         });
-                        open_console_window_at(state, spawn)
+                        open_console_window_at(state, spawn, Some((dock_w, dock_h)))
                     } else {
                         Task::none()
                     }
@@ -148,6 +152,9 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
             ];
             if Some(win_id) == state.console_window {
                 state.console_win_width = w;
+                if !state.console_maximized && w >= 420.0 && h >= 220.0 {
+                    state.console_restored_size = (w, h);
+                }
             } else if Some(win_id) == state.main_window {
                 state.window_width = w;
                 state.window_height = h;

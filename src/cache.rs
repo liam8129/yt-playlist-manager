@@ -54,6 +54,8 @@ pub struct CachedTrack {
     pub title: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub uploader: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub channel_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<u64>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -262,6 +264,7 @@ mod tests {
                 id: "test_vid_001".to_string(),
                 title: "Sample Track (Official Audio)".to_string(),
                 uploader: "Sample Uploader".to_string(),
+                channel_id: String::new(),
                 duration: Some(180),
                 archived: false,
                 unavailable: false,
