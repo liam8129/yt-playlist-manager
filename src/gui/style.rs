@@ -414,11 +414,13 @@ pub fn subtle_control_bg(p: Palette) -> Color {
 }
 
 pub fn chrome_bg(p: Palette) -> Color {
-    if color_luminance(p.main_bg) > 0.42 {
-        Color::from_rgb8(0xEA, 0xEC, 0xEF)
-    } else {
-        Color::from_rgb8(0x1D, 0x1D, 0x1F)
-    }
+    // Blend 45% toward tray_bg so the titlebar stays subtler than cards/console while still tinting with custom themes.
+    let t = 0.45;
+    Color::from_rgb(
+        p.main_bg.r + (p.tray_bg.r - p.main_bg.r) * t,
+        p.main_bg.g + (p.tray_bg.g - p.main_bg.g) * t,
+        p.main_bg.b + (p.tray_bg.b - p.main_bg.b) * t,
+    )
 }
 
 pub fn segment_button(p: Palette, active: bool, hovered: bool) -> button::Style {
