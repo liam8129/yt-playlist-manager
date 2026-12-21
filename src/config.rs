@@ -19,6 +19,8 @@ pub struct Config {
     pub ytdlp_path: String,
     #[serde(default = "default_ffmpeg")]
     pub ffmpeg_path: String,
+    #[serde(default)]
+    pub js_runtime_path: String,
     #[serde(default = "default_cookies_browser")]
     pub cookies_from_browser: String,
     #[serde(default = "default_archive_missing")]
@@ -47,6 +49,7 @@ impl Default for Config {
             playlists_dir: default_playlists_dir(),
             ytdlp_path: default_ytdlp(),
             ffmpeg_path: default_ffmpeg(),
+            js_runtime_path: String::new(),
             cookies_from_browser: default_cookies_browser(),
             archive_missing: default_archive_missing(),
             download_concurrency: default_download_concurrency(),

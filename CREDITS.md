@@ -21,7 +21,7 @@ Icons used in the desktop application are from flaticon.com.
 - **List Icon (`assets/list-icon.svg`):** Icon made by [Magnific](https://www.flaticon.com/authors/magnific) ([direct-link](https://www.flaticon.com/free-icon/list_2099192?term=list&page=1&position=9&origin=search&related_id=2099192))
 - **Console Icon (`assets/console-icon.svg`):** Icon made by [GCONS](https://www.flaticon.com/authors/gcons) ([direct-link](https://www.flaticon.com/free-icon/terminal_16860915))
 - **Drop File Icon (`assets/drop-file-icon.svg`):** Icon made by [KP Arts](https://www.flaticon.com/authors/kp-arts) ([direct-link](https://www.flaticon.com/free-icon/download_7475765?term=drop+file&page=1&position=3&origin=search&related_id=7475765))
-- **Git Status Icons (`assets/git-compare.svg`, `assets/git-pull-request.svg`, `assets/git-branch-check.svg`, `assets/git-branch-x.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
+- **Git Status & Settings Category Icons (`assets/git-compare.svg`, `assets/git-pull-request.svg`, `assets/git-branch-check.svg`, `assets/git-branch-x.svg`, `assets/settings-home-icon.svg`, `assets/dependencies-icon.svg`, `assets/cloud-download-icon.svg`, `assets/customization-icon.svg`, `assets/keybinds-icon.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
 
 ## Attribution links stated as required by flaticon.com
 

@@ -1,7 +1,7 @@
 //! Push diff preview page and Settings page.
 
 use super::style;
-use super::{AppState, ColorTarget, Message, NavPage};
+use super::{AppState, ColorTarget, Message, NavPage, SettingsTab};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     Column, Row, button, canvas, column, container, image, pick_list, row, rule, scrollable,
@@ -153,29 +153,24 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
     let p = state.palette();
     let s = &state.settings;
 
-    let header = row![
-        column![
-            text("Settings").size(22).color(p.text),
+    let header = column![
+        text("Settings")
+            .size(18)
+            .font(style::bold_font())
+            .color(p.text),
+        button(
             row![
-                text("Data Folder:").size(12).color(p.muted),
-                button(
-                    row![
-                        super::tint_svg(&state.icons.folder, 12.0, p.muted),
-                        text(state.home.display().to_string()).size(12).color(p.text),
-                    ]
-                    .spacing(5)
-                    .align_y(Vertical::Center),
-                )
-                .padding([1, 4])
-                .on_press(Message::OpenPath(state.home.clone()))
-                .style(move |_, st| style::flat_link_button(p, matches!(st, button::Status::Hovered))),
+                super::tint_svg(&state.icons.folder, 12.0, p.muted),
+                text("Open .ypm folder").size(12).color(p.muted),
             ]
-            .spacing(4)
+            .spacing(6)
             .align_y(Vertical::Center),
-        ]
-        .spacing(3),
+        )
+        .padding([1, 0])
+        .on_press(Message::OpenPath(state.home.clone()))
+        .style(move |_, st| style::flat_link_button(p, matches!(st, button::Status::Hovered))),
     ]
-    .align_y(Vertical::Center);
+    .spacing(3);
 
     let mono = state.mono_font;
     let general_shortcuts: &[(&str, &[&str])] = &[
@@ -193,11 +188,6 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         ("Indent / Outdent line (Raw view)", &["Tab", "Shift + Tab"]),
     ];
     let shortcuts_col = column![
-        column![
-            text("Keyboard Shortcuts").size(15).color(p.text),
-            text("App & Editor shortcuts").size(11.5).color(p.dim),
-        ]
-        .spacing(2),
         row![
             shortcut_group_col(p, mono, "GENERAL", general_shortcuts),
             shortcut_group_col(p, mono, "RAW EDITOR", editor_shortcuts),
@@ -292,7 +282,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                 },
             ),
         ]
-        .spacing(14),
+        .spacing(8),
     );
 
     let paths_card = settings_section_card(
@@ -347,8 +337,20 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                 )),
                 Message::EditFfmpeg,
             ),
+            setting_row(
+                p,
+                "JS runtime path",
+                "JavaScript runtime for yt-dlp signature solving (leave empty to auto-detect Deno, Node, Bun, or QuickJS).",
+                "[Auto-detect deno / node / bun / quickjs]",
+                &s.js_runtime_path,
+                Some((
+                    &state.icons.folder,
+                    Message::OpenToolPath(s.js_runtime_path.clone()),
+                )),
+                Message::EditJsRuntime,
+            ),
         ]
-        .spacing(14),
+        .spacing(8),
     );
 
     let has_custom_colors = !s.bg_color.trim().is_empty()
@@ -464,7 +466,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
             Message::EditBgColor,
         ),
     ]
-    .spacing(14);
+    .spacing(8);
     if let Some(picker) = color_picker_panel(ColorTarget::Bg, "Background color", bg_preview) {
         pers_items = pers_items.push(picker);
     }
@@ -500,6 +502,18 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
     }
     pers_items = pers_items.push(setting_dropdown_row(
         p,
+        "Pane borders",
+        "Show or hide dividing lines between the sidebar, sections, and main window panes.",
+        &["Hidden (Default)", "Visible"],
+        Some(if s.show_pane_borders {
+            "Visible"
+        } else {
+            "Hidden (Default)"
+        }),
+        |chosen| Message::TogglePaneBorders(chosen == "Visible"),
+    ));
+    pers_items = pers_items.push(setting_dropdown_row(
+        p,
         "Console opens in",
         "Choose how the sidebar Console opens: docked at the bottom (drag its header to pop into a separate window), a separate window, or your system terminal.",
         &["In-App Dock", "Separate Window", "System Terminal"],
@@ -518,45 +532,154 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         },
     ));
 
-    let personalization_card = container(
-        column![
-            row![
-                text("Personalization").size(15).color(p.text),
-                space::horizontal(),
-                button(text("Reset Colors").size(11.5).color(p.muted))
-                    .padding([4, 10])
-                    .on_press_maybe(has_custom_colors.then_some(Message::ResetGuiColors))
-                    .style(move |_, st| style::soft_button(p, matches!(st, button::Status::Hovered))),
-            ]
-            .align_y(Vertical::Center),
-            rule::horizontal(1).style(move |_| style::divider_rule(p)),
-            pers_items,
+    let personalization_card = column![
+        row![
+            text("Personalization")
+                .size(14.5)
+                .font(style::bold_font())
+                .color(p.text),
+            space::horizontal(),
+            button(text("Reset Colors").size(11.5).color(p.muted))
+                .padding([4, 10])
+                .on_press_maybe(has_custom_colors.then_some(Message::ResetGuiColors))
+                .style(move |_, st| style::soft_button(p, matches!(st, button::Status::Hovered))),
         ]
-        .spacing(12),
-    )
-    .width(Length::Fill)
-    .padding(16)
-    .style(move |_| style::panel(p, p.tray_bg, 10.0));
-
-    let form = column![
-        deps_card,
-        sync_card,
-        paths_card,
-        personalization_card,
-        container(shortcuts_col)
-            .width(Length::Fill)
-            .padding(16)
-            .style(move |_| style::panel(p, p.tray_bg, 10.0)),
+        .align_y(Vertical::Center),
+        pers_items,
     ]
-    .spacing(16)
-    .padding(Padding {
-        top: 0.0,
+    .spacing(8);
+
+    let shortcuts_card = settings_section_card(
+        p,
+        "Keyboard Shortcuts",
+        column![
+            container(shortcuts_col)
+                .width(Length::Fill)
+                .padding(16)
+                .style(move |_| style::panel(p, p.tray_bg, 9.0)),
+        ],
+    );
+
+    let sq = state.settings_query.trim().to_ascii_lowercase();
+    let tab_matches = |tab: SettingsTab, keywords: &str| -> bool {
+        if sq.is_empty() {
+            state.settings_tab == SettingsTab::All || state.settings_tab == tab
+        } else {
+            keywords.contains(&sq)
+        }
+    };
+
+    let mut form = Column::new().spacing(16).padding(Padding {
+        top: 10.0,
         right: 12.0,
         bottom: 14.0,
         left: 0.0,
     });
+    if tab_matches(
+        SettingsTab::Dependencies,
+        "dependencies yt-dlp ffmpeg firefox javascript deno node bun quickjs runtime install update check",
+    ) {
+        form = form.push(deps_card);
+    }
+    if tab_matches(
+        SettingsTab::Sync,
+        "sync downloads interval threads concurrency archive missing tracks browser cookies firefox login",
+    ) {
+        form = form.push(sync_card);
+    }
+    if tab_matches(
+        SettingsTab::Paths,
+        "paths tools downloads folder playlists md yt-dlp ffmpeg js runtime javascript deno node path",
+    ) {
+        form = form.push(paths_card);
+    }
+    if tab_matches(
+        SettingsTab::Appearance,
+        "appearance personalization theme light dark background surface tray accent color wheel console window terminal dock",
+    ) {
+        form = form.push(personalization_card);
+    }
+    if tab_matches(
+        SettingsTab::Shortcuts,
+        "shortcuts keyboard keybinds ctrl search console undo redo save duplicate delete move indent",
+    ) {
+        form = form.push(shortcuts_card);
+    }
 
-    let body = scrollable(form)
+    let (_, sections_w) = state.clamped_pane_widths();
+    let cat_btn = |tab: SettingsTab, icon: &svg::Handle, label: &'static str| {
+        let active = sq.is_empty() && state.settings_tab == tab;
+        let bar = container(space())
+            .width(2)
+            .height(16)
+            .style(move |_| {
+                style::pane_bg(if active {
+                    p.accent_text
+                } else {
+                    iced::Color::TRANSPARENT
+                })
+            });
+        button(
+            row![
+                bar,
+                super::tint_svg(icon, 14.0, if active { p.text } else { p.muted }),
+                text(label).size(12.5).color(if active { p.text } else { p.muted }),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .padding([7, 8])
+        .on_press(Message::SelectSettingsTab(tab))
+        .style(move |_, st| {
+            let hov = matches!(st, button::Status::Hovered);
+            iced::widget::button::Style {
+                background: if active {
+                    Some(iced::Background::Color(style::neutral_hover(p)))
+                } else if hov {
+                    Some(iced::Background::Color(style::neutral_hover(p)))
+                } else {
+                    None
+                },
+                border: iced::Border {
+                    radius: iced::border::Radius::from(6.0),
+                    ..Default::default()
+                },
+                text_color: p.text,
+                ..Default::default()
+            }
+        })
+    };
+
+    let cat_pane = container(
+        column![
+            header,
+            column![
+                cat_btn(SettingsTab::All, &state.icons.settings_home, "All"),
+                cat_btn(SettingsTab::Dependencies, &state.icons.dependencies, "Dependencies"),
+                cat_btn(SettingsTab::Sync, &state.icons.cloud_download, "Sync & Downloads"),
+                cat_btn(SettingsTab::Paths, &state.icons.folder, "Paths & Tools"),
+                cat_btn(SettingsTab::Appearance, &state.icons.customization, "Appearance"),
+                cat_btn(SettingsTab::Shortcuts, &state.icons.keybinds, "Shortcuts"),
+            ]
+            .spacing(3),
+        ]
+        .spacing(12)
+        .height(Length::Fill),
+    )
+    .width(sections_w)
+    .height(Length::Fill)
+    .padding(Padding {
+        top: 10.0,
+        right: 12.0,
+        bottom: 0.0,
+        left: 12.0,
+    })
+    .style(move |_| style::pane_bg(p.main_bg));
+
+    let divider = super::views::resize_divider(super::DragPane::Sections, p, state.show_pane_borders);
+
+    let right_body = scrollable(form)
         .id(state.settings_scroll_id.clone())
         .on_scroll(|vp| {
             Message::Scrolled(super::ScrollTarget::Settings, vp.absolute_offset().y)
@@ -567,15 +690,20 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         ))
         .style(move |t, st| style::clean_scrollbar(p, t, st));
 
-    container(column![header, body].spacing(18).height(Length::Fill))
+    let right_pane = container(right_body)
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(Padding {
-            top: 22.0,
-            right: 26.0,
+            top: 0.0,
+            right: 22.0,
             bottom: 0.0,
-            left: 26.0,
+            left: 20.0,
         })
+        .style(move |_| style::pane_bg(p.main_bg));
+
+    row![cat_pane, divider, right_pane]
+        .width(Length::Fill)
+        .height(Length::Fill)
         .into()
 }
 
@@ -612,14 +740,19 @@ fn setting_row<'a>(
     .spacing(10)
     .align_y(Vertical::Center);
 
-    column![
-        input_row,
-        row![
-            space().width(244),
-            text(description).size(11).color(p.dim),
-        ],
-    ]
-    .spacing(3)
+    container(
+        column![
+            input_row,
+            row![
+                space().width(244),
+                text(description).size(11).color(p.dim),
+            ],
+        ]
+        .spacing(4),
+    )
+    .width(Length::Fill)
+    .padding([12, 16])
+    .style(move |_| style::panel(p, p.tray_bg, 9.0))
     .into()
 }
 
@@ -644,14 +777,19 @@ fn setting_dropdown_row<'a, T: ToString + PartialEq + Clone + 'a>(
     .spacing(10)
     .align_y(Vertical::Center);
 
-    column![
-        input_row,
-        row![
-            space().width(244),
-            text(description).size(11).color(p.dim),
-        ],
-    ]
-    .spacing(3)
+    container(
+        column![
+            input_row,
+            row![
+                space().width(244),
+                text(description).size(11).color(p.dim),
+            ],
+        ]
+        .spacing(4),
+    )
+    .width(Length::Fill)
+    .padding([12, 16])
+    .style(move |_| style::panel(p, p.tray_bg, 9.0))
     .into()
 }
 
@@ -703,14 +841,19 @@ fn setting_color_row<'a>(
     .spacing(10)
     .align_y(Vertical::Center);
 
-    column![
-        input_row,
-        row![
-            space().width(244),
-            text(description).size(11).color(p.dim),
-        ],
-    ]
-    .spacing(3)
+    container(
+        column![
+            input_row,
+            row![
+                space().width(244),
+                text(description).size(11).color(p.dim),
+            ],
+        ]
+        .spacing(4),
+    )
+    .width(Length::Fill)
+    .padding([12, 16])
+    .style(move |_| style::panel(p, p.tray_bg, 9.0))
     .into()
 }
 
@@ -869,17 +1012,14 @@ fn settings_section_card<'a>(
     title: &'a str,
     body: Column<'a, Message>,
 ) -> Element<'a, Message> {
-    container(
-        column![
-            text(title).size(15).color(p.text),
-            rule::horizontal(1).style(move |_| style::divider_rule(p)),
-            body,
-        ]
-        .spacing(12),
-    )
-    .width(Length::Fill)
-    .padding(16)
-    .style(move |_| style::panel(p, p.tray_bg, 10.0))
+    column![
+        text(title)
+            .size(14.5)
+            .font(style::bold_font())
+            .color(p.text),
+        body,
+    ]
+    .spacing(8)
     .into()
 }
 
@@ -890,18 +1030,14 @@ fn view_settings_dependencies_card<'a>(
     let r = &state.tool_report;
     let subtitle = if r.ytdlp.is_none() || r.ffmpeg.is_none() {
         "Required tools are missing. Download them here or point to custom executables below."
-    } else if r.firefox.is_none() {
-        "Required tools are ready. Firefox is recommended for signed-in YouTube cookies."
+    } else if r.firefox.is_none() || r.js_runtime.is_none() {
+        "Required tools are ready. Firefox and a JavaScript runtime are recommended for reliable downloads."
     } else {
         "All required and recommended dependencies are installed."
     };
 
-    let mut content = column![
-        column![
-            text("Dependencies").size(15).color(p.text),
-            text(subtitle).size(11.5).color(p.dim),
-        ]
-        .spacing(2),
+    let mut card_content = column![
+        text(subtitle).size(11.5).color(p.dim),
         rule::horizontal(1).style(move |_| style::divider_rule(p)),
         view_deps_list(state, p),
         view_deps_actions(state, p, false),
@@ -909,17 +1045,24 @@ fn view_settings_dependencies_card<'a>(
     .spacing(10);
 
     if let Some(status) = &state.deps_status {
-        content = content.push(text(status).size(12).color(p.yellow_text));
+        card_content = card_content.push(text(status).size(12).color(p.yellow_text));
     }
     if let Some(err) = &state.deps_error {
-        content = content.push(text(err).size(12).color(p.red_text));
+        card_content = card_content.push(text(err).size(12).color(p.red_text));
     }
 
-    container(content)
-        .width(Length::Fill)
-        .padding(16)
-        .style(move |_| style::panel(p, p.tray_bg, 10.0))
-        .into()
+    column![
+        text("Dependencies")
+            .size(14.5)
+            .font(style::bold_font())
+            .color(p.text),
+        container(card_content)
+            .width(Length::Fill)
+            .padding(16)
+            .style(move |_| style::panel(p, p.tray_bg, 10.0)),
+    ]
+    .spacing(8)
+    .into()
 }
 
 pub fn view_missing_dependencies_page<'a>(state: &'a AppState) -> Element<'a, Message> {
@@ -971,6 +1114,10 @@ pub fn view_missing_dependencies_page<'a>(state: &'a AppState) -> Element<'a, Me
 
 fn view_deps_list<'a>(state: &'a AppState, p: style::Palette) -> Element<'a, Message> {
     let r = &state.tool_report;
+    let js_badge = match &r.js_runtime {
+        Some((rt, _)) => format!("Found ({rt})"),
+        None => "Missing".to_string(),
+    };
     column![
         dep_status_row(
             p,
@@ -980,6 +1127,7 @@ fn view_deps_list<'a>(state: &'a AppState, p: style::Palette) -> Element<'a, Mes
             "https://github.com/yt-dlp/yt-dlp/releases",
             r.ytdlp.is_some(),
             true,
+            None,
         ),
         rule::horizontal(1).style(move |_| style::divider_rule(p)),
         dep_status_row(
@@ -990,6 +1138,7 @@ fn view_deps_list<'a>(state: &'a AppState, p: style::Palette) -> Element<'a, Mes
             "https://ffmpeg.org/download.html",
             r.ffmpeg.is_some(),
             true,
+            None,
         ),
         rule::horizontal(1).style(move |_| style::divider_rule(p)),
         dep_status_row(
@@ -1000,6 +1149,18 @@ fn view_deps_list<'a>(state: &'a AppState, p: style::Palette) -> Element<'a, Mes
             "https://www.mozilla.org/firefox/new/",
             r.firefox.is_some(),
             false,
+            None,
+        ),
+        rule::horizontal(1).style(move |_| style::divider_rule(p)),
+        dep_status_row(
+            p,
+            "JavaScript Runtime",
+            "Recommended · Solves YouTube formats (Deno, Node, Bun, or QuickJS)",
+            &state.icons.javascript,
+            "https://deno.com/",
+            r.js_runtime.is_some(),
+            false,
+            Some(js_badge),
         ),
     ]
     .spacing(8)
@@ -1014,7 +1175,8 @@ fn view_deps_actions<'a>(
     let r = &state.tool_report;
     let missing_required = r.ytdlp.is_none() || r.ffmpeg.is_none();
     let missing_firefox = r.firefox.is_none();
-    let busy = state.installing_deps || state.installing_firefox;
+    let missing_js = r.js_runtime.is_none();
+    let busy = state.installing_deps || state.installing_firefox || state.installing_js_runtime;
     let mut actions = Row::new().spacing(10).align_y(Vertical::Center);
 
     if missing_required {
@@ -1063,6 +1225,31 @@ fn view_deps_actions<'a>(
         );
     }
 
+    if missing_js {
+        let label = if state.installing_js_runtime {
+            "Downloading Deno..."
+        } else {
+            "Install Deno"
+        };
+        actions = actions.push(
+            button(text(label).size(12.5).color(if missing_required || missing_firefox {
+                p.text
+            } else {
+                p.primary_text
+            }))
+            .padding([8, 16])
+            .on_press_maybe((!busy).then_some(Message::InstallJsRuntime))
+            .style(move |_, s| {
+                let hov = matches!(s, button::Status::Hovered);
+                if missing_required || missing_firefox {
+                    style::soft_button(p, hov)
+                } else {
+                    style::primary_button(p, hov)
+                }
+            }),
+        );
+    }
+
     actions = actions.push(
         button(text("Refresh").size(12).color(p.muted))
             .padding([8, 12])
@@ -1099,13 +1286,14 @@ fn dep_status_row<'a>(
     download_url: &'a str,
     ready: bool,
     required: bool,
+    custom_badge: Option<String>,
 ) -> Element<'a, Message> {
     let (badge_text, badge_color) = if ready {
-        ("Installed", p.green_text)
+        (custom_badge.unwrap_or_else(|| "Installed".to_string()), p.green_text)
     } else if required {
-        ("Missing", p.red_text)
+        (custom_badge.unwrap_or_else(|| "Missing".to_string()), p.red_text)
     } else {
-        ("Missing", p.yellow_text)
+        (custom_badge.unwrap_or_else(|| "Missing".to_string()), p.yellow_text)
     };
 
     let lead_icon: Element<'a, Message> = button(

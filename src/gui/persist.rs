@@ -8,6 +8,7 @@ use std::path::Path;
 #[serde(default)]
 pub struct GuiConfig {
     pub light_mode: bool,
+    pub show_pane_borders: bool,
     pub console_mode: String,
     pub bg_color: String,
     pub surface_color: String,
@@ -18,6 +19,7 @@ impl Default for GuiConfig {
     fn default() -> Self {
         Self {
             light_mode: false,
+            show_pane_borders: false,
             console_mode: "in_app".to_string(),
             bg_color: String::new(),
             surface_color: String::new(),

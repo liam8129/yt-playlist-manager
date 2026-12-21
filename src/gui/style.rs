@@ -376,12 +376,88 @@ fn nav_button_with_base(
     }
 }
 
+pub const SELECTION_COLOR: Color = Color::from_rgb(
+    0x30 as f32 / 255.0,
+    0x4E as f32 / 255.0,
+    0x75 as f32 / 255.0,
+);
+
+pub fn bold_font() -> iced::Font {
+    iced::Font {
+        weight: iced::font::Weight::Bold,
+        ..iced::Font::DEFAULT
+    }
+}
+
+pub fn neutral_hover(p: Palette) -> Color {
+    if color_luminance(p.main_bg) > 0.42 {
+        Color::from_rgb8(0xE8, 0xE8, 0xEC)
+    } else {
+        Color::from_rgb8(0x2F, 0x2F, 0x32)
+    }
+}
+
+pub fn subtle_control_bg(p: Palette) -> Color {
+    if color_luminance(p.main_bg) > 0.42 {
+        Color::from_rgb(
+            (p.main_bg.r - 0.025).max(0.0),
+            (p.main_bg.g - 0.025).max(0.0),
+            (p.main_bg.b - 0.025).max(0.0),
+        )
+    } else {
+        Color::from_rgb(
+            (p.main_bg.r + 0.028).min(1.0),
+            (p.main_bg.g + 0.028).min(1.0),
+            (p.main_bg.b + 0.028).min(1.0),
+        )
+    }
+}
+
+pub fn chrome_bg(p: Palette) -> Color {
+    if color_luminance(p.main_bg) > 0.42 {
+        Color::from_rgb8(0xEA, 0xEC, 0xEF)
+    } else {
+        Color::from_rgb8(0x1D, 0x1D, 0x1F)
+    }
+}
+
+pub fn segment_button(p: Palette, active: bool, hovered: bool) -> button::Style {
+    let bg = if active || hovered {
+        Some(Background::Color(neutral_hover(p)))
+    } else {
+        None
+    };
+    button::Style {
+        background: bg,
+        border: Border {
+            radius: Radius::from(5.0),
+            ..Default::default()
+        },
+        text_color: if active || hovered { p.text } else { p.muted },
+        ..Default::default()
+    }
+}
+
 pub fn nav_button(p: Palette, active: bool, hovered: bool) -> button::Style {
     nav_button_with_base(p, Color::TRANSPARENT, active, hovered)
 }
 
 pub fn tray_nav_button(p: Palette, active: bool, hovered: bool) -> button::Style {
-    nav_button_with_base(p, p.tray_bg, active, hovered)
+    button::Style {
+        background: Some(Background::Color(if active {
+            neutral_hover(p)
+        } else if hovered {
+            neutral_hover(p)
+        } else {
+            p.tray_bg
+        })),
+        border: Border {
+            radius: Radius::from(6.0),
+            ..Default::default()
+        },
+        text_color: p.text,
+        ..Default::default()
+    }
 }
 
 pub fn flat_link_button(p: Palette, hovered: bool) -> button::Style {
@@ -396,7 +472,7 @@ pub fn flat_link_button(p: Palette, hovered: bool) -> button::Style {
 pub fn soft_button(p: Palette, hovered: bool) -> button::Style {
     button::Style {
         background: Some(Background::Color(if hovered {
-            p.maroon_hover
+            neutral_hover(p)
         } else {
             Color::TRANSPARENT
         })),
@@ -426,10 +502,8 @@ pub fn primary_button(p: Palette, hovered: bool) -> button::Style {
 }
 
 fn grid_card_bg(p: Palette, selected: bool, hovered: bool) -> Background {
-    Background::Color(if selected {
-        p.maroon_highlight
-    } else if hovered {
-        p.maroon_hover
+    Background::Color(if selected || hovered {
+        neutral_hover(p)
     } else {
         Color::TRANSPARENT
     })
@@ -477,11 +551,11 @@ pub fn context_menu_card(p: Palette) -> container::Style {
 
 pub fn search_box(p: Palette) -> container::Style {
     container::Style {
-        background: Some(Background::Color(p.tray_bg)),
+        background: Some(Background::Color(subtle_control_bg(p))),
         border: Border {
-            radius: Radius::from(6.0),
+            radius: Radius::from(7.0),
             width: 1.0,
-            color: p.border,
+            color: p.border_strong,
         },
         ..Default::default()
     }
@@ -494,7 +568,7 @@ pub fn transparent_input(p: Palette, _status: text_input::Status) -> text_input:
         icon: p.muted,
         placeholder: p.dim,
         value: p.text,
-        selection: p.maroon_highlight,
+        selection: SELECTION_COLOR,
     }
 }
 
@@ -542,16 +616,16 @@ pub fn modal_card(p: Palette) -> container::Style {
 pub fn search_input(p: Palette, status: text_input::Status) -> text_input::Style {
     let focused = matches!(status, text_input::Status::Focused { .. });
     text_input::Style {
-        background: Background::Color(p.tray_bg),
+        background: Background::Color(subtle_control_bg(p)),
         border: Border {
             radius: Radius::from(6.0),
             width: 1.0,
-            color: if focused { p.maroon } else { p.border },
+            color: if focused { p.border_strong } else { p.border },
         },
         icon: p.muted,
         placeholder: p.dim,
         value: p.text,
-        selection: p.maroon_highlight,
+        selection: SELECTION_COLOR,
     }
 }
 
@@ -615,7 +689,7 @@ pub fn transparent_code_editor(p: Palette) -> text_editor::Style {
         border: Border::default(),
         placeholder: p.dim,
         value: p.text,
-        selection: p.maroon_highlight,
+        selection: SELECTION_COLOR,
     }
 }
 
@@ -625,7 +699,7 @@ pub fn console_editor(p: Palette) -> text_editor::Style {
         border: Border::default(),
         placeholder: p.dim,
         value: p.muted,
-        selection: p.maroon_highlight,
+        selection: SELECTION_COLOR,
     }
 }
 
