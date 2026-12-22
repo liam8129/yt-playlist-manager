@@ -221,8 +221,7 @@ fn view_home_playlist_card<'a>(
                 image(av.clone())
                     .width(14)
                     .height(14)
-                    .border_radius(7.0)
-                    .content_fit(ContentFit::Cover),
+                    .content_fit(ContentFit::Contain),
             );
         }
         owner_row = owner_row.push(

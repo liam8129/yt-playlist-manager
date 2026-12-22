@@ -9,7 +9,8 @@ use super::state::{
 use super::style;
 use super::views_tracks;
 use super::workers::{
-    load_workspace_data, read_cached_image, spawn_cached_thumbs_decode, spawn_missing_thumbs,
+    load_workspace_data, read_cached_avatar, read_cached_image, spawn_cached_thumbs_decode,
+    spawn_missing_thumbs,
 };
 use crate::cache;
 use crate::config;
@@ -724,7 +725,7 @@ pub(super) fn reload_playlist_meta(state: &mut AppState) {
         pl.owner_name = tc.owner_name;
         pl.owner_url = tc.owner_url;
         pl.remote_count = tc.remote_count;
-        pl.avatar_handle = read_cached_image(&state.home, &tc.avatar_file, (48, 48)).0;
+        pl.avatar_handle = read_cached_avatar(&state.home, &tc.avatar_file, 64);
         let (cover_h, cover_sz) = read_cached_image(&state.home, &tc.cover_file, (320, 180));
         pl.cover_handle = cover_h;
         pl.cover_size = cover_sz;

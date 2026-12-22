@@ -196,6 +196,63 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             state.settings.surface_color.clear();
             state.settings.accent_color.clear();
             state.color_picker_hsv = None;
+            state.selected_preset = None;
+            persist_settings(state, false)
+        }
+        Message::PresetNameChanged(name) => {
+            state.preset_name_input = name;
+            Task::none()
+        }
+        Message::SaveThemePreset => {
+            let name = state.preset_name_input.trim().to_string();
+            if name.is_empty() {
+                return Task::none();
+            }
+            let preset = super::persist::ThemePreset {
+                name: name.clone(),
+                light_mode: state.settings.light_mode,
+                bg_color: state.settings.bg_color.trim().to_string(),
+                surface_color: state.settings.surface_color.trim().to_string(),
+                accent_color: state.settings.accent_color.trim().to_string(),
+            };
+            if let Some(existing) = state
+                .gui_cfg
+                .theme_presets
+                .iter_mut()
+                .find(|p| p.name.eq_ignore_ascii_case(&name))
+            {
+                *existing = preset;
+            } else {
+                state.gui_cfg.theme_presets.push(preset);
+            }
+            state.selected_preset = Some(name.clone());
+            state.preset_name_input.clear();
+            let save_task = persist_settings(state, false);
+            Task::batch([save_task, push_highlight(state, format!("Saved color preset '{name}'"))])
+        }
+        Message::ApplyThemePreset(name) => {
+            let Some(preset) = state
+                .gui_cfg
+                .theme_presets
+                .iter()
+                .find(|p| p.name == name)
+                .cloned()
+            else {
+                return Task::none();
+            };
+            state.settings.light_mode = preset.light_mode;
+            state.settings.bg_color = preset.bg_color;
+            state.settings.surface_color = preset.surface_color;
+            state.settings.accent_color = preset.accent_color;
+            state.color_picker_hsv = None;
+            state.selected_preset = Some(preset.name);
+            persist_settings(state, false)
+        }
+        Message::DeleteThemePreset(name) => {
+            state.gui_cfg.theme_presets.retain(|p| p.name != name);
+            if state.selected_preset.as_deref() == Some(name.as_str()) {
+                state.selected_preset = None;
+            }
             persist_settings(state, false)
         }
         Message::EditConcurrency(n) => {
