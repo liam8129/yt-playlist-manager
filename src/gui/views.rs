@@ -42,9 +42,8 @@ pub fn view_window(state: &AppState, win_id: window::Id) -> Element<'_, Message>
         // Keep menus and drag ghosts at window root so cursor coordinates match 1:1.
         // Wrap empty slots in `container` so `Stack::push` never drops `is_void()` elements and shifts sibling indices.
         let no_slot = || -> Element<'_, Message> { container(space()).width(0).height(0).into() };
-        let has_modal = state.push_modal.is_some()
-            || state.add_song_modal.is_some()
-            || state.delete_playlist_modal.is_some();
+        let has_modal =
+            state.add_song_modal.is_some() || state.delete_playlist_modal.is_some();
 
         let drag_slot: Element<'_, Message> = if !has_modal {
             if let Some(drag) = state.drag_track.as_ref().filter(|d| d.active) {
@@ -137,9 +136,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     // Wrap empty slots in `container` so `Stack::push` never drops `is_void()` elements and resets console scroll state.
     let no_slot = || -> Element<'_, Message> { container(space()).width(0).height(0).into() };
 
-    let has_modal = state.push_modal.is_some()
-        || state.add_song_modal.is_some()
-        || state.delete_playlist_modal.is_some();
+    let has_modal =
+        state.add_song_modal.is_some() || state.delete_playlist_modal.is_some();
 
     let backdrop_slot: Element<'_, Message> = if has_modal {
         mouse_area(
@@ -155,9 +153,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     };
 
     let modal_slot: Element<'_, Message> = if has_modal {
-        let modal_card_el: Element<'_, Message> = if let Some(modal) = &state.push_modal {
-            views_tracks::view_push_diff_modal(state, modal)
-        } else if let Some(modal) = &state.add_song_modal {
+        let modal_card_el: Element<'_, Message> = if let Some(modal) = &state.add_song_modal {
             views_tracks::view_add_song_modal(state, modal)
         } else if let Some(modal) = &state.delete_playlist_modal {
             view_delete_playlist_modal(state, p, modal)

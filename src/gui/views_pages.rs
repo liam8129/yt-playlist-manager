@@ -448,14 +448,6 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
     let accent_preview = style::parse_hex_color(&s.accent_color).unwrap_or(base_defaults.maroon);
 
     let mut pers_items = column![
-        setting_dropdown_row(
-            p,
-            "Appearance",
-            super::copy::APPEARANCE_DESC,
-            &["Dark", "Light"],
-            Some(if s.light_mode { "Light" } else { "Dark" }),
-            |chosen| Message::ToggleLightMode(chosen == "Light"),
-        ),
         setting_color_row(
             p,
             "Background color",
@@ -502,6 +494,14 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
     if let Some(picker) = color_picker_panel(ColorTarget::Accent, "Accent color", accent_preview) {
         pers_items = pers_items.push(picker);
     }
+    pers_items = pers_items.push(setting_dropdown_row(
+        p,
+        "Appearance",
+        super::copy::APPEARANCE_DESC,
+        &["Dark", "Light"],
+        Some(if s.light_mode { "Light" } else { "Dark" }),
+        |chosen| Message::ToggleLightMode(chosen == "Light"),
+    ));
     pers_items = pers_items.push(setting_dropdown_row(
         p,
         "Pane borders",

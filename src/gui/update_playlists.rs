@@ -216,6 +216,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                 push_nav_history(state);
             }
             state.mode = mode;
+            state.push_modal = None;
             state.hovered_gap = None;
             state.hovered_status_track = None;
             state.hovered_grid_track = None;
