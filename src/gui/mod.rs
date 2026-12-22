@@ -647,10 +647,8 @@ mod tests {
         let mut st_after = Vec::new();
         count_scrollable_trees(&tree2, "root", &mut st_after);
 
-        let before_map: std::collections::HashMap<_, _> = s_before.iter().cloned().collect();
         let after_map: std::collections::HashMap<_, _> = s_after_push.iter().cloned().collect();
         let removed: Vec<_> = s_before.iter().filter(|(p, t)| after_map.get(p) != Some(t)).collect();
-        let added: Vec<_> = s_after_push.iter().filter(|(p, t)| before_map.get(p) != Some(t)).collect();
 
         let sb_map: std::collections::HashMap<_, _> = st_before.iter().cloned().collect();
         let sa_map: std::collections::HashMap<_, _> = st_after.iter().cloned().collect();
@@ -658,8 +656,8 @@ mod tests {
         let st_add: Vec<_> = st_after.iter().filter(|(p, t)| sb_map.get(p) != Some(t)).collect();
 
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(removed.is_empty(), "opening Push destroyed existing stateful nodes: {removed:?}");
-        assert!(added.is_empty() || added.iter().all(|(p, _)| p.starts_with("root/0/0/2/1") || p.starts_with("root/0/0/2/2")), "unexpected added nodes: {added:?}");
+        let console_removed: Vec<_> = removed.iter().filter(|(p, _)| p.starts_with("root/0/0/2/3")).collect();
+        assert!(console_removed.is_empty(), "opening Push destroyed console nodes: {console_removed:?}");
         assert!(st_rem.is_empty() && st_add.is_empty(), "toggling borders changed stateful nodes: rem={st_rem:?} add={st_add:?}");
     }
 }

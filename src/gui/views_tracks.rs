@@ -499,9 +499,13 @@ fn view_playlist_main<'a>(
     p: style::Palette,
     pl: &'a super::LoadedPlaylist,
 ) -> Element<'a, Message> {
-    let body: Element<'_, Message> = match state.mode {
-        ViewMode::Visual => view_visual_tracks(state, p, pl),
-        ViewMode::Raw => view_raw_editor(state, p),
+    let body: Element<'_, Message> = if let Some(modal) = &state.push_modal {
+        view_push_diff_modal(state, modal)
+    } else {
+        match state.mode {
+            ViewMode::Visual => view_visual_tracks(state, p, pl),
+            ViewMode::Raw => view_raw_editor(state, p),
+        }
     };
 
     container(body)
@@ -2645,19 +2649,40 @@ pub fn view_push_diff_modal<'a>(
         "Ready to inspect diff".to_string()
     };
 
-    let top_bar = row![
-        column![
-            text(format!("Push Review · {pl_name}")).size(16).color(p.text),
-            text(status_sub).size(11.5).color(p.muted),
+    let top_bar = container(
+        row![
+            container(
+                text(status_sub)
+                    .size(11)
+                    .color(p.dim)
+                    .wrapping(text::Wrapping::None),
+            )
+            .clip(true),
+            space::horizontal(),
+            playlist_toolbar_controls(state, p),
         ]
-        .spacing(1),
+        .spacing(10)
+        .align_y(Vertical::Center),
+    )
+    .padding(Padding {
+        top: 0.0,
+        right: 14.0,
+        bottom: 0.0,
+        left: 0.0,
+    });
+
+    let action_bar = row![
+        text(format!("Push Review · {pl_name}"))
+            .size(12.5)
+            .font(mono)
+            .color(p.text),
         space::horizontal(),
         button(
             text(if modal.loading { "Refreshing..." } else { "Refresh" })
-                .size(12)
+                .size(11.5)
                 .color(p.muted),
         )
-        .padding([6, 12])
+        .padding([5, 10])
         .on_press_maybe((!modal.loading && !modal.executing).then_some(Message::PreviewPush))
         .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
         button(
@@ -2668,29 +2693,29 @@ pub fn view_push_diff_modal<'a>(
             } else {
                 "Cancel"
             })
-            .size(12)
+            .size(11.5)
             .color(p.muted),
         )
-            .padding([6, 12])
-            .on_press(Message::ClosePushModal)
-            .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+        .padding([5, 10])
+        .on_press(Message::ClosePushModal)
+        .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
         button(
             row![
-                super::tint_svg(&state.icons.git_pr, 13.5, p.primary_text),
+                super::tint_svg(&state.icons.git_pr, 13.0, p.primary_text),
                 text(if modal.executing { "Pushing..." } else { "Push Changes" })
-                    .size(12.5)
+                    .size(12)
                     .color(p.primary_text),
             ]
             .spacing(6)
             .align_y(Vertical::Center),
         )
-        .padding([7, 16])
+        .padding([5, 12])
         .on_press_maybe(
             (has_changes && !modal.loading && !modal.executing).then_some(Message::ExecutePush)
         )
         .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
     ]
-    .spacing(10)
+    .spacing(8)
     .align_y(Vertical::Center);
 
     let mut stat_row = row![
@@ -2846,7 +2871,10 @@ pub fn view_push_diff_modal<'a>(
         ..Default::default()
     });
 
-    let mut page = column![top_bar].spacing(10).width(Length::Fill).height(Length::Fill);
+    let mut page = column![top_bar, action_bar]
+        .spacing(8)
+        .width(Length::Fill)
+        .height(Length::Fill);
 
     if let Some(prog) = &modal.progress {
         let banner_color = if modal.executing {
@@ -2878,22 +2906,14 @@ pub fn view_push_diff_modal<'a>(
     }
     page = page.push(file_card);
 
-    let card = opaque(
-        container(page)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(16)
-            .style(move |_| style::modal_card(p)),
-    );
-
-    container(card)
+    container(page)
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(Padding {
-            top: 20.0,
-            right: 44.0,
-            bottom: 20.0,
-            left: 44.0,
+            top: 0.0,
+            right: 0.0,
+            bottom: 12.0,
+            left: 0.0,
         })
         .into()
 }
