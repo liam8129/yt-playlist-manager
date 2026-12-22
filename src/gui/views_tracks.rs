@@ -1462,11 +1462,6 @@ fn view_compact_track_row<'a>(
         .padding([3, 6])
         .style(move |_| style::grid_card_container(p, is_selected, is_hovered));
 
-    let full_row = row![row_card, sec_folder_btn, status_item]
-        .height(40)
-        .spacing(6)
-        .align_y(Vertical::Center);
-
     let show_reason = matches!(
         state.active_status,
         Some(StatusFilter::Pending) | Some(StatusFilter::Deleted)
@@ -1504,6 +1499,10 @@ fn view_compact_track_row<'a>(
     });
 
     if is_moving || is_dragging {
+        let full_row = row![row_card, sec_folder_btn, status_item]
+            .height(40)
+            .spacing(6)
+            .align_y(Vertical::Center);
         let row_content: Element<'_, Message> = if let Some(el) = reason_el {
             column![full_row, el].spacing(2).into()
         } else {
@@ -1525,7 +1524,8 @@ fn view_compact_track_row<'a>(
         return stack![row_content, hit_halves].width(Length::Fill).into();
     }
 
-    let clickable_row = mouse_area(full_row)
+    // Wrap only `row_card` so hovering the outside `.m3u8` folder or status pill never highlights the card.
+    let clickable_card = mouse_area(row_card)
         .on_press(Message::TrackPressDown(
             entry.section_idx,
             entry.item_idx,
@@ -1543,10 +1543,15 @@ fn view_compact_track_row<'a>(
         .on_enter(Message::GridCardEnter(t.id.clone()))
         .on_exit(Message::GridCardExit(t.id.clone()));
 
+    let row_el = row![clickable_card, sec_folder_btn, status_item]
+        .height(40)
+        .spacing(6)
+        .align_y(Vertical::Center);
+
     if let Some(el) = reason_el {
-        column![clickable_row, el].spacing(2).width(Length::Fill).into()
+        column![row_el, el].spacing(2).width(Length::Fill).into()
     } else {
-        clickable_row.into()
+        row_el.into()
     }
 }
 
