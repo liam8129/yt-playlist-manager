@@ -245,18 +245,15 @@ fn reconcile_track_list(
     archived_now
 }
 
-/// Returns `<playlist_dl_dir>/<Title>.m3u8` for `"Root"` or `<playlist_dl_dir>/sections/<Section>.m3u8`.
+/// Returns `<playlist_dl_dir>/sections/<Title>.m3u8` for `"Root"` or `<Section>.m3u8` otherwise.
 pub fn section_m3u8_path(playlist_dl_dir: &Path, title: &str, sec_name: &str) -> PathBuf {
-    if sec_name == "Root" {
-        playlist_dl_dir.join(format!("{}.m3u8", sanitize_name(title)))
-    } else {
-        playlist_dl_dir
-            .join("sections")
-            .join(format!("{}.m3u8", sanitize_name(sec_name)))
-    }
+    let name = if sec_name == "Root" { title } else { sec_name };
+    playlist_dl_dir
+        .join("sections")
+        .join(format!("{}.m3u8", sanitize_name(name)))
 }
 
-/// Writes root `<Title>.m3u8` in `playlist_dl_dir` and each section `.m3u8` in `<playlist_dl_dir>/sections/`.
+/// Writes the full-playlist `<Title>.m3u8` and each section `.m3u8` into `<playlist_dl_dir>/sections/`.
 /// Deeper subsections (`###`) are included in their parent (`##`) `.m3u8` automatically.
 /// Tracks without a downloaded file in `downloaded` are skipped.
 pub fn write_m3u8_files(
@@ -275,7 +272,8 @@ pub fn write_m3u8_files(
 
     let all_tracks = doc.all_tracks();
     let root_path = section_m3u8_path(playlist_dl_dir, &doc.title, "Root");
-    write_single_m3u8(&root_path, playlist_dl_dir, &all_tracks, downloaded)?;
+    write_single_m3u8(&root_path, &sections_dir, &all_tracks, downloaded)?;
+    section_paths.insert(root_path.clone());
     written.push(root_path);
 
     // each section gets its own tracks plus any immediately following deeper subsections
@@ -615,8 +613,8 @@ mod tests {
         assert_eq!(files.len(), 3);
         assert!(!stale.exists(), "stale section .m3u8 should be removed");
 
-        let root_m3u8 = fs::read_to_string(dl_dir.join("Hip-Hop.m3u8")).unwrap();
-        assert!(root_m3u8.contains("song1.opus"));
+        let root_m3u8 = fs::read_to_string(sections_dir.join("Hip-Hop.m3u8")).unwrap();
+        assert!(root_m3u8.contains("../song1.opus"));
 
         let artist_m3u8 = fs::read_to_string(sections_dir.join("Artist A.m3u8")).unwrap();
         assert!(artist_m3u8.contains("../song1.opus"));
