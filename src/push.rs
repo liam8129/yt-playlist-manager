@@ -1077,6 +1077,25 @@ fn find_continuation_token(val: &Value) -> Option<String> {
     }
 }
 
+/// Maps raw InnerTube/auth errors into a concise user-facing warning without extra polling requests.
+pub fn innertube_warning(err: &str) -> Option<&'static str> {
+    if err.contains("\"loggedOut\":true")
+        || err.contains("LOGGED_IN=false")
+        || err.contains("No SAPISID cookie")
+    {
+        Some("YouTube session signed out - sign into YouTube in Firefox and retry.")
+    } else if err.contains("STATUS_FAILED") {
+        Some("InnerTube rejected the edit (STATUS_FAILED) - check Firefox sign-in or YouTube availability.")
+    } else if err.contains("Missing playlistVideoListRenderer")
+        || err.contains("Invalid JSON from InnerTube")
+        || err.contains("InnerTube ")
+    {
+        Some("InnerTube returned an unexpected response - push may be temporarily unavailable.")
+    } else {
+        None
+    }
+}
+
 fn edit_playlist(
     session: &InnerTubeSession,
     playlist_id: &str,
@@ -1408,5 +1427,14 @@ mod tests {
         assert!(preview.diff_lines.iter().any(|r| r.kind == DiffKind::Delete && r.old_num == Some(2)));
         assert!(preview.diff_lines.iter().any(|r| r.kind == DiffKind::Move && r.old_num == Some(8) && r.new_num == Some(5)));
         assert!(preview.diff_lines.iter().any(|r| r.kind == DiffKind::Add && r.new_num == Some(8)));
+    }
+
+    #[test]
+    fn classifies_innertube_warnings() {
+        assert!(innertube_warning("{\"loggedOut\":true}").unwrap().contains("signed out"));
+        assert!(innertube_warning("No SAPISID cookie found").unwrap().contains("signed out"));
+        assert!(innertube_warning("edit_playlist status=STATUS_FAILED").unwrap().contains("STATUS_FAILED"));
+        assert!(innertube_warning("Missing playlistVideoListRenderer").unwrap().contains("unexpected response"));
+        assert!(innertube_warning("unrelated IO error").is_none());
     }
 }

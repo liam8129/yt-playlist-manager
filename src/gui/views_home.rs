@@ -346,9 +346,9 @@ pub fn view_add_playlist_page(state: &AppState) -> Element<'_, Message> {
                     if drag_active { p.text } else { p.muted },
                 ),
                 text(if drag_active {
-                    "Drop .md playlist file to load"
+                    super::copy::ADD_PLAYLIST_DROP_ACTIVE
                 } else {
-                    "Drag & drop a .md playlist file here, or click to browse"
+                    super::copy::ADD_PLAYLIST_DROP_IDLE
                 })
                 .size(12)
                 .color(if drag_active { p.text } else { p.muted }),
@@ -391,11 +391,11 @@ pub fn view_add_playlist_page(state: &AppState) -> Element<'_, Message> {
 
     let mut card_col = column![
         text("Add Playlist").size(20).color(p.text),
-        text("Paste a remote playlist URL, browse, or drag & drop a valid .md playlist file.")
+        text(super::copy::ADD_PLAYLIST_SUBTITLE)
             .size(12.5)
             .color(p.muted),
         row![browse_btn, input, btn].spacing(8).align_y(Vertical::Center),
-        text("Recommended: use Public or Unlisted playlists. Private playlists require signing into the owning account in Firefox.")
+        text(super::copy::ADD_PLAYLIST_VISIBILITY_TIP)
             .size(11)
             .color(p.dim),
         drop_zone,

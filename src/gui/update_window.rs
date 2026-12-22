@@ -30,7 +30,11 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
                         Task::none()
                     } else {
                         state.console_open = true;
-                        operation::snap_to_end(state.console_id.clone())
+                        state.console_at_bottom = true;
+                        Task::batch([
+                            operation::snap_to_end(state.console_id.clone()),
+                            operation::focus(state.console_input_id.clone()),
+                        ])
                     }
                 }
             }
@@ -38,10 +42,23 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
         Message::DockConsoleWindow => dock_console_window(state),
         Message::ConsoleAction(action) => {
             if !action.is_edit() {
+                let was_click = matches!(action, iced::widget::text_editor::Action::Click(_));
                 state.console_editor.perform(action);
+                if state.console_sync_pending && state.console_editor.selection().is_none() {
+                    state.console_sync_pending = false;
+                    sync_console_editor(state);
+                }
+                if was_click {
+                    state.console_output_clicked = true;
+                }
             }
             Task::none()
         }
+        Message::ConsoleScrolled(at_bottom) => {
+            state.console_at_bottom = at_bottom;
+            Task::none()
+        }
+        Message::FocusConsoleInput => operation::focus(state.console_input_id.clone()),
         Message::ClearLogs => {
             state.moving_track = None;
             state.logs.clear();
@@ -380,6 +397,12 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
                 }
             }
             state.drag_target = None;
+            if std::mem::take(&mut state.console_output_clicked)
+                && state.console_editor.selection().is_none()
+                && state.console_at_bottom
+            {
+                return operation::focus(state.console_input_id.clone());
+            }
             Task::none()
         }
         Message::BootReady(payload) => {

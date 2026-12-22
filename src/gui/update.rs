@@ -89,6 +89,7 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::SettingsSearchChanged(..)
         | Message::ConsoleInputChanged(..)
         | Message::SubmitConsoleCommand
+        | Message::ConsoleHistoryStep(..)
         | Message::EditBrowser(..)
         | Message::ToggleArchiveMissing(..)
         | Message::ToggleLightMode(..)
@@ -117,6 +118,8 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         Message::OpenConsoleSidebar
         | Message::DockConsoleWindow
         | Message::ConsoleAction(..)
+        | Message::ConsoleScrolled(..)
+        | Message::FocusConsoleInput
         | Message::ClearLogs
         | Message::StartDrag(..)
         | Message::CursorMoved(..)

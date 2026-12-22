@@ -78,6 +78,12 @@ pub(super) fn start_push_preview(state: &mut AppState) -> Task<Message> {
     if state.updating_ytdlp || state.push_executing {
         return Task::none();
     }
+    if state.dev_break_innertube {
+        return Task::done(Message::PushPreviewFinished(Err(
+            "InnerTube edit_playlist status=STATUS_FAILED (simulated by /dev innertube)"
+                .to_string(),
+        )));
+    }
     let Some(target) = state.playlists.get(state.active_pl).map(|p| p.name.clone()) else {
         return Task::none();
     };
