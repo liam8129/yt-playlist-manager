@@ -1144,7 +1144,7 @@ fn view_deps_list<'a>(state: &'a AppState, p: style::Palette) -> Element<'a, Mes
         dep_status_row(
             p,
             "ffmpeg",
-            "Required · Convert audio to .opus",
+            "Required · Extract audio & embed metadata/artwork",
             &state.icons.ffmpeg,
             "https://ffmpeg.org/download.html",
             r.ffmpeg.is_some(),
@@ -1155,7 +1155,7 @@ fn view_deps_list<'a>(state: &'a AppState, p: style::Palette) -> Element<'a, Mes
         dep_status_row(
             p,
             "Firefox",
-            "Recommended · Signed-in YouTube cookies",
+            "Recommended · Sign into an 18+ YouTube account for age-restricted tracks & pushes",
             &state.icons.firefox,
             "https://www.mozilla.org/firefox/new/",
             r.firefox.is_some(),
@@ -1173,6 +1173,17 @@ fn view_deps_list<'a>(state: &'a AppState, p: style::Palette) -> Element<'a, Mes
             false,
             Some(js_badge),
         ),
+        container(
+            text("Tip: Set playlists to Public or Unlisted so ypm can always access them. Private playlists only work while Firefox is signed into the owning account.")
+                .size(11)
+                .color(p.dim),
+        )
+        .padding(iced::Padding {
+            top: 4.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }),
     ]
     .spacing(8)
     .into()

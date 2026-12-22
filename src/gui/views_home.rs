@@ -395,6 +395,9 @@ pub fn view_add_playlist_page(state: &AppState) -> Element<'_, Message> {
             .size(12.5)
             .color(p.muted),
         row![browse_btn, input, btn].spacing(8).align_y(Vertical::Center),
+        text("Recommended: use Public or Unlisted playlists. Private playlists require signing into the owning account in Firefox.")
+            .size(11)
+            .color(p.dim),
         drop_zone,
     ]
     .spacing(14);
