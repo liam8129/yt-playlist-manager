@@ -12,7 +12,7 @@ use crate::markdown;
 use crate::push;
 use crate::sync;
 use crate::tools;
-use iced::Task;
+use iced::{Task, window};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -120,6 +120,15 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
         Message::Tick => {
             refresh_active_file_missing(state);
             let mut task = drain_live_logs(state);
+            if state.focus_requested.swap(false, Ordering::Relaxed)
+                && let Some(id) = state.main_window
+            {
+                task = Task::batch([
+                    task,
+                    window::minimize(id, false),
+                    window::gain_focus(id),
+                ]);
+            }
             let now = Instant::now();
             if state.pending_scroll_restore && !state.boot_loading {
                 state.pending_scroll_restore = false;

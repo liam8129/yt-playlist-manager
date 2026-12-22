@@ -424,6 +424,7 @@ pub struct AppState {
     pub push_progress: Option<String>,
     pub push_warning: Option<String>,
     pub sync_cancel: Option<Arc<AtomicBool>>,
+    pub focus_requested: Arc<AtomicBool>,
     pub tool_report: tools::ToolReport,
     pub missing_tools: Vec<&'static str>,
     pub installing_deps: bool,
