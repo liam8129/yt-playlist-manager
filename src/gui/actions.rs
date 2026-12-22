@@ -350,7 +350,23 @@ pub(super) fn refresh_tool_state(state: &mut AppState) {
 }
 
 pub(super) fn refresh_tool_state_with(state: &mut AppState, allow_auto_promote: bool) {
-    state.tool_report = tools::inspect_tools(&state.home, &state.cfg);
+    state.tool_report = if state.dev_sandbox {
+        let tools_dir = state.home.join("tools");
+        let pick = |names: &[&str]| {
+            names
+                .iter()
+                .map(|n| tools_dir.join(n))
+                .find(|p| p.is_file())
+        };
+        tools::ToolReport {
+            ytdlp: pick(&["yt-dlp.exe", "yt-dlp"]),
+            ffmpeg: pick(&["ffmpeg.exe", "ffmpeg"]),
+            firefox: None,
+            js_runtime: pick(&["deno.exe", "deno"]).map(|p| ("deno", p)),
+        }
+    } else {
+        tools::inspect_tools(&state.home, &state.cfg)
+    };
     state.missing_tools = missing_tools_from_report(&state.tool_report);
     sync_cookie_browser_with_firefox(state, allow_auto_promote);
 }

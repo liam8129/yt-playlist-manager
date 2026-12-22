@@ -66,11 +66,57 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
         }
         Message::ConsoleInputChanged(v) => {
             state.console_input = v;
+            state.console_history_idx = None;
             Task::none()
         }
         Message::SubmitConsoleCommand => {
             let raw = std::mem::take(&mut state.console_input);
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && state.console_history.last().map(String::as_str) != Some(trimmed) {
+                state.console_history.push(trimmed.to_string());
+            }
+            state.console_history_idx = None;
+            state.console_history_draft.clear();
+            state.console_at_bottom = true;
+            state.console_sync_pending = false;
             run_console_command(state, &raw)
+        }
+        Message::ConsoleHistoryStep(delta) => {
+            let console_visible = state.console_open || state.console_window.is_some();
+            if !console_visible
+                || state.console_history.is_empty()
+                || state.mode == ViewMode::Raw
+                || state.push_modal.is_some()
+                || state.add_song_modal.is_some()
+            {
+                return Task::none();
+            }
+            let len = state.console_history.len();
+            if delta < 0 {
+                let next_idx = match state.console_history_idx {
+                    None => {
+                        state.console_history_draft = state.console_input.clone();
+                        len - 1
+                    }
+                    Some(0) => 0,
+                    Some(i) => i - 1,
+                };
+                state.console_history_idx = Some(next_idx);
+                state.console_input = state.console_history[next_idx].clone();
+            } else {
+                let Some(cur) = state.console_history_idx else {
+                    return Task::none();
+                };
+                if cur + 1 < len {
+                    let next_idx = cur + 1;
+                    state.console_history_idx = Some(next_idx);
+                    state.console_input = state.console_history[next_idx].clone();
+                } else {
+                    state.console_history_idx = None;
+                    state.console_input = std::mem::take(&mut state.console_history_draft);
+                }
+            }
+            operation::move_cursor_to_end(state.console_input_id.clone())
         }
         Message::EditBrowser(v) => {
             state.settings.cookies_browser = v;
@@ -173,8 +219,9 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             let scroll = push_highlight(state, initial);
             let home = state.home.clone();
             let cfg = state.cfg.clone();
+            let force_local = state.dev_sandbox;
             let work = bg_task(
-                move || tools::install_required_tools(&home, &cfg, Some(&tx)),
+                move || tools::install_required_tools(&home, &cfg, Some(&tx), force_local),
                 Message::InstallDepsFinished,
             );
             Task::batch([scroll, work])
@@ -249,8 +296,9 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             state.deps_status = Some("Downloading Deno...".to_string());
             let scroll = push_highlight(state, "Downloading Deno...");
             let home = state.home.clone();
+            let force_local = state.dev_sandbox;
             let work = bg_task(
-                move || tools::install_js_runtime(&home, None),
+                move || tools::install_js_runtime(&home, None, force_local),
                 Message::InstallJsRuntimeFinished,
             );
             Task::batch([scroll, work])

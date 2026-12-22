@@ -262,7 +262,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
             setting_dropdown_row(
                 p,
                 "Archive tracks",
-                "Keep deleted or missing remote tracks marked ARCHIVED in their section instead of removing them.",
+                super::copy::ARCHIVE_TRACKS_DESC,
                 &["True", "False"],
                 Some(if s.archive_missing { "True" } else { "False" }),
                 |chosen| Message::ToggleArchiveMissing(chosen == "True"),
@@ -270,7 +270,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
             setting_dropdown_row(
                 p,
                 "Browser for YouTube login",
-                "Uses unauthenticated access first, switching to Firefox automatically whenever Firefox is installed.",
+                super::copy::COOKIE_BROWSER_DESC,
                 &["Automatic", "Firefox"],
                 Some(match s.cookies_browser.trim().to_ascii_lowercase().as_str() {
                     "firefox" => "Firefox",
@@ -292,7 +292,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
             setting_row(
                 p,
                 "Downloads folder",
-                "Where downloaded .opus audio files and .m3u8 playlists are saved.",
+                super::copy::DOWNLOADS_DIR_DESC,
                 "",
                 &s.downloads_dir,
                 Some((
@@ -304,7 +304,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
             setting_row(
                 p,
                 "Playlists .md folder",
-                "Default folder where Markdown playlist files are created.",
+                super::copy::PLAYLISTS_DIR_DESC,
                 "",
                 &s.playlists_dir,
                 Some((
@@ -316,7 +316,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
             setting_row(
                 p,
                 "yt-dlp path",
-                "Executable used to fetch playlist info and audio (auto-detected on PATH when available).",
+                super::copy::YTDLP_PATH_DESC,
                 "[Installed on System PATH]",
                 &s.ytdlp_path,
                 Some((
@@ -328,7 +328,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
             setting_row(
                 p,
                 "ffmpeg path",
-                "Audio converter used to remux downloaded streams to .opus (auto-detected on PATH when available).",
+                super::copy::FFMPEG_PATH_DESC,
                 "[Installed on System PATH]",
                 &s.ffmpeg_path,
                 Some((
@@ -340,7 +340,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
             setting_row(
                 p,
                 "JS runtime path",
-                "JavaScript runtime for yt-dlp signature solving (leave empty to auto-detect Deno, Node, Bun, or QuickJS).",
+                super::copy::JS_RUNTIME_PATH_DESC,
                 "[Auto-detect deno / node / bun / quickjs]",
                 &s.js_runtime_path,
                 Some((
@@ -424,7 +424,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                     .style(move |_, _| style::accent_slider(p)),
                 ]
                 .spacing(5),
-                text("Click or drag on the wheel to adjust hue & saturation, then fine-tune brightness above.")
+                text(super::copy::COLOR_WHEEL_HINT)
                     .size(11)
                     .color(p.dim),
             ]
@@ -451,7 +451,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         setting_dropdown_row(
             p,
             "Appearance",
-            "Choose Light or Dark theme for the desktop interface.",
+            super::copy::APPEARANCE_DESC,
             &["Dark", "Light"],
             Some(if s.light_mode { "Light" } else { "Dark" }),
             |chosen| Message::ToggleLightMode(chosen == "Light"),
@@ -459,7 +459,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         setting_color_row(
             p,
             "Background color",
-            "Primary app window background (click swatch for color wheel, or enter #RRGGBB).",
+            super::copy::BG_COLOR_DESC,
             if s.light_mode { "#F4F5F7" } else { "#161719" },
             &s.bg_color,
             bg_preview,
@@ -475,7 +475,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
     pers_items = pers_items.push(setting_color_row(
         p,
         "Surface / tray color",
-        "Console tray, headers, and button surface (click swatch for color wheel).",
+        super::copy::SURFACE_COLOR_DESC,
         if s.light_mode { "#FFFFFF" } else { "#25262A" },
         &s.surface_color,
         surface_preview,
@@ -491,7 +491,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
     pers_items = pers_items.push(setting_color_row(
         p,
         "Accent color",
-        "Highlight and active button accent (click swatch for color wheel).",
+        super::copy::ACCENT_COLOR_DESC,
         if s.light_mode { "#940A0F" } else { "#800000" },
         &s.accent_color,
         accent_preview,
@@ -505,19 +505,19 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
     pers_items = pers_items.push(setting_dropdown_row(
         p,
         "Pane borders",
-        "Show or hide dividing lines between the sidebar, sections, and main window panes.",
+        super::copy::PANE_BORDERS_DESC,
         &["Disabled", "Enabled"],
         Some(if s.show_pane_borders {
-            "Visible"
-        } else {
             "Enabled"
+        } else {
+            "Disabled"
         }),
         |chosen| Message::TogglePaneBorders(chosen == "Enabled"),
     ));
     pers_items = pers_items.push(setting_dropdown_row(
         p,
         "Console opens in",
-        "Choose how the sidebar Console opens: docked at the bottom (drag its header to pop into a separate window), a separate window, or your system terminal.",
+        super::copy::CONSOLE_MODE_DESC,
         &["In-App Dock", "Separate Window", "System Terminal"],
         Some(match s.console_mode.as_str() {
             "window" => "Separate Window",
@@ -1031,17 +1031,17 @@ fn view_settings_dependencies_card<'a>(
 ) -> Element<'a, Message> {
     let r = &state.tool_report;
     let subtitle = if r.ytdlp.is_none() || r.ffmpeg.is_none() {
-        "Required tools are missing. Download them here or point to custom executables below."
+        super::copy::DEPS_MISSING_REQUIRED
     } else if r.firefox.is_none() || r.js_runtime.is_none() {
-        "Required tools are ready. Firefox and a JavaScript runtime are recommended for reliable downloads."
+        super::copy::DEPS_MISSING_OPTIONAL
     } else {
-        "All required and recommended dependencies are installed."
+        super::copy::DEPS_ALL_READY
     };
 
     let mut card_content = column![
         text(subtitle).size(11.5).color(p.dim),
         rule::horizontal(1).style(move |_| style::divider_rule(p)),
-        view_deps_list(state, p),
+        view_deps_list(state, p, true),
         view_deps_actions(state, p, false),
     ]
     .spacing(10);
@@ -1078,7 +1078,7 @@ pub fn view_missing_dependencies_page<'a>(state: &'a AppState) -> Element<'a, Me
         "Required tools are ready. Firefox is recommended so yt-dlp can read signed-in YouTube cookies reliably."
     };
 
-    let deps_list = container(view_deps_list(state, p))
+    let deps_list = container(view_deps_list(state, p, false))
         .width(440)
         .padding([12, 14])
         .style(move |_| style::panel(p, p.tray_bg, 10.0));
@@ -1114,7 +1114,11 @@ pub fn view_missing_dependencies_page<'a>(state: &'a AppState) -> Element<'a, Me
         .into()
 }
 
-fn view_deps_list<'a>(state: &'a AppState, p: style::Palette) -> Element<'a, Message> {
+fn view_deps_list<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    show_tip: bool,
+) -> Element<'a, Message> {
     let r = &state.tool_report;
     let (js_badge, js_icon, js_url) = match &r.js_runtime {
         Some((rt, _)) => {
@@ -1129,11 +1133,11 @@ fn view_deps_list<'a>(state: &'a AppState, p: style::Palette) -> Element<'a, Mes
         }
         None => ("Missing".to_string(), &state.icons.javascript, "https://deno.com/"),
     };
-    column![
+    let mut list = column![
         dep_status_row(
             p,
             "yt-dlp",
-            "Required · Fetch playlists & audio",
+            super::copy::DEP_YTDLP_DESC,
             &state.icons.ytdlp,
             "https://github.com/yt-dlp/yt-dlp/releases",
             r.ytdlp.is_some(),
@@ -1144,7 +1148,7 @@ fn view_deps_list<'a>(state: &'a AppState, p: style::Palette) -> Element<'a, Mes
         dep_status_row(
             p,
             "ffmpeg",
-            "Required · Extract audio & embed metadata/artwork",
+            super::copy::DEP_FFMPEG_DESC,
             &state.icons.ffmpeg,
             "https://ffmpeg.org/download.html",
             r.ffmpeg.is_some(),
@@ -1155,7 +1159,7 @@ fn view_deps_list<'a>(state: &'a AppState, p: style::Palette) -> Element<'a, Mes
         dep_status_row(
             p,
             "Firefox",
-            "Recommended · Sign into an 18+ YouTube account for age-restricted tracks & pushes",
+            super::copy::DEP_FIREFOX_DESC,
             &state.icons.firefox,
             "https://www.mozilla.org/firefox/new/",
             r.firefox.is_some(),
@@ -1166,27 +1170,31 @@ fn view_deps_list<'a>(state: &'a AppState, p: style::Palette) -> Element<'a, Mes
         dep_status_row(
             p,
             "JavaScript Runtime",
-            "Recommended · Solves YouTube formats (Deno, Node, Bun, or QuickJS)",
+            super::copy::DEP_JS_DESC,
             js_icon,
             js_url,
             r.js_runtime.is_some(),
             false,
             Some(js_badge),
         ),
-        container(
-            text("Tip: Set playlists to Public or Unlisted so ypm can always access them. Private playlists only work while Firefox is signed into the owning account.")
-                .size(11)
-                .color(p.dim),
-        )
-        .padding(iced::Padding {
-            top: 4.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: 0.0,
-        }),
     ]
-    .spacing(8)
-    .into()
+    .spacing(8);
+    if show_tip {
+        list = list.push(
+            container(
+                text(super::copy::PLAYLIST_VISIBILITY_TIP)
+                    .size(11)
+                    .color(p.dim),
+            )
+            .padding(iced::Padding {
+                top: 4.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            }),
+        );
+    }
+    list.into()
 }
 
 fn view_deps_actions<'a>(
@@ -1210,7 +1218,7 @@ fn view_deps_actions<'a>(
         actions = actions.push(
             button(
                 row![
-                    super::tint_svg(&state.icons.reload, 14.0, p.primary_text),
+                    super::tint_svg(&state.icons.download, 14.0, p.primary_text),
                     text(label).size(12.5).color(p.primary_text),
                 ]
                 .spacing(7)

@@ -2398,6 +2398,13 @@ pub fn push_status_pill<'a>(state: &'a AppState, p: style::Palette) -> Element<'
             }
             content_row = content_row.push(sym_row);
         }
+    } else if state.push_warning.is_some() {
+        content_row = content_row.push(
+            text("Push issue")
+                .size(11.5)
+                .color(p.yellow_text)
+                .wrapping(text::Wrapping::None),
+        );
     } else {
         content_row = content_row.push(
             text("Push")

@@ -374,6 +374,7 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                         plan.reorder_moves
                     );
                     state.push_preview = Some(plan.clone());
+                    state.push_warning = None;
                     if let Some(m) = &mut state.push_modal {
                         m.loading = false;
                         m.error = None;
@@ -383,9 +384,11 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                     push_highlight(state, msg)
                 }
                 Err(err) => {
+                    let warn = push::innertube_warning(&err).map(str::to_string);
+                    state.push_warning = warn.clone();
                     if let Some(m) = &mut state.push_modal {
                         m.loading = false;
-                        m.error = Some(err.clone());
+                        m.error = Some(warn.unwrap_or_else(|| err.clone()));
                     }
                     push_err(state, format!("Push preview error: {err}"))
                 }
@@ -394,6 +397,15 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
         Message::ExecutePush => {
             if state.updating_ytdlp || state.push_executing {
                 return Task::none();
+            }
+            if state.dev_break_innertube {
+                return handle_sync_push(
+                    state,
+                    Message::PushExecuteFinished(Err(
+                        "InnerTube edit_playlist status=STATUS_FAILED (simulated by /dev innertube)"
+                            .to_string(),
+                    )),
+                );
             }
             let Some(target) = state.playlists.get(state.active_pl).map(|p| p.name.clone()) else {
                 return Task::none();
@@ -433,6 +445,7 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                     reload_all(state);
                     let updated = snapshot_preview_for_active(state);
                     state.push_preview = updated.clone();
+                    state.push_warning = None;
                     if let Some(m) = &mut state.push_modal {
                         m.executing = false;
                         m.loading = false;
@@ -445,10 +458,12 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                     Task::batch([drained, log_task])
                 }
                 Err(err) => {
+                    let warn = push::innertube_warning(&err).map(str::to_string);
+                    state.push_warning = warn.clone();
                     if let Some(m) = &mut state.push_modal {
                         m.executing = false;
                         m.progress = None;
-                        m.error = Some(err.clone());
+                        m.error = Some(warn.unwrap_or_else(|| err.clone()));
                     }
                     let err_task = push_err(state, format!("Push error: {err}"));
                     Task::batch([drained, err_task])

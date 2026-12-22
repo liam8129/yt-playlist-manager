@@ -1,7 +1,8 @@
 //! In-app console log buffer, file persistence, live event drain, and commands.
 
 use super::actions::{refresh_tool_state, reload_all, sync_raw_editor_if_visible};
-use super::state::{AppState, LogLine, Message};
+use super::persist;
+use super::state::{AppState, LogLine, Message, NavPage, SettingsForm};
 use super::style;
 use super::update;
 use super::workers::{
@@ -41,8 +42,13 @@ pub(super) fn push_log_entry(state: &mut AppState, entry: LogLine) -> Task<Messa
         let excess = state.logs.len() - 250;
         state.logs.drain(0..excess);
     }
+    if state.console_editor.selection().is_some() {
+        state.console_sync_pending = true;
+        return Task::none();
+    }
+    state.console_sync_pending = false;
     sync_console_editor(state);
-    if state.console_open || state.console_window.is_some() {
+    if (state.console_open || state.console_window.is_some()) && state.console_at_bottom {
         operation::snap_to_end(state.console_id.clone())
     } else {
         Task::none()
@@ -179,6 +185,9 @@ pub(super) fn drain_live_logs(state: &mut AppState) -> Task<Message> {
         }
     }
     for line in deps_lines {
+        if line.starts_with("Installed ") {
+            refresh_tool_state(state);
+        }
         state.deps_status = Some(line.clone());
         scroll = push_log(state, line);
     }
@@ -266,10 +275,7 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
     let arg = parts.next().map(|s| s.to_ascii_lowercase());
 
     let res_task = match cmd.as_str() {
-        "help" | "?" => push_log(
-            state,
-            "Commands: help, check, sync, update, pause, resume, clear, open [data|downloads|playlists]",
-        ),
+        "help" | "?" => push_log(state, super::copy::CONSOLE_HELP),
         "check" => {
             refresh_tool_state(state);
             let r = &state.tool_report;
@@ -324,10 +330,99 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
             tools::open_url(&target.to_string_lossy());
             push_log(state, format!("Opened {}", target.display()))
         }
+        // Hidden developer helper (intentionally omitted from `help`).
+        "/dev" => run_dev_command(state, arg.as_deref()),
         _ => push_err(
             state,
             format!("Unknown command '{cmd}'. Type 'help' for available commands."),
         ),
     };
     Task::batch([echo, res_task])
+}
+
+fn sandbox_home(real_home: &Path) -> PathBuf {
+    real_home.with_file_name(".ypm-dev-sandbox")
+}
+
+fn switch_profile(state: &mut AppState, target_home: PathBuf, is_sandbox: bool) -> Task<Message> {
+    state.home = target_home;
+    state.dev_sandbox = is_sandbox;
+    state.cfg = config::load_or_create(&state.home).unwrap_or_default();
+    state.gui_cfg = persist::load_gui_config(&state.home);
+    state.settings = SettingsForm::from_config(&state.home, &state.cfg, &state.gui_cfg);
+    state.active_pl = 0;
+    state.active_section = None;
+    state.active_status = None;
+    state.page = NavPage::PlaylistsHome;
+    state.deps_prompt_dismissed = false;
+    state.push_preview = None;
+    state.push_modal = None;
+    state.push_warning = None;
+    state.context_menu = None;
+    state.track_thumbs.clear();
+    state.attempted_thumbs.clear();
+    state.attempted_disk_thumbs.clear();
+    reload_all(state);
+    refresh_tool_state(state);
+    push_highlight(
+        state,
+        if is_sandbox {
+            format!("Switched to dev sandbox ({}) - system PATH tools hidden", state.home.display())
+        } else {
+            format!("Switched back to real user ({})", state.home.display())
+        },
+    )
+}
+
+fn run_dev_command(state: &mut AppState, sub: Option<&str>) -> Task<Message> {
+    let sb = sandbox_home(&state.real_home);
+    match sub {
+        Some("sandbox") => {
+            if state.busy || state.updating_ytdlp || state.push_executing {
+                return push_err(state, "Wait for active tasks to finish before switching profile.");
+            }
+            if state.dev_sandbox {
+                switch_profile(state, state.real_home.clone(), false)
+            } else {
+                switch_profile(state, sb, true)
+            }
+        }
+        Some("reset") => {
+            if state.busy || state.updating_ytdlp || state.push_executing {
+                return push_err(state, "Wait for active tasks to finish before resetting sandbox.");
+            }
+            let back = if state.dev_sandbox {
+                switch_profile(state, state.real_home.clone(), false)
+            } else {
+                Task::none()
+            };
+            let msg = match fs::remove_dir_all(&sb) {
+                Ok(()) => push_highlight(state, format!("Deleted dev sandbox ({})", sb.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    push_log(state, "Dev sandbox does not exist.")
+                }
+                Err(e) => push_err(state, format!("Failed deleting sandbox: {e}")),
+            };
+            Task::batch([back, msg])
+        }
+        Some("innertube") => {
+            state.dev_break_innertube = !state.dev_break_innertube;
+            if state.dev_break_innertube {
+                state.push_warning = Some(
+                    "InnerTube rejected the edit (STATUS_FAILED) - check Firefox sign-in or YouTube availability."
+                        .to_string(),
+                );
+                push_err(state, "Simulated InnerTube failure ENABLED (/dev innertube to restore)")
+            } else {
+                state.push_warning = None;
+                push_highlight(state, "Simulated InnerTube failure DISABLED")
+            }
+        }
+        _ => {
+            let l1 = push_log(state, "/dev sandbox   - toggle clean test user (hides PATH tools)");
+            let l2 = push_log(state, "/dev reset     - delete ~/.ypm-dev-sandbox");
+            let l3 = push_log(state, "/dev innertube - toggle fake Push failure");
+            Task::batch([l1, l2, l3])
+        }
+    }
 }

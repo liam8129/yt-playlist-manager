@@ -19,18 +19,29 @@ pub fn view_window(state: &AppState, win_id: window::Id) -> Element<'_, Message>
         wrap_borderless_frame(p, win_id, view_console_window(state, win_id))
     } else {
         let titlebar = view_titlebar(state, p, win_id);
-        // Keep fixed child index for `view(state)` so toggling pane borders never resets scroll state.
-        let top_sep: Element<'_, Message> = if state.show_pane_borders {
-            rule::horizontal(1).style(move |_| style::divider_rule(p)).into()
-        } else {
-            space().height(0).into()
-        };
+        // Always render a 1px `Rule` (transparent when hidden) so toggling pane borders is purely visual with zero layout/tree shift.
+        let show_borders = state.show_pane_borders;
+        let top_sep: Element<'_, Message> = rule::horizontal(1)
+            .style(move |_| {
+                if show_borders {
+                    style::divider_rule(p)
+                } else {
+                    rule::Style {
+                        color: iced::Color::TRANSPARENT,
+                        radius: Radius::from(0.0),
+                        fill_mode: rule::FillMode::Full,
+                        snap: true,
+                    }
+                }
+            })
+            .into();
         let body = column![titlebar, top_sep, view(state)]
             .width(Length::Fill)
             .height(Length::Fill);
 
         // Keep menus and drag ghosts at window root so cursor coordinates match 1:1.
-        let no_slot = || -> Element<'_, Message> { space().width(0).height(0).into() };
+        // Wrap empty slots in `container` so `Stack::push` never drops `is_void()` elements and shifts sibling indices.
+        let no_slot = || -> Element<'_, Message> { container(space()).width(0).height(0).into() };
         let has_modal = state.push_modal.is_some()
             || state.add_song_modal.is_some()
             || state.delete_playlist_modal.is_some();
@@ -123,8 +134,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     .height(Length::Fill)
     .into();
 
-    // Keep fixed stack slot positions so opening menus/modals never resets console scroll state.
-    let no_slot = || -> Element<'_, Message> { space().width(0).height(0).into() };
+    // Wrap empty slots in `container` so `Stack::push` never drops `is_void()` elements and resets console scroll state.
+    let no_slot = || -> Element<'_, Message> { container(space()).width(0).height(0).into() };
 
     let has_modal = state.push_modal.is_some()
         || state.add_song_modal.is_some()
@@ -221,7 +232,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         snap_slot,
     ];
 
-    let work_area = container(stack(work_layers))
+    let work_area = container(
+        iced::widget::Stack::from_vec(work_layers)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| container::Style {
@@ -238,11 +253,21 @@ pub fn resize_divider(
     p: style::Palette,
     show_line: bool,
 ) -> Element<'static, Message> {
-    let line: Element<'static, Message> = if show_line {
-        rule::vertical(1).style(move |_| style::divider_rule(p)).into()
-    } else {
-        space().width(1).height(Length::Fill).into()
-    };
+    // Keep `Rule` in the widget tree even when hidden so toggling borders never resets sibling scroll positions.
+    let line: Element<'static, Message> = rule::vertical(1)
+        .style(move |_| {
+            if show_line {
+                style::divider_rule(p)
+            } else {
+                rule::Style {
+                    color: iced::Color::TRANSPARENT,
+                    radius: Radius::from(0.0),
+                    fill_mode: rule::FillMode::Full,
+                    snap: true,
+                }
+            }
+        })
+        .into();
     mouse_area(
         container(line)
             .width(6)
@@ -1149,36 +1174,78 @@ fn console_inner(
         .padding(Padding {
             top: 8.0,
             right: 14.0,
-            bottom: 8.0,
+            bottom: 0.0,
             left: 14.0,
         })
         .style(move |_, _| style::console_editor(p));
 
-    let log_box = container(
-        scrollable(log_editor)
-            .id(state.console_id.clone())
+    let prompt_row = container(
+        row![
+            text(">").size(13.0).font(state.console_font).color(p.text),
+            text_input(
+                "Type a command (help, check, sync, update, pause, resume, clear)...",
+                &state.console_input,
+            )
+            .id(state.console_input_id.clone())
+            .on_input(Message::ConsoleInputChanged)
+            .on_submit(Message::SubmitConsoleCommand)
+            .font(state.console_font)
+            .size(13.0)
+            .padding(0)
             .width(Length::Fill)
-            .height(Length::Fill)
-            .direction(scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new().width(6).scroller_width(6),
-            ))
-            .style(move |t, s| style::clean_scrollbar(p, t, s)),
+            .style(move |_, s| style::transparent_input(p, s)),
+        ]
+        .spacing(6)
+        .align_y(Vertical::Center),
     )
     .width(Length::Fill)
-    .height(Length::Fill)
     .padding(Padding {
         top: 0.0,
-        right: 0.0,
-        bottom: 2.0,
-        left: 0.0,
-    })
-    .style(move |_| {
-        if is_window {
-            style::pane_bg(p.console_dark_bg)
-        } else {
-            style::console_log_box(p)
-        }
+        right: 14.0,
+        bottom: 8.0,
+        left: 14.0,
     });
+
+    // Keep output and prompt in one unified scrollable surface so `>` always sits right under the last line.
+    let console_content = column![
+        log_editor,
+        mouse_area(prompt_row).on_press(Message::FocusConsoleInput),
+    ]
+    .width(Length::Fill);
+
+    let log_box = mouse_area(
+        container(
+            scrollable(console_content)
+                .id(state.console_id.clone())
+                .on_scroll(|vp| {
+                    let remaining = (vp.content_bounds().height - vp.bounds().height)
+                        - vp.absolute_offset().y;
+                    Message::ConsoleScrolled(remaining <= 24.0)
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new().width(6).scroller_width(6),
+                ))
+                .style(move |t, s| style::clean_scrollbar(p, t, s)),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 2.0,
+            left: 0.0,
+        })
+        .style(move |_| {
+            if is_window {
+                style::pane_bg(p.console_dark_bg)
+            } else {
+                style::console_log_box(p)
+            }
+        }),
+    )
+    .on_press(Message::FocusConsoleInput);
 
     let mut body = Column::new().width(Length::Fill);
     if !is_window {
@@ -1187,42 +1254,11 @@ fn console_inner(
             .interaction(mouse::Interaction::ResizingVertically);
         body = body.push(resize_top);
     }
-    let input_bar = container(
-        row![
-            text(">").size(12.5).font(state.console_font).color(p.text),
-            text_input("Type a command (help, check, sync, update, pause, resume, clear)...", &state.console_input)
-                .on_input(Message::ConsoleInputChanged)
-                .on_submit(Message::SubmitConsoleCommand)
-                .font(state.console_font)
-                .size(12.5)
-                .padding(0)
-                .width(Length::Fill)
-                .style(move |_, s| style::transparent_input(p, s)),
-        ]
-        .spacing(8)
-        .align_y(Vertical::Center),
-    )
-    .width(Length::Fill)
-    .padding(Padding {
-        top: 6.0,
-        right: 14.0,
-        bottom: 7.0,
-        left: 14.0,
-    })
-    .style(move |_| {
-        if is_window {
-            style::pane_bg(p.console_dark_bg)
-        } else {
-            style::console_log_box(p)
-        }
-    });
 
     body = body
         .push(header)
         .push(rule::horizontal(1).style(move |_| style::divider_rule(p)))
-        .push(log_box)
-        .push(rule::horizontal(1).style(move |_| style::divider_rule(p)))
-        .push(input_bar);
+        .push(log_box);
 
     if is_window {
         body.height(Length::Fill).into()

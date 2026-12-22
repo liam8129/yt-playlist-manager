@@ -2,6 +2,7 @@
 
 mod actions;
 mod console;
+mod copy;
 mod highlight;
 mod persist;
 mod raw_editor;
@@ -160,6 +161,14 @@ fn subscription(state: &AppState) -> Subscription<Message> {
             key: keyboard::Key::Named(keyboard::key::Named::Escape),
             ..
         }) => Some(Message::CancelInteractive),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::ArrowUp),
+            ..
+        }) => Some(Message::ConsoleHistoryStep(-1)),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::ArrowDown),
+            ..
+        }) => Some(Message::ConsoleHistoryStep(1)),
         Event::Mouse(mouse::Event::CursorMoved { position }) => {
             Some(Message::CursorMoved(position.x, position.y))
         }
@@ -288,12 +297,16 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
     let color_wheel_handle = image::Handle::from_rgba(168, 168, wheel_rgba);
 
     let start_daemon_running = !daemon::is_paused(&home);
+    let real_home = home.clone();
     let mut state = AppState {
         settings: SettingsForm::from_config(&home, &cfg, &gui_cfg),
         color_picker_target: None,
         color_picker_hsv: None,
         color_wheel_handle,
         home,
+        real_home,
+        dev_sandbox: false,
+        dev_break_innertube: false,
         next_sync_at: Instant::now() + Duration::from_secs(interval_mins * 60),
         next_ytdlp_check_at: Instant::now() + tools::YTDLP_UPDATE_INTERVAL,
         cfg,
@@ -301,6 +314,10 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
         mono_font: console_font,
         console_font,
         console_id: Id::unique(),
+        console_input_id: Id::unique(),
+        console_at_bottom: true,
+        console_sync_pending: false,
+        console_output_clicked: false,
         logo_handle,
         icons,
         playlists: Vec::new(),
@@ -383,6 +400,7 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
         deps_log_rx: None,
         push_executing: false,
         push_progress: None,
+        push_warning: None,
         sync_cancel: None,
         tool_report: tools::ToolReport {
             ytdlp: None,
@@ -419,6 +437,9 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
         logs: init_logs,
         console_editor: text_editor::Content::with_text(&init_console_text),
         console_input: String::new(),
+        console_history: Vec::new(),
+        console_history_idx: None,
+        console_history_draft: String::new(),
         show_pane_borders: start_pane_borders,
         settings_tab: SettingsTab::All,
         settings_query: String::new(),
@@ -493,5 +514,152 @@ mod tests {
                 "win_w={win_w}: songs={songs} should exceed sections={sections}"
             );
         }
+    }
+
+    #[test]
+    fn toggling_pane_borders_preserves_widget_tree_tags() {
+        use iced::advanced::widget::Tree;
+
+        fn collect_tags(tree: &Tree, path: &str, out: &mut Vec<(String, iced::advanced::widget::tree::Tag)>) {
+            out.push((path.to_string(), tree.tag));
+            for (i, c) in tree.children.iter().enumerate() {
+                collect_tags(c, &format!("{path}/{i}"), out);
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("ypm_tree_diff_{}", std::process::id()));
+        let (mut state, _) = super::boot(dir.clone(), crate::config::Config::default(), std::time::Instant::now());
+        state.boot_loading = false;
+        state.deps_prompt_dismissed = true;
+        state.page = super::NavPage::Settings;
+        state.console_open = true;
+        state.show_pane_borders = false;
+        state.settings.show_pane_borders = false;
+        let win_id = state.main_window.unwrap_or_else(iced::window::Id::unique);
+        let mut t1 = Vec::new();
+        {
+            let el1 = super::views::view_window(&state, win_id);
+            collect_tags(&Tree::new(el1.as_widget()), "root", &mut t1);
+        }
+
+        state.show_pane_borders = true;
+        state.settings.show_pane_borders = true;
+        let mut t2 = Vec::new();
+        {
+            let el2 = super::views::view_window(&state, win_id);
+            collect_tags(&Tree::new(el2.as_widget()), "root", &mut t2);
+        }
+
+        let mut diffs = Vec::new();
+        for (a, b) in t1.iter().zip(t2.iter()) {
+            if a.0 != b.0 || a.1 != b.1 {
+                diffs.push((a.0.clone(), b.0.clone(), a.1, b.1));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(diffs.is_empty(), "tree mismatch: len {} vs {}, first diffs: {:?}", t1.len(), t2.len(), &diffs[..diffs.len().min(5)]);
+        assert_eq!(t1.len(), t2.len(), "tree node count changed!");
+    }
+
+    #[test]
+    fn repro_console_and_settings_scroll_reset() {
+        use iced::advanced::widget::Tree;
+
+        fn count_scrollable_trees(tree: &Tree, path: &str, out: &mut Vec<(String, iced::advanced::widget::tree::Tag)>) {
+            if !matches!(tree.state, iced::advanced::widget::tree::State::None) {
+                out.push((path.to_string(), tree.tag));
+            }
+            for (i, c) in tree.children.iter().enumerate() {
+                count_scrollable_trees(c, &format!("{path}/{i}"), out);
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("ypm_repro_scroll_{}", std::process::id()));
+        let (mut state, _) = super::boot(dir.clone(), crate::config::Config::default(), std::time::Instant::now());
+        state.boot_loading = false;
+        state.deps_prompt_dismissed = true;
+        state.page = super::NavPage::PlaylistDetail;
+        state.console_open = true;
+        state.playlists.push(super::LoadedPlaylist {
+            name: "Test".to_string(),
+            url: "https://example.com/playlist?list=TEST".to_string(),
+            md_path: dir.join("Test.md"),
+            file_missing: false,
+            owner_name: "Tester".to_string(),
+            owner_url: String::new(),
+            avatar_handle: None,
+            cover_handle: None,
+            cover_size: None,
+            remote_count: Some(0),
+            doc: crate::markdown::PlaylistDoc {
+                title: "Test".to_string(),
+                url: "https://example.com/playlist?list=TEST".to_string(),
+                root_tracks: Vec::new(),
+                sections: Vec::new(),
+            },
+            raw_md: String::new(),
+            durations: Default::default(),
+            uploaders: Default::default(),
+            unavailable_ids: Default::default(),
+            cached_titles: Default::default(),
+            failed_reasons: Default::default(),
+            cached_tracks: Vec::new(),
+        });
+        let win_id = state.main_window.unwrap_or_else(iced::window::Id::unique);
+
+        let mut tree = {
+            let el = super::views::view_window(&state, win_id);
+            Tree::new(el.as_widget())
+        };
+        let mut s_before = Vec::new();
+        count_scrollable_trees(&tree, "root", &mut s_before);
+
+        // Toggle push modal ON
+        state.push_modal = Some(super::PushModal {
+            loading: false,
+            preview: None,
+            error: None,
+            executing: false,
+            progress: None,
+        });
+        {
+            let el = super::views::view_window(&state, win_id);
+            tree.diff(el.as_widget());
+        }
+        let mut s_after_push = Vec::new();
+        count_scrollable_trees(&tree, "root", &mut s_after_push);
+
+        // Toggle pane borders ON while on Settings
+        state.push_modal = None;
+        state.page = super::NavPage::Settings;
+        let mut tree2 = {
+            let el = super::views::view_window(&state, win_id);
+            Tree::new(el.as_widget())
+        };
+        let mut st_before = Vec::new();
+        count_scrollable_trees(&tree2, "root", &mut st_before);
+        state.show_pane_borders = true;
+        state.settings.show_pane_borders = true;
+        {
+            let el = super::views::view_window(&state, win_id);
+            tree2.diff(el.as_widget());
+        }
+        let mut st_after = Vec::new();
+        count_scrollable_trees(&tree2, "root", &mut st_after);
+
+        let before_map: std::collections::HashMap<_, _> = s_before.iter().cloned().collect();
+        let after_map: std::collections::HashMap<_, _> = s_after_push.iter().cloned().collect();
+        let removed: Vec<_> = s_before.iter().filter(|(p, t)| after_map.get(p) != Some(t)).collect();
+        let added: Vec<_> = s_after_push.iter().filter(|(p, t)| before_map.get(p) != Some(t)).collect();
+
+        let sb_map: std::collections::HashMap<_, _> = st_before.iter().cloned().collect();
+        let sa_map: std::collections::HashMap<_, _> = st_after.iter().cloned().collect();
+        let st_rem: Vec<_> = st_before.iter().filter(|(p, t)| sa_map.get(p) != Some(t)).collect();
+        let st_add: Vec<_> = st_after.iter().filter(|(p, t)| sb_map.get(p) != Some(t)).collect();
+
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(removed.is_empty(), "opening Push destroyed existing stateful nodes: {removed:?}");
+        assert!(added.is_empty() || added.iter().all(|(p, _)| p.starts_with("root/0/0/2/1") || p.starts_with("root/0/0/2/2")), "unexpected added nodes: {added:?}");
+        assert!(st_rem.is_empty() && st_add.is_empty(), "toggling borders changed stateful nodes: rem={st_rem:?} add={st_add:?}");
     }
 }

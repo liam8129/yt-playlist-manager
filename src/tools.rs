@@ -581,9 +581,22 @@ pub fn find_js_runtime(home: Option<&Path>, configured: &str) -> Option<(&'stati
 }
 
 /// Downloads Deno into `<home>/tools` if no supported JS runtime is currently installed.
-pub fn install_js_runtime(home: &Path, log: Option<&Sender<String>>) -> Result<String, String> {
-    if let Some((rt, path)) = find_js_runtime(Some(home), "") {
-        return Ok(format!("JS runtime already installed ({rt}: {})", path.display()));
+pub fn install_js_runtime(
+    home: &Path,
+    log: Option<&Sender<String>>,
+    force_local: bool,
+) -> Result<String, String> {
+    if !force_local {
+        if let Some((rt, path)) = find_js_runtime(Some(home), "") {
+            return Ok(format!("JS runtime already installed ({rt}: {})", path.display()));
+        }
+    } else {
+        let local = home
+            .join("tools")
+            .join(if cfg!(windows) { "deno.exe" } else { "deno" });
+        if local.is_file() {
+            return Ok(format!("JS runtime already installed (deno: {})", local.display()));
+        }
     }
     let emit = |msg: String| {
         if let Some(tx) = log {
@@ -706,6 +719,7 @@ pub fn install_required_tools(
     home: &Path,
     cfg: &Config,
     log: Option<&Sender<String>>,
+    force_local: bool,
 ) -> Result<String, String> {
     let tools_dir = home.join("tools");
     fs::create_dir_all(&tools_dir)
@@ -717,14 +731,26 @@ pub fn install_required_tools(
         }
     };
 
+    let has_local = |names: &[&str]| names.iter().any(|n| tools_dir.join(n).is_file());
+    let need_ytdlp = if force_local {
+        !has_local(&["yt-dlp.exe", "yt-dlp"])
+    } else {
+        find_binary(home, &cfg.ytdlp_path).is_none()
+    };
+    let need_ffmpeg = if force_local {
+        !has_local(&["ffmpeg.exe", "ffmpeg"])
+    } else {
+        find_binary(home, &cfg.ffmpeg_path).is_none()
+    };
+
     let mut installed = Vec::new();
-    if find_binary(home, &cfg.ytdlp_path).is_none() {
+    if need_ytdlp {
         emit("Downloading yt-dlp...".to_string());
         let path = install_ytdlp(home)?;
         emit(format!("Installed yt-dlp -> {}", path.display()));
         installed.push("yt-dlp");
     }
-    if find_binary(home, &cfg.ffmpeg_path).is_none() {
+    if need_ffmpeg {
         emit("Downloading ffmpeg...".to_string());
         let path = install_ffmpeg(home)?;
         emit(format!("Installed ffmpeg -> {}", path.display()));
