@@ -1359,6 +1359,57 @@ fn extract_id_after_marker(bytes: &[u8]) -> Option<String> {
     std::str::from_utf8(&rest[..end]).ok().map(str::to_string)
 }
 
+/// Snapshot of files in the output directory before a download attempt so failed attempts
+/// can clean up any newly written partial/corrupt audio files without touching older downloads.
+fn snapshot_dir_files(out_template: &Path) -> HashSet<PathBuf> {
+    let Some(parent) = out_template.parent() else {
+        return HashSet::new();
+    };
+    fs::read_dir(parent)
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect())
+        .unwrap_or_default()
+}
+
+fn cleanup_new_failed_files(
+    out_template: &Path,
+    before: &HashSet<PathBuf>,
+    video_id: &str,
+    known_file: Option<&Path>,
+) {
+    cleanup_failed_download_artifacts(out_template);
+    let Some(parent) = out_template.parent() else {
+        return;
+    };
+    let known_stem = known_file
+        .and_then(|f| f.file_stem())
+        .and_then(|s| s.to_str());
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() || before.contains(&p) {
+            continue;
+        }
+        let stem_match = known_stem.is_some_and(|ks| {
+            p.file_stem().and_then(|s| s.to_str()) == Some(ks)
+        });
+        let id_match = !is_non_audio_file(&p)
+            && extract_embedded_video_id(&p).as_deref() == Some(video_id);
+        if stem_match || id_match {
+            let _ = fs::remove_file(&p);
+        }
+    }
+}
+
+fn is_postprocess_error(err: &str) -> bool {
+    let lower = err.to_lowercase();
+    lower.contains("postprocessing")
+        || lower.contains("ffprobe")
+        || lower.contains("conversion failed")
+        || lower.contains("audio codec")
+}
+
 fn download_single_track(
     home: &Path,
     ytdlp: &Path,
@@ -1377,46 +1428,66 @@ fn download_single_track(
     let path_log = cache_dir.join(format!("dl_path_{}.txt", sanitize_name(video_id)));
     let _ = fs::remove_file(&path_log);
     let path_log_str = path_log.to_string_lossy().to_string();
+    let before = snapshot_dir_files(out_template);
 
-    let mut args = vec![
-        "--no-playlist",
-        "-x",
-        "--audio-format",
-        "opus",
-        "--audio-quality",
-        "0",
-        "--embed-metadata",
-        "--embed-thumbnail",
-        "--print-to-file",
-        "after_move:filepath",
-        &path_log_str,
-        "-o",
-        &out_tmpl,
-    ];
+    let ffmpeg_loc_str = ffmpeg_dir.map(|d| d.to_string_lossy().to_string());
+    let js_runtime_spec = tools::find_js_runtime(Some(home), js_runtime_path)
+        .map(|(runtime, runtime_path)| format!("{runtime}:{}", runtime_path.to_string_lossy()));
 
-    let ffmpeg_loc_str;
-    if let Some(dir) = ffmpeg_dir {
-        ffmpeg_loc_str = dir.to_string_lossy().to_string();
-        args.push("--ffmpeg-location");
-        args.push(&ffmpeg_loc_str);
-    }
+    let build_args = |embed_thumbnail: bool| -> Vec<&str> {
+        // Prefer native Opus without forcing lossy re-encodes of AAC/M4A-only tracks (prevents ffprobe/conversion corruption).
+        let mut args = vec![
+            "--no-playlist",
+            "-f",
+            "bestaudio[acodec=opus]/bestaudio",
+            "-x",
+            "--audio-quality",
+            "0",
+            "--embed-metadata",
+        ];
+        if embed_thumbnail {
+            args.push("--embed-thumbnail");
+        }
+        args.extend([
+            "--print-to-file",
+            "after_move:filepath",
+            &path_log_str,
+            "-o",
+            &out_tmpl,
+        ]);
+        if let Some(loc) = &ffmpeg_loc_str {
+            args.push("--ffmpeg-location");
+            args.push(loc);
+        }
+        if let Some(spec) = &js_runtime_spec {
+            args.push("--js-runtimes");
+            args.push(spec);
+            args.push("--remote-components");
+            args.push("ejs:github");
+        }
+        args.push(&url);
+        args
+    };
 
-    let js_runtime_spec;
-    if let Some((runtime, runtime_path)) = tools::find_js_runtime(Some(home), js_runtime_path) {
-        js_runtime_spec = format!("{runtime}:{}", runtime_path.to_string_lossy());
-        args.push("--js-runtimes");
-        args.push(&js_runtime_spec);
-        args.push("--remote-components");
-        args.push("ejs:github");
-    }
-
-    args.push(&url);
-
+    let args = build_args(true);
     let out = match run_ytdlp_with_cookie_fallback(ytdlp, browser, &args, cancel) {
         Ok(out) => out,
+        Err(err) if is_postprocess_error(&err) && !is_cancelled(cancel) => {
+            let _ = fs::remove_file(&path_log);
+            cleanup_new_failed_files(out_template, &before, video_id, None);
+            let retry_args = build_args(false);
+            match run_ytdlp_with_cookie_fallback(ytdlp, browser, &retry_args, cancel) {
+                Ok(out) => out,
+                Err(retry_err) => {
+                    let _ = fs::remove_file(&path_log);
+                    cleanup_new_failed_files(out_template, &before, video_id, None);
+                    return Err(retry_err);
+                }
+            }
+        }
         Err(err) => {
             let _ = fs::remove_file(&path_log);
-            cleanup_failed_download_artifacts(out_template);
+            cleanup_new_failed_files(out_template, &before, video_id, None);
             return Err(err);
         }
     };
@@ -1434,7 +1505,7 @@ fn download_single_track(
         .find(|l| !l.trim().is_empty())
         .map(|l| PathBuf::from(l.trim()))
     else {
-        cleanup_failed_download_artifacts(out_template);
+        cleanup_new_failed_files(out_template, &before, video_id, None);
         return Err("yt-dlp finished without printing output filepath".to_string());
     };
 
@@ -1446,7 +1517,7 @@ fn download_single_track(
             return Ok(found);
         }
     }
-    cleanup_failed_download_artifacts(out_template);
+    cleanup_new_failed_files(out_template, &before, video_id, Some(&file_line));
     Err(format!("Expected downloaded file missing: {}", file_line.display()))
 }
 

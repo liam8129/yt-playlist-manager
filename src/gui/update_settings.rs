@@ -105,40 +105,51 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
         }
         Message::EditBgColor(v) => {
             state.settings.bg_color = v;
+            state.color_picker_hsv = None;
             persist_settings(state, false)
         }
         Message::EditSurfaceColor(v) => {
             state.settings.surface_color = v;
+            state.color_picker_hsv = None;
             persist_settings(state, false)
         }
         Message::EditAccentColor(v) => {
             state.settings.accent_color = v;
+            state.color_picker_hsv = None;
             persist_settings(state, false)
         }
         Message::ToggleColorPicker(target) => {
-            state.color_picker_target = if state.color_picker_target == Some(target) {
-                None
+            if state.color_picker_target == Some(target) {
+                state.color_picker_target = None;
+                state.color_picker_hsv = None;
             } else {
-                Some(target)
-            };
+                state.color_picker_target = Some(target);
+                state.color_picker_hsv = Some(style::rgb_to_hsv(color_target_current(state, target)));
+            }
             Task::none()
         }
         Message::ColorWheelChanged(target, h, s) => {
-            let cur = color_target_current(state, target);
-            let (_, _, v) = style::rgb_to_hsv(cur);
-            let next = style::hsv_to_rgb(h, s, if v < 0.04 { 0.75 } else { v });
+            let (_, _, v) = state
+                .color_picker_hsv
+                .unwrap_or_else(|| style::rgb_to_hsv(color_target_current(state, target)));
+            state.color_picker_hsv = Some((h, s, v));
+            let next = style::hsv_to_rgb(h, s, v);
             set_color_target_hex(state, target, style::format_hex_color(next))
         }
         Message::ColorBrightnessChanged(target, v) => {
-            let cur = color_target_current(state, target);
-            let (h, s, _) = style::rgb_to_hsv(cur);
-            let next = style::hsv_to_rgb(h, s, v.clamp(0.0, 1.0));
+            let (h, s, _) = state
+                .color_picker_hsv
+                .unwrap_or_else(|| style::rgb_to_hsv(color_target_current(state, target)));
+            let v = v.clamp(0.0, 1.0);
+            state.color_picker_hsv = Some((h, s, v));
+            let next = style::hsv_to_rgb(h, s, v);
             set_color_target_hex(state, target, style::format_hex_color(next))
         }
         Message::ResetGuiColors => {
             state.settings.bg_color.clear();
             state.settings.surface_color.clear();
             state.settings.accent_color.clear();
+            state.color_picker_hsv = None;
             persist_settings(state, false)
         }
         Message::EditConcurrency(n) => {
@@ -313,6 +324,15 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             tools::open_url(&url);
             Task::none()
         }
+        Message::SelectFailureText(id) => {
+            state.selected_failure_id = id.clone();
+            if id.is_some() {
+                operation::focus(state.failure_input_id.clone())
+            } else {
+                Task::none()
+            }
+        }
+        Message::Ignore => Task::none(),
         _ => unreachable!("routed by update.rs"),
     }
 }

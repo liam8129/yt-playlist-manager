@@ -111,7 +111,9 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::RecheckDeps
         | Message::DismissDepsPrompt
         | Message::NetStatusChecked(..)
-        | Message::OpenUrl(..) => update_settings::handle_settings(state, msg),
+        | Message::OpenUrl(..)
+        | Message::SelectFailureText(..)
+        | Message::Ignore => update_settings::handle_settings(state, msg),
         Message::OpenConsoleSidebar
         | Message::DockConsoleWindow
         | Message::ConsoleAction(..)
