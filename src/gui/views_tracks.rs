@@ -1349,7 +1349,6 @@ fn view_compact_track_row<'a>(
     };
 
     let (rail_w, sections_w) = state.clamped_pane_widths();
-    let songs_w = (state.window_width - rail_w - sections_w - 48.0).max(280.0);
     let status_w = if state.hovered_status_track.as_deref() == Some(t.id.as_str()) {
         104.0
     } else {
@@ -1468,37 +1467,44 @@ fn view_compact_track_row<'a>(
         state.active_status,
         Some(StatusFilter::Pending) | Some(StatusFilter::Deleted)
     );
-    let row_content: Element<'_, Message> = if show_reason {
-        let reason_w = (songs_w - 110.0).max(140.0);
-        let reason_chars = ((reason_w / 6.2) as usize).max(18);
-        let reason = truncate_title(&track_failure_description(pl, &t.id), reason_chars);
-        column![
-            full_row,
-            container(
-                text(reason)
-                    .size(11)
-                    .color(p.dim)
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .height(24)
-            .clip(true)
-            .padding(Padding {
-                top: 2.0,
-                right: 16.0,
-                bottom: 4.0,
-                left: 94.0,
-            }),
-        ]
-        .spacing(2)
-        .into()
-    } else {
-        full_row.into()
-    };
-
     let is_moving = state.moving_track.is_some();
     let is_dragging = state.drag_track.as_ref().is_some_and(|d| d.active);
+    let reason_el = show_reason.then(|| {
+        let reason = track_failure_description(pl, &t.id);
+        let body: Element<'_, Message> =
+            if state.selected_failure_id.as_deref() == Some(t.id.as_str()) {
+                text_input("", &reason)
+                    .id(state.failure_input_id.clone())
+                    .on_input(|_| Message::Ignore)
+                    .size(11.0)
+                    .padding(0)
+                    .width(Length::Fill)
+                    .style(move |_, s| style::dim_selectable_text_input(p, s))
+                    .into()
+            } else {
+                mouse_area(ellipsis_text(reason, 11.0, p.dim))
+                    .on_press(Message::SelectFailureText(Some(t.id.clone())))
+                    .interaction(iced::mouse::Interaction::Text)
+                    .into()
+            };
+        container(body)
+        .width(Length::Fill)
+        .height(24)
+        .padding(Padding {
+            top: 2.0,
+            right: 16.0,
+            bottom: 4.0,
+            // Align exactly with the song title: card_pad(6) + side(2) + gap(10) + num(28) + gap(10) + thumb(42) + gap(10).
+            left: 108.0,
+        })
+    });
+
     if is_moving || is_dragging {
+        let row_content: Element<'_, Message> = if let Some(el) = reason_el {
+            column![full_row, el].spacing(2).into()
+        } else {
+            full_row.into()
+        };
         let top_gap = (entry.section_idx, entry.item_idx);
         let bot_gap = (entry.section_idx, entry.item_idx + 1);
         let mut top_ma = mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
@@ -1515,7 +1521,7 @@ fn view_compact_track_row<'a>(
         return stack![row_content, hit_halves].width(Length::Fill).into();
     }
 
-    mouse_area(row_content)
+    let clickable_row = mouse_area(full_row)
         .on_press(Message::TrackPressDown(
             entry.section_idx,
             entry.item_idx,
@@ -1531,8 +1537,13 @@ fn view_compact_track_row<'a>(
             is_pending,
         ))
         .on_enter(Message::GridCardEnter(t.id.clone()))
-        .on_exit(Message::GridCardExit(t.id.clone()))
-        .into()
+        .on_exit(Message::GridCardExit(t.id.clone()));
+
+    if let Some(el) = reason_el {
+        column![clickable_row, el].spacing(2).width(Length::Fill).into()
+    } else {
+        clickable_row.into()
+    }
 }
 
 fn grid_layout_metrics(state: &AppState, show_reason: bool) -> (usize, f32, f32, f32) {
@@ -1749,18 +1760,36 @@ fn view_grid_track_card<'a>(
                 .clip(true),
         );
 
-    if matches!(
+    let show_reason = matches!(
         state.active_status,
         Some(StatusFilter::Pending) | Some(StatusFilter::Deleted)
-    ) {
-        let reason = truncate_title(&track_failure_description(pl, &t.id), 72);
-        card_col = card_col.push(
-            container(text(reason).size(10.5).line_height(1.25).color(p.dim))
+    );
+    let reason_el = show_reason.then(|| {
+        let reason = track_failure_description(pl, &t.id);
+        let body: Element<'_, Message> =
+            if state.selected_failure_id.as_deref() == Some(t.id.as_str()) {
+                text_input("", &reason)
+                    .id(state.failure_input_id.clone())
+                    .on_input(|_| Message::Ignore)
+                    .size(10.5)
+                    .padding([2, 6])
+                    .width(Length::Fill)
+                    .style(move |_, s| style::dim_selectable_text_input(p, s))
+                    .into()
+            } else {
+                container(
+                    mouse_area(ellipsis_text(reason, 10.5, p.dim))
+                        .on_press(Message::SelectFailureText(Some(t.id.clone())))
+                        .interaction(iced::mouse::Interaction::Text),
+                )
+                .padding([2, 6])
                 .width(Length::Fill)
-                .height(28)
-                .clip(true),
-        );
-    }
+                .into()
+            };
+        container(body)
+        .width(Length::Fill)
+        .height(28)
+    });
 
     let card_body = container(card_col).width(Length::Fill);
 
@@ -1859,7 +1888,7 @@ fn view_grid_track_card<'a>(
         .into();
     }
 
-    mouse_area(full_card)
+    let clickable_card = mouse_area(full_card)
         .on_press(Message::TrackPressDown(
             entry.section_idx,
             entry.item_idx,
@@ -1875,8 +1904,16 @@ fn view_grid_track_card<'a>(
             is_pending,
         ))
         .on_enter(Message::GridCardEnter(t.id.clone()))
-        .on_exit(Message::GridCardExit(t.id.clone()))
-        .into()
+        .on_exit(Message::GridCardExit(t.id.clone()));
+
+    if let Some(el) = reason_el {
+        column![clickable_card, el]
+            .spacing(2)
+            .width(Length::FillPortion(1))
+            .into()
+    } else {
+        clickable_card.into()
+    }
 }
 
 fn track_status(downloaded: bool, unavail: bool) -> StatusFilter {

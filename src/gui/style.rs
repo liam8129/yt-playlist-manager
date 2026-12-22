@@ -390,10 +390,11 @@ pub fn bold_font() -> iced::Font {
 }
 
 pub fn neutral_hover(p: Palette) -> Color {
+    // Translucent overlay so hover/active pills adapt naturally to any custom background or surface color.
     if color_luminance(p.main_bg) > 0.42 {
-        Color::from_rgb8(0xE8, 0xE8, 0xEC)
+        Color::from_rgba(0.0, 0.0, 0.0, 0.07)
     } else {
-        Color::from_rgb8(0x2F, 0x2F, 0x32)
+        Color::from_rgba(1.0, 1.0, 1.0, 0.08)
     }
 }
 
@@ -570,6 +571,17 @@ pub fn transparent_input(p: Palette, _status: text_input::Status) -> text_input:
         icon: p.muted,
         placeholder: p.dim,
         value: p.text,
+        selection: SELECTION_COLOR,
+    }
+}
+
+pub fn dim_selectable_text_input(p: Palette, _status: text_input::Status) -> text_input::Style {
+    text_input::Style {
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border::default(),
+        icon: p.muted,
+        placeholder: p.dim,
+        value: p.dim,
         selection: SELECTION_COLOR,
     }
 }

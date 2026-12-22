@@ -359,7 +359,9 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
     let base_defaults = style::palette(s.light_mode);
     let color_picker_panel = |target: ColorTarget, title: &'static str, cur_color: iced::Color| {
         (state.color_picker_target == Some(target)).then(|| {
-            let (hue, sat, val) = style::rgb_to_hsv(cur_color);
+            let (hue, sat, val) = state
+                .color_picker_hsv
+                .unwrap_or_else(|| style::rgb_to_hsv(cur_color));
             let hex = style::format_hex_color(cur_color);
             let wheel_stack = stack![
                 image(state.color_wheel_handle.clone())
@@ -504,13 +506,13 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         p,
         "Pane borders",
         "Show or hide dividing lines between the sidebar, sections, and main window panes.",
-        &["Hidden (Default)", "Visible"],
+        &["Disabled", "Enabled"],
         Some(if s.show_pane_borders {
             "Visible"
         } else {
-            "Hidden (Default)"
+            "Enabled"
         }),
-        |chosen| Message::TogglePaneBorders(chosen == "Visible"),
+        |chosen| Message::TogglePaneBorders(chosen == "Enabled"),
     ));
     pers_items = pers_items.push(setting_dropdown_row(
         p,

@@ -291,6 +291,7 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
     let mut state = AppState {
         settings: SettingsForm::from_config(&home, &cfg, &gui_cfg),
         color_picker_target: None,
+        color_picker_hsv: None,
         color_wheel_handle,
         home,
         next_sync_at: Instant::now() + Duration::from_secs(interval_mins * 60),
@@ -318,6 +319,8 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
         hovered_gap: None,
         hovered_status_track: None,
         hovered_grid_track: None,
+        selected_failure_id: None,
+        failure_input_id: Id::unique(),
         hovered_playlist: None,
         add_song_modal: None,
         push_modal: None,

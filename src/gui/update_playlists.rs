@@ -478,6 +478,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             state.push_modal = None;
             state.drag_track = None;
             state.drag_target = None;
+            state.selected_failure_id = None;
             Task::none()
         }
         Message::OpenAddSongModal(section_idx, item_idx, section_name) => {
