@@ -33,8 +33,56 @@ use iced::mouse;
 use iced::widget::{Id, image, svg, text_editor};
 use iced::{Color, Element, Event, Font, Subscription, Task, Theme, keyboard, window};
 use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+const INSTANCE_PORT_FILE: &str = "cache/gui.port";
+
+/// Signals an already-running GUI instance on loopback to focus its window.
+fn try_focus_existing_instance(home: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(home.join(INSTANCE_PORT_FILE)) else {
+        return false;
+    };
+    let Ok(port) = raw.trim().parse::<u16>() else {
+        return false;
+    };
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) else {
+        return false;
+    };
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+    stream.write_all(b"FOCUS\n").is_ok()
+}
+
+/// Binds an ephemeral loopback port and records it so later launches wake this window.
+fn start_instance_listener(home: &Path, focus_requested: Arc<AtomicBool>) -> Option<PathBuf> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
+    let port = listener.local_addr().ok()?.port();
+    let port_file = home.join(INSTANCE_PORT_FILE);
+    if let Some(parent) = port_file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&port_file, port.to_string()).ok()?;
+    std::thread::spawn(move || {
+        for incoming in listener.incoming() {
+            let Ok(mut stream) = incoming else {
+                continue;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let mut buf = [0u8; 32];
+            if let Ok(n) = stream.read(&mut buf)
+                && buf[..n].starts_with(b"FOCUS")
+            {
+                focus_requested.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    Some(port_file)
+}
 
 pub fn tint_svg<'a>(handle: &svg::Handle, sz: f32, color: Color) -> Element<'a, Message> {
     svg(handle.clone())
@@ -45,15 +93,21 @@ pub fn tint_svg<'a>(handle: &svg::Handle, sz: f32, color: Color) -> Element<'a, 
 }
 
 pub fn run(home: &Path, cfg: &Config) -> Result<(), String> {
+    if try_focus_existing_instance(home) {
+        return Ok(());
+    }
     let started_at = Instant::now();
     let home = home.to_path_buf();
     let cfg = cfg.clone();
+    let focus_requested = Arc::new(AtomicBool::new(false));
+    let instance_port_file = start_instance_listener(&home, Arc::clone(&focus_requested));
 
     let (sf_bytes, default_font) = detect_san_francisco_font();
     let consolas_bytes = detect_consolas_font();
 
+    let boot_focus = Arc::clone(&focus_requested);
     let mut app = iced::daemon(
-        move || boot(home.clone(), cfg.clone(), started_at),
+        move || boot(home.clone(), cfg.clone(), started_at, Arc::clone(&boot_focus)),
         update,
         views::view_window,
     )
@@ -82,7 +136,11 @@ pub fn run(home: &Path, cfg: &Config) -> Result<(), String> {
         app = app.font(bytes);
     }
 
-    app.run().map_err(|e| format!("GUI error: {e}"))
+    let res = app.run().map_err(|e| format!("GUI error: {e}"));
+    if let Some(port_file) = instance_port_file {
+        let _ = std::fs::remove_file(port_file);
+    }
+    res
 }
 
 fn subscription(state: &AppState) -> Subscription<Message> {
@@ -207,7 +265,12 @@ fn subscription(state: &AppState) -> Subscription<Message> {
     }
 }
 
-fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Message>) {
+fn boot(
+    home: PathBuf,
+    cfg: Config,
+    started_at: Instant,
+    focus_requested: Arc<AtomicBool>,
+) -> (AppState, Task<Message>) {
     let logo_handle = image::Handle::from_bytes(include_bytes!("../../assets/ypm-logo.png").to_vec());
     let icons = Icons::load();
     let saved = persist::load(&home);
@@ -404,6 +467,7 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
         push_progress: None,
         push_warning: None,
         sync_cancel: None,
+        focus_requested,
         tool_report: tools::ToolReport {
             ytdlp: None,
             ffmpeg: None,
@@ -530,7 +594,12 @@ mod tests {
         }
 
         let dir = std::env::temp_dir().join(format!("ypm_tree_diff_{}", std::process::id()));
-        let (mut state, _) = super::boot(dir.clone(), crate::config::Config::default(), std::time::Instant::now());
+        let (mut state, _) = super::boot(
+            dir.clone(),
+            crate::config::Config::default(),
+            std::time::Instant::now(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
         state.boot_loading = false;
         state.deps_prompt_dismissed = true;
         state.page = super::NavPage::Settings;
@@ -577,7 +646,12 @@ mod tests {
         }
 
         let dir = std::env::temp_dir().join(format!("ypm_repro_scroll_{}", std::process::id()));
-        let (mut state, _) = super::boot(dir.clone(), crate::config::Config::default(), std::time::Instant::now());
+        let (mut state, _) = super::boot(
+            dir.clone(),
+            crate::config::Config::default(),
+            std::time::Instant::now(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
         state.boot_loading = false;
         state.deps_prompt_dismissed = true;
         state.page = super::NavPage::PlaylistDetail;
@@ -661,5 +735,35 @@ mod tests {
         let console_removed: Vec<_> = removed.iter().filter(|(p, _)| p.starts_with("root/0/0/2/3")).collect();
         assert!(console_removed.is_empty(), "opening Push destroyed console nodes: {console_removed:?}");
         assert!(st_rem.is_empty() && st_add.is_empty(), "toggling borders changed stateful nodes: rem={st_rem:?} add={st_add:?}");
+    }
+
+    #[test]
+    fn instance_lock_ignores_stale_port_and_focuses_live_listener() {
+        let dir = std::env::temp_dir().join(format!("ypm_inst_lock_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(dir.join("cache"));
+        let port_file = dir.join(super::INSTANCE_PORT_FILE);
+
+        // Bind then drop to grab an unused port for the stale-file check.
+        let dead_port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        std::fs::write(&port_file, dead_port.to_string()).unwrap();
+        assert!(!super::try_focus_existing_instance(&dir));
+
+        let focus = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let created = super::start_instance_listener(&dir, std::sync::Arc::clone(&focus));
+        assert_eq!(created.as_deref(), Some(port_file.as_path()));
+        assert!(super::try_focus_existing_instance(&dir));
+
+        for _ in 0..40 {
+            if focus.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(focus.load(std::sync::atomic::Ordering::Relaxed));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
