@@ -135,8 +135,7 @@ fn view_sections_pane<'a>(
                 image(av.clone())
                     .width(18)
                     .height(18)
-                    .border_radius(9.0)
-                    .content_fit(ContentFit::Cover),
+                    .content_fit(ContentFit::Contain),
             );
         }
         let target_url = if !pl.owner_url.trim().is_empty() {

@@ -102,6 +102,10 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::ColorWheelChanged(..)
         | Message::ColorBrightnessChanged(..)
         | Message::ResetGuiColors
+        | Message::PresetNameChanged(..)
+        | Message::SaveThemePreset
+        | Message::ApplyThemePreset(..)
+        | Message::DeleteThemePreset(..)
         | Message::EditConcurrency(..)
         | Message::InstallRequiredDeps
         | Message::InstallDepsFinished(..)

@@ -181,7 +181,7 @@ pub(super) fn load_workspace_data(
             file_missing,
             owner_name: tc.owner_name,
             owner_url: tc.owner_url,
-            avatar_handle: read_cached_image(home, &tc.avatar_file, (64, 64)).0,
+            avatar_handle: read_cached_avatar(home, &tc.avatar_file, 64),
             cover_handle,
             cover_size,
             remote_count: tc.remote_count,
@@ -297,6 +297,40 @@ pub(super) fn decode_track_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     }
     let rgba = img.to_rgba8();
     Some((rgba.width(), rgba.height(), rgba.into_raw()))
+}
+
+/// Decodes a cached avatar into a center-cropped square with an anti-aliased circle alpha mask
+/// so avatars stay perfectly round on every renderer and row height.
+pub(super) fn read_cached_avatar(home: &Path, rel: &str, size: u32) -> Option<image::Handle> {
+    let trimmed = rel.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bytes = fs::read(home.join("cache").join(trimmed)).ok()?;
+    let img = ::image::load_from_memory(&bytes).ok()?;
+    let (w, h) = (img.width(), img.height());
+    let side = w.min(h);
+    let x0 = (w - side) / 2;
+    let y0 = (h - side) / 2;
+    let cropped = img.crop_imm(x0, y0, side, side);
+    let resized = cropped
+        .resize_exact(size, size, ::image::imageops::FilterType::CatmullRom)
+        .to_rgba8();
+    let (rw, rh) = (resized.width(), resized.height());
+    let mut raw = resized.into_raw();
+    let center = (size as f32 - 1.0) * 0.5;
+    let radius = size as f32 * 0.5 - 0.5;
+    for y in 0..rh {
+        for x in 0..rw {
+            let dx = x as f32 - center;
+            let dy = y as f32 - center;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let coverage = (radius + 0.5 - dist).clamp(0.0, 1.0);
+            let idx = ((y * rw + x) * 4 + 3) as usize;
+            raw[idx] = (raw[idx] as f32 * coverage).round() as u8;
+        }
+    }
+    Some(image::Handle::from_rgba(rw, rh, raw))
 }
 
 pub(super) fn read_cached_image(

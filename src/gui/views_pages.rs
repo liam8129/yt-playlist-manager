@@ -502,6 +502,69 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         Some(if s.light_mode { "Light" } else { "Dark" }),
         |chosen| Message::ToggleLightMode(chosen == "Light"),
     ));
+    let preset_names: Vec<String> = state
+        .gui_cfg
+        .theme_presets
+        .iter()
+        .map(|pr| pr.name.clone())
+        .collect();
+    let mut presets_inner = column![
+        row![
+            text("Color presets").size(13).color(p.text).width(190),
+            space().width(34),
+            text_input("Preset name...", &state.preset_name_input)
+                .on_input(Message::PresetNameChanged)
+                .on_submit(Message::SaveThemePreset)
+                .padding([6, 10])
+                .size(13)
+                .width(Length::Fill)
+                .style(move |_, st| style::search_input(p, st)),
+            button(text("Save").size(12).color(p.text))
+                .padding([6, 12])
+                .on_press_maybe(
+                    (!state.preset_name_input.trim().is_empty()).then_some(Message::SaveThemePreset),
+                )
+                .style(move |_, st| style::soft_button(p, matches!(st, button::Status::Hovered))),
+        ]
+        .spacing(10)
+        .align_y(Vertical::Center),
+        row![
+            space().width(244),
+            text(super::copy::THEME_PRESETS_DESC).size(11).color(p.dim),
+        ],
+    ]
+    .spacing(6);
+    if !preset_names.is_empty() {
+        let selected_name = state
+            .selected_preset
+            .clone()
+            .filter(|n| preset_names.contains(n));
+        let delete_target = selected_name.clone();
+        presets_inner = presets_inner.push(
+            row![
+                space().width(234),
+                pick_list(preset_names, selected_name, Message::ApplyThemePreset)
+                    .placeholder("Choose saved preset...")
+                    .padding([6, 10])
+                    .text_size(13)
+                    .width(Length::Fill)
+                    .style(move |_, st| style::dropdown_style(p, st))
+                    .menu_style(move |_| style::dropdown_menu_style(p)),
+                button(text("Delete").size(12).color(p.muted))
+                    .padding([6, 12])
+                    .on_press_maybe(delete_target.map(Message::DeleteThemePreset))
+                    .style(move |_, st| style::soft_button(p, matches!(st, button::Status::Hovered))),
+            ]
+            .spacing(10)
+            .align_y(Vertical::Center),
+        );
+    }
+    pers_items = pers_items.push(
+        container(presets_inner)
+            .width(Length::Fill)
+            .padding([12, 16])
+            .style(move |_| style::panel(p, p.tray_bg, 9.0)),
+    );
     pers_items = pers_items.push(setting_dropdown_row(
         p,
         "Pane borders",

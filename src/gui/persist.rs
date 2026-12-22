@@ -5,6 +5,15 @@ use std::fs;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemePreset {
+    pub name: String,
+    pub light_mode: bool,
+    pub bg_color: String,
+    pub surface_color: String,
+    pub accent_color: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GuiConfig {
     pub light_mode: bool,
@@ -13,6 +22,7 @@ pub struct GuiConfig {
     pub bg_color: String,
     pub surface_color: String,
     pub accent_color: String,
+    pub theme_presets: Vec<ThemePreset>,
 }
 
 impl Default for GuiConfig {
@@ -24,6 +34,7 @@ impl Default for GuiConfig {
             bg_color: String::new(),
             surface_color: String::new(),
             accent_color: String::new(),
+            theme_presets: Vec::new(),
         }
     }
 }

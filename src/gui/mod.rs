@@ -302,6 +302,8 @@ fn boot(home: PathBuf, cfg: Config, started_at: Instant) -> (AppState, Task<Mess
         settings: SettingsForm::from_config(&home, &cfg, &gui_cfg),
         color_picker_target: None,
         color_picker_hsv: None,
+        preset_name_input: String::new(),
+        selected_preset: None,
         color_wheel_handle,
         home,
         real_home,
