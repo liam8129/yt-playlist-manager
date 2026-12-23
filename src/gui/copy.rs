@@ -22,7 +22,7 @@ pub const ACCENT_COLOR_DESC: &str = "Sidebar highlights and active accent color.
 pub const COLOR_WHEEL_HINT: &str = "Drag the wheel for hue & saturation; slider adjusts brightness.";
 pub const PANE_BORDERS_DESC: &str = "Dividing lines between sidebar, sections, and main panes.";
 pub const CONSOLE_MODE_DESC: &str = "Where the Console opens (docked, separate window, or system terminal).";
-pub const THEME_PRESETS_DESC: &str = "Save and switch between Light/Dark and custom color combinations.";
+pub const THEME_PRESETS_DESC: &str = "Save and switch between different color combinations.";
 
 // Settings: Dependencies
 pub const DEPS_MISSING_REQUIRED: &str =

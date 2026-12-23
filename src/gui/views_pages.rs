@@ -4,8 +4,8 @@ use super::style;
 use super::{AppState, ColorTarget, Message, NavPage, SettingsTab};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, button, canvas, column, container, image, pick_list, row, rule, scrollable,
-    slider, space, stack, svg, text, text_input,
+    Column, Row, button, canvas, column, container, image, mouse_area, pick_list, row, rule,
+    scrollable, slider, space, stack, svg, text, text_input,
 };
 use iced::{ContentFit, Element, Length, Padding};
 
@@ -494,6 +494,429 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
     if let Some(picker) = color_picker_panel(ColorTarget::Accent, "Accent color", accent_preview) {
         pers_items = pers_items.push(picker);
     }
+    let swatch_sq = |c: iced::Color| {
+        container(space())
+            .width(18)
+            .height(18)
+            .style(move |_| iced::widget::container::Style {
+                background: Some(iced::Background::Color(c)),
+                border: iced::Border {
+                    color: p.border_strong,
+                    width: 1.0,
+                    radius: iced::border::Radius::from(4.0),
+                },
+                ..Default::default()
+            })
+    };
+    let preset_swatches = |preset: &super::persist::ThemePreset| {
+        let base = style::palette(preset.light_mode);
+        let bg_c = style::parse_hex_color(&preset.bg_color).unwrap_or(base.main_bg);
+        let surface_c = style::parse_hex_color(&preset.surface_color).unwrap_or(base.tray_bg);
+        let accent_c = style::parse_hex_color(&preset.accent_color).unwrap_or(base.maroon);
+        row![swatch_sq(bg_c), swatch_sq(surface_c), swatch_sq(accent_c)].spacing(4)
+    };
+    let has_presets = !state.gui_cfg.theme_presets.is_empty();
+    let colors_match_any_preset = state.gui_cfg.theme_presets.iter().any(|pr| {
+        super::update_settings::preset_colors_eq(
+            pr,
+            s.light_mode,
+            &s.bg_color,
+            &s.surface_color,
+            &s.accent_color,
+        )
+    });
+    let selected_preset = state
+        .selected_preset
+        .as_deref()
+        .and_then(|n| state.gui_cfg.theme_presets.iter().find(|pr| pr.name == n));
+    let can_update = has_presets
+        && match selected_preset {
+            Some(sel) => !super::update_settings::preset_colors_eq(
+                sel,
+                s.light_mode,
+                &s.bg_color,
+                &s.surface_color,
+                &s.accent_color,
+            ),
+            None => !colors_match_any_preset,
+        };
+    let mut presets_inner = column![].spacing(6);
+    if has_presets {
+        let is_open = state.preset_dropdown_open;
+        let mut trigger_row = row![
+            text(
+                selected_preset
+                    .map(|pr| pr.name.as_str())
+                    .unwrap_or("Choose saved preset..."),
+            )
+            .size(13)
+            .color(if selected_preset.is_some() { p.text } else { p.dim })
+            .width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Vertical::Center);
+        if let Some(sel) = selected_preset {
+            trigger_row = trigger_row.push(preset_swatches(sel));
+        }
+        trigger_row = trigger_row.push(super::tint_svg(
+            if is_open {
+                &state.icons.chevron_up
+            } else {
+                &state.icons.chevron_down
+            },
+            12.0,
+            p.muted,
+        ));
+        let trigger = button(trigger_row)
+            .width(Length::Fill)
+            .padding([6, 10])
+            .on_press(Message::TogglePresetDropdown)
+            .style(move |_, st| {
+                let hovered = matches!(st, button::Status::Hovered);
+                button::Style {
+                    background: Some(iced::Background::Color(p.main_bg)),
+                    border: iced::Border {
+                        radius: iced::border::Radius::from(6.0),
+                        width: 1.0,
+                        color: if is_open || hovered {
+                            p.maroon
+                        } else {
+                            p.border
+                        },
+                    },
+                    text_color: p.text,
+                    ..Default::default()
+                }
+            });
+        let update_open = state.preset_update_open && can_update;
+        let update_btn = button(super::tint_svg(
+            &state.icons.update,
+            15.0,
+            if can_update { p.text } else { p.dim },
+        ))
+        .width(34)
+        .padding([7, 9])
+        .on_press_maybe(can_update.then_some(Message::TogglePresetUpdateMenu))
+        .style(move |_, st| {
+            let hovered = can_update && matches!(st, button::Status::Hovered);
+            if update_open {
+                button::Style {
+                    background: Some(iced::Background::Color(p.maroon_highlight)),
+                    border: iced::Border {
+                        color: p.maroon_border,
+                        width: 1.0,
+                        radius: iced::border::Radius::from(6.0),
+                    },
+                    text_color: p.text,
+                    ..Default::default()
+                }
+            } else {
+                style::soft_button(p, hovered)
+            }
+        });
+        let mut top_group = column![
+            row![update_btn, trigger]
+                .spacing(10)
+                .align_y(Vertical::Center),
+        ]
+        .spacing(6)
+        .width(Length::Fill);
+        if is_open {
+            let mut list_col = column![].spacing(2);
+            for preset in &state.gui_cfg.theme_presets {
+                let active = state.selected_preset.as_deref() == Some(preset.name.as_str());
+                let is_editing = state.editing_preset.as_deref() == Some(preset.name.as_str());
+                let name_for_delete = preset.name.clone();
+                let main_part: Element<'_, Message> = if is_editing {
+                    container(
+                        row![
+                            text_input("Preset name", &state.editing_preset_name)
+                                .id(state.preset_rename_input_id.clone())
+                                .on_input(Message::PresetRenameChanged)
+                                .on_submit(Message::CommitRenamePreset)
+                                .padding([2, 4])
+                                .size(13)
+                                .width(Length::Fill)
+                                .style(move |_, _| text_input::Style {
+                                    background: iced::Background::Color(iced::Color::TRANSPARENT),
+                                    border: iced::Border::default(),
+                                    icon: p.muted,
+                                    placeholder: p.dim,
+                                    value: p.text,
+                                    selection: p.maroon_highlight,
+                                }),
+                            preset_swatches(preset),
+                        ]
+                        .spacing(8)
+                        .align_y(Vertical::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([4, 6])
+                    .style(move |_| iced::widget::container::Style {
+                        background: Some(iced::Background::Color(p.tray_bg)),
+                        border: iced::Border {
+                            color: p.maroon_border,
+                            width: 1.0,
+                            radius: iced::border::Radius::from(5.0),
+                        },
+                        ..Default::default()
+                    })
+                    .into()
+                } else {
+                    let name_for_apply = preset.name.clone();
+                    button(
+                        row![
+                            text(preset.name.clone())
+                                .size(13)
+                                .color(p.text)
+                                .width(Length::Fill),
+                            preset_swatches(preset),
+                        ]
+                        .spacing(8)
+                        .align_y(Vertical::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([6, 8])
+                    .on_press(Message::ApplyThemePreset(name_for_apply))
+                    .style(move |_, st| {
+                        let hovered = matches!(st, button::Status::Hovered);
+                        button::Style {
+                            background: (active || hovered).then_some(iced::Background::Color(
+                                if hovered {
+                                    style::neutral_hover(p)
+                                } else {
+                                    p.maroon_highlight
+                                },
+                            )),
+                            border: iced::Border {
+                                radius: iced::border::Radius::from(5.0),
+                                ..Default::default()
+                            },
+                            text_color: p.text,
+                            ..Default::default()
+                        }
+                    })
+                    .into()
+                };
+                let edit_btn = if is_editing {
+                    button(super::tint_svg(&state.icons.checkmark, 13.0, p.green_text))
+                        .padding([6, 7])
+                        .on_press(Message::CommitRenamePreset)
+                        .style(move |_, st| {
+                            let hovered = matches!(st, button::Status::Hovered);
+                            button::Style {
+                                background: hovered
+                                    .then_some(iced::Background::Color(style::neutral_hover(p))),
+                                border: iced::Border {
+                                    radius: iced::border::Radius::from(5.0),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }
+                        })
+                } else {
+                    let name_for_edit = preset.name.clone();
+                    button(super::tint_svg(&state.icons.edit, 13.0, p.muted))
+                        .padding([6, 7])
+                        .on_press(Message::StartRenamePreset(name_for_edit))
+                        .style(move |_, st| {
+                            let hovered = matches!(st, button::Status::Hovered);
+                            button::Style {
+                                background: hovered
+                                    .then_some(iced::Background::Color(style::neutral_hover(p))),
+                                border: iced::Border {
+                                    radius: iced::border::Radius::from(5.0),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }
+                        })
+                };
+                let del_btn = button(super::tint_svg(&state.icons.trash, 13.0, p.red_text))
+                    .padding([6, 7])
+                    .on_press(Message::DeleteThemePreset(name_for_delete))
+                    .style(move |_, st| {
+                        let hovered = matches!(st, button::Status::Hovered);
+                        button::Style {
+                            background: hovered
+                                .then_some(iced::Background::Color(style::neutral_hover(p))),
+                            border: iced::Border {
+                                radius: iced::border::Radius::from(5.0),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }
+                    });
+                list_col = list_col.push(
+                    row![main_part, edit_btn, del_btn]
+                        .spacing(2)
+                        .align_y(Vertical::Center),
+                );
+            }
+            let menu_box = container(list_col)
+                .width(Length::Fill)
+                .padding(4)
+                .style(move |_| style::panel(p, p.main_bg, 6.0));
+            top_group = top_group.push(
+                row![space().width(34), menu_box]
+                    .spacing(10)
+                    .align_y(Vertical::Top),
+            );
+        }
+        if update_open {
+            let mut update_col = column![
+                row![
+                    text("Choose preset to update with current colors")
+                        .size(11.5)
+                        .color(p.muted)
+                        .width(Length::Fill),
+                    button(text("Cancel").size(11.5).color(p.muted))
+                        .padding([2, 6])
+                        .on_press(Message::TogglePresetUpdateMenu)
+                        .style(move |_, st| {
+                            let hovered = matches!(st, button::Status::Hovered);
+                            button::Style {
+                                background: hovered
+                                    .then_some(iced::Background::Color(style::neutral_hover(p))),
+                                border: iced::Border {
+                                    radius: iced::border::Radius::from(4.0),
+                                    ..Default::default()
+                                },
+                                text_color: p.text,
+                                ..Default::default()
+                            }
+                        }),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center),
+            ]
+            .spacing(4);
+            for preset in &state.gui_cfg.theme_presets {
+                let name_for_update = preset.name.clone();
+                let row_btn = button(
+                    row![
+                        text(preset.name.clone())
+                            .size(13)
+                            .color(p.text)
+                            .width(Length::Fill),
+                        preset_swatches(preset),
+                    ]
+                    .spacing(8)
+                    .align_y(Vertical::Center),
+                )
+                .width(Length::Fill)
+                .padding([6, 8])
+                .on_press(Message::UpdateThemePreset(name_for_update))
+                .style(move |_, st| {
+                    let hovered = matches!(st, button::Status::Hovered);
+                    button::Style {
+                        background: hovered
+                            .then_some(iced::Background::Color(style::neutral_hover(p))),
+                        border: iced::Border {
+                            radius: iced::border::Radius::from(5.0),
+                            ..Default::default()
+                        },
+                        text_color: p.text,
+                        ..Default::default()
+                    }
+                });
+                update_col = update_col.push(row_btn);
+            }
+            let update_box = container(update_col)
+                .width(Length::Fill)
+                .padding(6)
+                .style(move |_| style::panel(p, p.main_bg, 6.0));
+            top_group = top_group.push(
+                row![space().width(34), update_box]
+                    .spacing(10)
+                    .align_y(Vertical::Top),
+            );
+        }
+        let top_group = mouse_area(top_group)
+            .on_enter(Message::PresetMenuHover(true))
+            .on_exit(Message::PresetMenuHover(false));
+        presets_inner = presets_inner.push(
+            row![
+                container(text("Color presets").size(13).color(p.text))
+                    .width(190)
+                    .height(30)
+                    .align_y(Vertical::Center),
+                top_group,
+            ]
+            .spacing(10)
+            .align_y(Vertical::Top),
+        );
+    }
+    let can_save = !state.preset_name_input.trim().is_empty();
+    let save_btn = button(super::tint_svg(
+        &state.icons.save,
+        15.0,
+        if can_save { p.text } else { p.dim },
+    ))
+    .width(34)
+    .padding([7, 9])
+    .on_press_maybe(can_save.then_some(Message::SaveThemePreset))
+    .style(move |_, st| style::soft_button(p, can_save && matches!(st, button::Status::Hovered)));
+    let create_pill = container(
+        row![
+            text_input("Create new preset (Type Preset Name)", &state.preset_name_input)
+                .on_input(Message::PresetNameChanged)
+                .on_submit(Message::SaveThemePreset)
+                .padding([6, 4])
+                .size(13)
+                .width(Length::Fill)
+                .style(move |_, _| text_input::Style {
+                    background: iced::Background::Color(iced::Color::TRANSPARENT),
+                    border: iced::Border::default(),
+                    icon: p.muted,
+                    placeholder: p.dim,
+                    value: p.text,
+                    selection: p.maroon_highlight,
+                }),
+            row![
+                swatch_sq(bg_preview),
+                swatch_sq(surface_preview),
+                swatch_sq(accent_preview),
+            ]
+            .spacing(4),
+            space().width(12),
+        ]
+        .spacing(8)
+        .align_y(Vertical::Center),
+    )
+    .width(Length::Fill)
+    .padding([0, 10])
+    .style(move |_| iced::widget::container::Style {
+        background: Some(iced::Background::Color(p.main_bg)),
+        border: iced::Border {
+            color: p.border,
+            width: 1.0,
+            radius: iced::border::Radius::from(6.0),
+        },
+        ..Default::default()
+    });
+    let name_row = row![
+        if has_presets {
+            Element::from(space().width(190))
+        } else {
+            Element::from(text("Color presets").size(13).color(p.text).width(190))
+        },
+        save_btn,
+        create_pill,
+    ]
+    .spacing(10)
+    .align_y(Vertical::Center);
+    presets_inner = presets_inner.push(name_row);
+    presets_inner = presets_inner.push(row![
+        space().width(244),
+        text(super::copy::THEME_PRESETS_DESC).size(11).color(p.dim),
+    ]);
+    pers_items = pers_items.push(
+        container(presets_inner)
+            .width(Length::Fill)
+            .padding([12, 16])
+            .style(move |_| style::panel(p, p.tray_bg, 9.0)),
+    );
     pers_items = pers_items.push(setting_dropdown_row(
         p,
         "Appearance",
@@ -502,69 +925,6 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         Some(if s.light_mode { "Light" } else { "Dark" }),
         |chosen| Message::ToggleLightMode(chosen == "Light"),
     ));
-    let preset_names: Vec<String> = state
-        .gui_cfg
-        .theme_presets
-        .iter()
-        .map(|pr| pr.name.clone())
-        .collect();
-    let mut presets_inner = column![
-        row![
-            text("Color presets").size(13).color(p.text).width(190),
-            space().width(34),
-            text_input("Preset name...", &state.preset_name_input)
-                .on_input(Message::PresetNameChanged)
-                .on_submit(Message::SaveThemePreset)
-                .padding([6, 10])
-                .size(13)
-                .width(Length::Fill)
-                .style(move |_, st| style::search_input(p, st)),
-            button(text("Save").size(12).color(p.text))
-                .padding([6, 12])
-                .on_press_maybe(
-                    (!state.preset_name_input.trim().is_empty()).then_some(Message::SaveThemePreset),
-                )
-                .style(move |_, st| style::soft_button(p, matches!(st, button::Status::Hovered))),
-        ]
-        .spacing(10)
-        .align_y(Vertical::Center),
-        row![
-            space().width(244),
-            text(super::copy::THEME_PRESETS_DESC).size(11).color(p.dim),
-        ],
-    ]
-    .spacing(6);
-    if !preset_names.is_empty() {
-        let selected_name = state
-            .selected_preset
-            .clone()
-            .filter(|n| preset_names.contains(n));
-        let delete_target = selected_name.clone();
-        presets_inner = presets_inner.push(
-            row![
-                space().width(234),
-                pick_list(preset_names, selected_name, Message::ApplyThemePreset)
-                    .placeholder("Choose saved preset...")
-                    .padding([6, 10])
-                    .text_size(13)
-                    .width(Length::Fill)
-                    .style(move |_, st| style::dropdown_style(p, st))
-                    .menu_style(move |_| style::dropdown_menu_style(p)),
-                button(text("Delete").size(12).color(p.muted))
-                    .padding([6, 12])
-                    .on_press_maybe(delete_target.map(Message::DeleteThemePreset))
-                    .style(move |_, st| style::soft_button(p, matches!(st, button::Status::Hovered))),
-            ]
-            .spacing(10)
-            .align_y(Vertical::Center),
-        );
-    }
-    pers_items = pers_items.push(
-        container(presets_inner)
-            .width(Length::Fill)
-            .padding([12, 16])
-            .style(move |_| style::panel(p, p.tray_bg, 9.0)),
-    );
     pers_items = pers_items.push(setting_dropdown_row(
         p,
         "Pane borders",

@@ -678,6 +678,7 @@ pub(super) fn persist_settings(state: &mut AppState, reload_dirs: bool) -> Task<
     update_color_setting(&state.settings.bg_color, &mut state.gui_cfg.bg_color);
     update_color_setting(&state.settings.surface_color, &mut state.gui_cfg.surface_color);
     update_color_setting(&state.settings.accent_color, &mut state.gui_cfg.accent_color);
+    state.gui_cfg.active_preset = state.selected_preset.clone();
 
     if let Err(err) = config::save(&state.home, &state.cfg) {
         return push_err(state, format!("Settings error: {err}"));

@@ -230,12 +230,16 @@ fn subscription(state: &AppState) -> Subscription<Message> {
         Event::Mouse(mouse::Event::CursorMoved { position }) => {
             Some(Message::CursorMoved(position.x, position.y))
         }
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+            Some(Message::ClosePresetMenusIfOutside)
+        }
         Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
             Some(Message::StopDrag)
         }
         _ => None,
     });
 
+    let mut subs = vec![ticker, events];
     if state.console_window_dragging {
         // Only listen for window moves while dragging the detached console window to avoid
         // forcing full Iced view redraws on every pixel when dragging the main window.
@@ -259,10 +263,10 @@ fn subscription(state: &AppState) -> Subscription<Message> {
                 std::future::pending::<()>().await;
             })
         });
-        Subscription::batch([ticker, drag_poll, move_events, events])
-    } else {
-        Subscription::batch([ticker, events])
+        subs.push(drag_poll);
+        subs.push(move_events);
     }
+    Subscription::batch(subs)
 }
 
 fn boot(
@@ -361,12 +365,39 @@ fn boot(
 
     let start_daemon_running = !daemon::is_paused(&home);
     let real_home = home.clone();
+    let initial_preset = gui_cfg
+        .active_preset
+        .clone()
+        .filter(|n| gui_cfg.theme_presets.iter().any(|p| p.name == *n))
+        .or_else(|| {
+            gui_cfg
+                .theme_presets
+                .iter()
+                .find(|p| {
+                    update_settings::preset_colors_eq(
+                        p,
+                        gui_cfg.light_mode,
+                        &gui_cfg.bg_color,
+                        &gui_cfg.surface_color,
+                        &gui_cfg.accent_color,
+                    )
+                })
+                .map(|p| p.name.clone())
+        });
     let mut state = AppState {
         settings: SettingsForm::from_config(&home, &cfg, &gui_cfg),
         color_picker_target: None,
         color_picker_hsv: None,
         preset_name_input: String::new(),
-        selected_preset: None,
+        selected_preset: initial_preset,
+        preset_dropdown_open: false,
+        preset_update_open: false,
+        preset_menu_hovered: false,
+        editing_preset: None,
+        editing_preset_name: String::new(),
+        preset_rename_input_id: Id::unique(),
+        preset_undo: Vec::new(),
+        preset_redo: Vec::new(),
         color_wheel_handle,
         home,
         real_home,
@@ -764,6 +795,94 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(focus.load(std::sync::atomic::Ordering::Relaxed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preset_save_update_delete_support_undo_and_redo() {
+        let dir = std::env::temp_dir().join(format!("ypm_preset_undo_{}", std::process::id()));
+        let (mut state, _) = super::boot(
+            dir.clone(),
+            crate::config::Config::default(),
+            std::time::Instant::now(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+        state.page = super::NavPage::Settings;
+        state.settings.accent_color = "#112233".to_string();
+        state.preset_name_input = "Sample".to_string();
+        let _ = super::update::update(&mut state, super::Message::SaveThemePreset);
+        assert_eq!(state.gui_cfg.theme_presets.len(), 1);
+        assert_eq!(state.gui_cfg.theme_presets[0].accent_color, "#112233");
+
+        state.settings.accent_color = "#445566".to_string();
+        let _ = super::update::update(
+            &mut state,
+            super::Message::UpdateThemePreset("Sample".to_string()),
+        );
+        assert_eq!(state.gui_cfg.theme_presets[0].accent_color, "#445566");
+
+        let _ = super::update::update(
+            &mut state,
+            super::Message::DeleteThemePreset("Sample".to_string()),
+        );
+        assert!(state.gui_cfg.theme_presets.is_empty());
+
+        // Undo delete -> restores updated preset
+        let _ = super::update::update(&mut state, super::Message::VisualUndo);
+        assert_eq!(state.gui_cfg.theme_presets.len(), 1);
+        assert_eq!(state.gui_cfg.theme_presets[0].accent_color, "#445566");
+
+        // Undo update -> restores original saved preset
+        let _ = super::update::update(&mut state, super::Message::VisualUndo);
+        assert_eq!(state.gui_cfg.theme_presets[0].accent_color, "#112233");
+
+        // Redo update -> reapplies updated preset
+        let _ = super::update::update(&mut state, super::Message::VisualRedo);
+        assert_eq!(state.gui_cfg.theme_presets[0].accent_color, "#445566");
+
+        // Blank name does nothing, and duplicate names are rejected with an error log.
+        state.preset_name_input.clear();
+        let _ = super::update::update(&mut state, super::Message::SaveThemePreset);
+        assert_eq!(state.gui_cfg.theme_presets.len(), 1);
+        state.preset_name_input = "sample".to_string();
+        let _ = super::update::update(&mut state, super::Message::SaveThemePreset);
+        assert_eq!(state.gui_cfg.theme_presets.len(), 1);
+        assert!(
+            state
+                .logs
+                .last()
+                .is_some_and(|l| l.text.contains("already exists"))
+        );
+
+        // Save a second preset, then rename it and verify active_preset follows.
+        state.settings.accent_color = "#778899".to_string();
+        state.preset_name_input = "Slate".to_string();
+        let _ = super::update::update(&mut state, super::Message::SaveThemePreset);
+        assert_eq!(state.gui_cfg.theme_presets.len(), 2);
+        assert_eq!(state.gui_cfg.active_preset.as_deref(), Some("Slate"));
+
+        let _ = super::update::update(
+            &mut state,
+            super::Message::StartRenamePreset("Slate".to_string()),
+        );
+        let _ = super::update::update(
+            &mut state,
+            super::Message::PresetRenameChanged("Ocean".to_string()),
+        );
+        let _ = super::update::update(&mut state, super::Message::CommitRenamePreset);
+        assert_eq!(state.gui_cfg.theme_presets[1].name, "Ocean");
+        assert_eq!(state.gui_cfg.active_preset.as_deref(), Some("Ocean"));
+
+        // Clicking outside closes the dropdown only when cursor isn't over it.
+        let _ = super::update::update(&mut state, super::Message::TogglePresetDropdown);
+        assert!(state.preset_dropdown_open);
+        let _ = super::update::update(&mut state, super::Message::PresetMenuHover(true));
+        let _ = super::update::update(&mut state, super::Message::ClosePresetMenusIfOutside);
+        assert!(state.preset_dropdown_open);
+        let _ = super::update::update(&mut state, super::Message::PresetMenuHover(false));
+        let _ = super::update::update(&mut state, super::Message::ClosePresetMenusIfOutside);
+        assert!(!state.preset_dropdown_open);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

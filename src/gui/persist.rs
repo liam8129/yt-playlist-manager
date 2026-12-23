@@ -22,6 +22,7 @@ pub struct GuiConfig {
     pub bg_color: String,
     pub surface_color: String,
     pub accent_color: String,
+    pub active_preset: Option<String>,
     pub theme_presets: Vec<ThemePreset>,
 }
 
@@ -34,6 +35,7 @@ impl Default for GuiConfig {
             bg_color: String::new(),
             surface_color: String::new(),
             accent_color: String::new(),
+            active_preset: None,
             theme_presets: Vec::new(),
         }
     }
