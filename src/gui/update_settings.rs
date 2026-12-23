@@ -203,29 +203,66 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             state.preset_name_input = name;
             Task::none()
         }
+        Message::TogglePresetDropdown => {
+            state.preset_dropdown_open =
+                !state.preset_dropdown_open && !state.gui_cfg.theme_presets.is_empty();
+            if state.preset_dropdown_open {
+                state.preset_update_open = false;
+            } else {
+                state.editing_preset = None;
+                state.editing_preset_name.clear();
+            }
+            Task::none()
+        }
+        Message::TogglePresetUpdateMenu => {
+            state.preset_update_open =
+                !state.preset_update_open && !state.gui_cfg.theme_presets.is_empty();
+            if state.preset_update_open {
+                state.preset_dropdown_open = false;
+                state.editing_preset = None;
+                state.editing_preset_name.clear();
+            }
+            Task::none()
+        }
+        Message::PresetMenuHover(hovered) => {
+            state.preset_menu_hovered = hovered;
+            Task::none()
+        }
+        Message::ClosePresetMenusIfOutside => {
+            if !state.preset_dropdown_open && !state.preset_update_open {
+                return Task::none();
+            }
+            if !state.preset_menu_hovered || state.page != NavPage::Settings {
+                state.preset_dropdown_open = false;
+                state.preset_update_open = false;
+                state.editing_preset = None;
+                state.editing_preset_name.clear();
+            }
+            Task::none()
+        }
         Message::SaveThemePreset => {
             let name = state.preset_name_input.trim().to_string();
             if name.is_empty() {
                 return Task::none();
             }
-            let preset = super::persist::ThemePreset {
-                name: name.clone(),
-                light_mode: state.settings.light_mode,
-                bg_color: state.settings.bg_color.trim().to_string(),
-                surface_color: state.settings.surface_color.trim().to_string(),
-                accent_color: state.settings.accent_color.trim().to_string(),
-            };
-            if let Some(existing) = state
+            if state
                 .gui_cfg
                 .theme_presets
-                .iter_mut()
-                .find(|p| p.name.eq_ignore_ascii_case(&name))
+                .iter()
+                .any(|p| p.name.eq_ignore_ascii_case(&name))
             {
-                *existing = preset;
-            } else {
-                state.gui_cfg.theme_presets.push(preset);
+                return push_err(state, format!("Preset '{name}' already exists"));
             }
+            push_preset_undo(state);
+            state
+                .gui_cfg
+                .theme_presets
+                .push(current_theme_preset(state, name.clone()));
             state.selected_preset = Some(name.clone());
+            state.preset_dropdown_open = false;
+            state.preset_update_open = false;
+            state.editing_preset = None;
+            state.editing_preset_name.clear();
             state.preset_name_input.clear();
             let save_task = persist_settings(state, false);
             Task::batch([save_task, push_highlight(state, format!("Saved color preset '{name}'"))])
@@ -246,12 +283,93 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             state.settings.accent_color = preset.accent_color;
             state.color_picker_hsv = None;
             state.selected_preset = Some(preset.name);
+            state.preset_dropdown_open = false;
+            state.preset_update_open = false;
+            state.editing_preset = None;
+            state.editing_preset_name.clear();
             persist_settings(state, false)
         }
+        Message::UpdateThemePreset(name) => {
+            let Some(idx) = state
+                .gui_cfg
+                .theme_presets
+                .iter()
+                .position(|p| p.name == name)
+            else {
+                return Task::none();
+            };
+            push_preset_undo(state);
+            let kept_name = state.gui_cfg.theme_presets[idx].name.clone();
+            state.gui_cfg.theme_presets[idx] = current_theme_preset(state, kept_name.clone());
+            state.selected_preset = Some(kept_name.clone());
+            state.preset_update_open = false;
+            let save_task = persist_settings(state, false);
+            Task::batch([
+                save_task,
+                push_highlight(state, format!("Updated color preset '{kept_name}'")),
+            ])
+        }
+        Message::StartRenamePreset(name) => {
+            state.editing_preset = Some(name.clone());
+            state.editing_preset_name = name;
+            operation::focus(state.preset_rename_input_id.clone())
+        }
+        Message::PresetRenameChanged(v) => {
+            state.editing_preset_name = v;
+            Task::none()
+        }
+        Message::CommitRenamePreset => {
+            let Some(old_name) = state.editing_preset.take() else {
+                return Task::none();
+            };
+            let new_name = state.editing_preset_name.trim().to_string();
+            state.editing_preset_name.clear();
+            if new_name.is_empty() || new_name == old_name {
+                return Task::none();
+            }
+            let duplicate = state
+                .gui_cfg
+                .theme_presets
+                .iter()
+                .any(|p| p.name != old_name && p.name.eq_ignore_ascii_case(&new_name));
+            if duplicate {
+                return push_err(state, format!("Preset '{new_name}' already exists"));
+            }
+            let Some(idx) = state
+                .gui_cfg
+                .theme_presets
+                .iter()
+                .position(|p| p.name == old_name)
+            else {
+                return Task::none();
+            };
+            push_preset_undo(state);
+            state.gui_cfg.theme_presets[idx].name = new_name.clone();
+            if state.selected_preset.as_deref() == Some(old_name.as_str()) {
+                state.selected_preset = Some(new_name.clone());
+            }
+            let save_task = persist_settings(state, false);
+            Task::batch([
+                save_task,
+                push_highlight(state, format!("Renamed preset '{old_name}' to '{new_name}'")),
+            ])
+        }
         Message::DeleteThemePreset(name) => {
+            if !state.gui_cfg.theme_presets.iter().any(|p| p.name == name) {
+                return Task::none();
+            }
+            push_preset_undo(state);
             state.gui_cfg.theme_presets.retain(|p| p.name != name);
             if state.selected_preset.as_deref() == Some(name.as_str()) {
                 state.selected_preset = None;
+            }
+            if state.editing_preset.as_deref() == Some(name.as_str()) {
+                state.editing_preset = None;
+                state.editing_preset_name.clear();
+            }
+            if state.gui_cfg.theme_presets.is_empty() {
+                state.preset_dropdown_open = false;
+                state.preset_update_open = false;
             }
             persist_settings(state, false)
         }
@@ -440,4 +558,79 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
         Message::Ignore => Task::none(),
         _ => unreachable!("routed by update.rs"),
     }
+}
+
+pub(super) fn preset_colors_eq(
+    preset: &super::persist::ThemePreset,
+    light_mode: bool,
+    bg_color: &str,
+    surface_color: &str,
+    accent_color: &str,
+) -> bool {
+    let pb = style::palette(preset.light_mode);
+    let cb = style::palette(light_mode);
+    let p_bg = style::parse_hex_color(&preset.bg_color).unwrap_or(pb.main_bg);
+    let p_sf = style::parse_hex_color(&preset.surface_color).unwrap_or(pb.tray_bg);
+    let p_ac = style::parse_hex_color(&preset.accent_color).unwrap_or(pb.maroon);
+    let c_bg = style::parse_hex_color(bg_color).unwrap_or(cb.main_bg);
+    let c_sf = style::parse_hex_color(surface_color).unwrap_or(cb.tray_bg);
+    let c_ac = style::parse_hex_color(accent_color).unwrap_or(cb.maroon);
+    let same = |a: iced::Color, b: iced::Color| {
+        (a.r - b.r).abs() < 0.002 && (a.g - b.g).abs() < 0.002 && (a.b - b.b).abs() < 0.002
+    };
+    preset.light_mode == light_mode && same(p_bg, c_bg) && same(p_sf, c_sf) && same(p_ac, c_ac)
+}
+
+fn current_theme_preset(state: &AppState, name: String) -> super::persist::ThemePreset {
+    super::persist::ThemePreset {
+        name,
+        light_mode: state.settings.light_mode,
+        bg_color: state.settings.bg_color.trim().to_string(),
+        surface_color: state.settings.surface_color.trim().to_string(),
+        accent_color: state.settings.accent_color.trim().to_string(),
+    }
+}
+
+fn push_preset_undo(state: &mut AppState) {
+    if state.preset_undo.len() >= 50 {
+        state.preset_undo.remove(0);
+    }
+    state
+        .preset_undo
+        .push((state.gui_cfg.theme_presets.clone(), state.selected_preset.clone()));
+    state.preset_redo.clear();
+}
+
+pub(super) fn apply_preset_history(state: &mut AppState, redo: bool) -> Task<Message> {
+    let popped = if redo {
+        state.preset_redo.pop()
+    } else {
+        state.preset_undo.pop()
+    };
+    let Some((presets, selected)) = popped else {
+        return Task::none();
+    };
+    let cur = (
+        state.gui_cfg.theme_presets.clone(),
+        state.selected_preset.clone(),
+    );
+    if redo {
+        state.preset_undo.push(cur);
+    } else {
+        state.preset_redo.push(cur);
+    }
+    state.gui_cfg.theme_presets = presets;
+    state.selected_preset =
+        selected.filter(|n| state.gui_cfg.theme_presets.iter().any(|p| p.name == *n));
+    if state.gui_cfg.theme_presets.is_empty() {
+        state.preset_dropdown_open = false;
+        state.preset_update_open = false;
+    }
+    let save_task = persist_settings(state, false);
+    let msg = if redo {
+        "Redid color preset change"
+    } else {
+        "Undid color preset change"
+    };
+    Task::batch([save_task, push_highlight(state, msg.to_string())])
 }

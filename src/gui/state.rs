@@ -266,6 +266,9 @@ pub struct Icons {
     pub cloud_download: svg::Handle,
     pub customization: svg::Handle,
     pub keybinds: svg::Handle,
+    pub save: svg::Handle,
+    pub update: svg::Handle,
+    pub edit: svg::Handle,
 }
 
 impl Icons {
@@ -317,6 +320,9 @@ impl Icons {
             cloud_download: svg::Handle::from_memory(include_bytes!("../../assets/cloud-download-icon.svg").as_slice()),
             customization: svg::Handle::from_memory(include_bytes!("../../assets/customization-icon.svg").as_slice()),
             keybinds: svg::Handle::from_memory(include_bytes!("../../assets/keybinds-icon.svg").as_slice()),
+            save: svg::Handle::from_memory(include_bytes!("../../assets/save-icon.svg").as_slice()),
+            update: svg::Handle::from_memory(include_bytes!("../../assets/update-icon.svg").as_slice()),
+            edit: svg::Handle::from_memory(include_bytes!("../../assets/edit-icon.svg").as_slice()),
         }
     }
 }
@@ -408,6 +414,14 @@ pub struct AppState {
     pub color_picker_hsv: Option<(f32, f32, f32)>,
     pub preset_name_input: String,
     pub selected_preset: Option<String>,
+    pub preset_dropdown_open: bool,
+    pub preset_update_open: bool,
+    pub preset_menu_hovered: bool,
+    pub editing_preset: Option<String>,
+    pub editing_preset_name: String,
+    pub preset_rename_input_id: Id,
+    pub preset_undo: Vec<(Vec<persist::ThemePreset>, Option<String>)>,
+    pub preset_redo: Vec<(Vec<persist::ThemePreset>, Option<String>)>,
     pub color_wheel_handle: image::Handle,
     pub busy: bool,
     pub picking_file: bool,
@@ -581,8 +595,16 @@ pub enum Message {
     ColorBrightnessChanged(ColorTarget, f32),
     ResetGuiColors,
     PresetNameChanged(String),
+    TogglePresetDropdown,
+    TogglePresetUpdateMenu,
+    PresetMenuHover(bool),
+    ClosePresetMenusIfOutside,
     SaveThemePreset,
     ApplyThemePreset(String),
+    UpdateThemePreset(String),
+    StartRenamePreset(String),
+    PresetRenameChanged(String),
+    CommitRenamePreset,
     DeleteThemePreset(String),
     EditConcurrency(usize),
     InstallRequiredDeps,

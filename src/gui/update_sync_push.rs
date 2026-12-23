@@ -300,7 +300,9 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             Task::none()
         }
         Message::VisualUndo => {
-            if state.page == NavPage::PlaylistDetail
+            if state.page == NavPage::Settings {
+                super::update_settings::apply_preset_history(state, false)
+            } else if state.page == NavPage::PlaylistDetail
                 && state.mode == ViewMode::Visual
                 && state.push_modal.is_none()
             {
@@ -310,7 +312,9 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             }
         }
         Message::VisualRedo => {
-            if state.page == NavPage::PlaylistDetail
+            if state.page == NavPage::Settings {
+                super::update_settings::apply_preset_history(state, true)
+            } else if state.page == NavPage::PlaylistDetail
                 && state.mode == ViewMode::Visual
                 && state.push_modal.is_none()
             {
