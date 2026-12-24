@@ -345,8 +345,15 @@ pub fn pane_bg(bg: Color) -> container::Style {
 }
 
 pub fn divider_rule(p: Palette) -> rule::Style {
+    // Opaque blend over `main_bg` so every pane line reads the same shade regardless of background.
+    let a = p.border.a;
+    let color = Color::from_rgb(
+        p.main_bg.r + (p.border.r - p.main_bg.r) * a,
+        p.main_bg.g + (p.border.g - p.main_bg.g) * a,
+        p.main_bg.b + (p.border.b - p.main_bg.b) * a,
+    );
     rule::Style {
-        color: p.border,
+        color,
         radius: Radius::from(0.0),
         fill_mode: rule::FillMode::Full,
         snap: true,
@@ -422,6 +429,22 @@ pub fn chrome_bg(p: Palette) -> Color {
         p.main_bg.g + (p.tray_bg.g - p.main_bg.g) * t,
         p.main_bg.b + (p.tray_bg.b - p.main_bg.b) * t,
     )
+}
+
+pub fn sidebar_bg(p: Palette) -> Color {
+    // Subtle 20% tint from tray_bg, then dimmed so the rail stays clearly distinct from main_bg and chrome_bg.
+    let t = 0.20;
+    let mix = |a: f32, b: f32| a + (b - a) * t;
+    let (r, g, b) = (
+        mix(p.main_bg.r, p.tray_bg.r),
+        mix(p.main_bg.g, p.tray_bg.g),
+        mix(p.main_bg.b, p.tray_bg.b),
+    );
+    if color_luminance(p.main_bg) > 0.42 {
+        Color::from_rgb((r - 0.05).max(0.0), (g - 0.05).max(0.0), (b - 0.05).max(0.0))
+    } else {
+        Color::from_rgb(r * 0.56, g * 0.56, b * 0.56)
+    }
 }
 
 pub fn segment_button(p: Palette, active: bool, hovered: bool) -> button::Style {
@@ -776,6 +799,11 @@ mod tests {
         assert!((p.tray_bg.g - 36.0 / 255.0).abs() < 0.01);
         assert!((p.maroon.b - 170.0 / 255.0).abs() < 0.01);
         assert!(p.accent_text.b > 0.85 && p.accent_text.r < p.accent_text.b);
+        assert!(color_luminance(sidebar_bg(p)) < color_luminance(p.main_bg));
+        assert!(color_luminance(sidebar_bg(p)) < color_luminance(chrome_bg(p)));
+        let lp = theme_palette(true, "", "", "");
+        assert!(color_luminance(sidebar_bg(lp)) < color_luminance(lp.main_bg));
+        assert!(color_luminance(sidebar_bg(lp)) < color_luminance(chrome_bg(lp)));
 
         let c = hsv_to_rgb(210.0, 0.75, 0.8);
         let (h, s, v) = rgb_to_hsv(c);

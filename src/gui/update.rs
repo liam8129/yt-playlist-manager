@@ -19,6 +19,7 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::ConfirmDeletePlaylist
         | Message::SelectSection(..)
         | Message::SelectStatusFilter(..)
+        | Message::TogglePlaylistSettings
         | Message::NavBack
         | Message::NavForward
         | Message::FocusSearch
@@ -65,7 +66,15 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::AiOrganizeNotice
         | Message::PickPlaylistFile
         | Message::PlaylistFilePicked(..)
+        | Message::PickPlaylistDownloadsDir
+        | Message::PlaylistDownloadsDirPicked(..)
+        | Message::EditPlaylistDownloadsDir(..)
+        | Message::EditPlaylistMdFile(..)
+        | Message::ResetPlaylistDownloadsDir
+        | Message::ResetPlaylistMdFile
+        | Message::TogglePlaylistReadOnly(..)
         | Message::OpenPath(..)
+        | Message::OpenConfigFile
         | Message::OpenToolPath(..)
         | Message::OpenSectionM3u8(..)
         | Message::ToggleSections

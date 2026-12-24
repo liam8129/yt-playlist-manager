@@ -104,13 +104,26 @@ pub(super) fn load_workspace_data(
     let mut manifest = cache::load_manifest(home);
     let downloads_root = config::resolve_path(home, &cfg.downloads_dir);
     let mut downloaded_ids = HashSet::new();
+    let mut known_rels = HashSet::new();
     for (id, rel) in &manifest.tracks {
         if downloads_root.join(rel).is_file() {
             downloaded_ids.insert(id.clone());
+            known_rels.insert(rel.replace('\\', "/"));
         }
     }
-    // Also scan downloads_root on disk so partially completed syncs still register all finished files.
-    let scanned = sync::scan_downloaded_files(&downloads_root);
+    // Only probe untracked audio files on disk so already-manifested tracks aren't re-read every boot.
+    let mut scanned = sync::scan_downloaded_files(&downloads_root, &known_rels);
+    for pl in &cfg.playlists {
+        if !pl.downloads_dir.trim().is_empty() {
+            let custom_dir = config::resolve_playlist_downloads_dir(home, cfg, pl);
+            if custom_dir.is_dir() && custom_dir != downloads_root {
+                for (id, rel) in sync::scan_downloaded_files(&custom_dir, &known_rels) {
+                    let abs = custom_dir.join(&rel).to_string_lossy().replace('\\', "/");
+                    scanned.entry(id).or_insert(abs);
+                }
+            }
+        }
+    }
     let mut manifest_dirty = false;
     for (id, rel) in scanned {
         downloaded_ids.insert(id.clone());

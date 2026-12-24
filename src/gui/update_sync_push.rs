@@ -228,12 +228,131 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                 spawn_cached_thumbs_decode(state),
             ])
         }
+        Message::PickPlaylistDownloadsDir => {
+            if state.picking_file {
+                return Task::none();
+            }
+            let pl_idx = state.active_pl;
+            let Some(pl) = state.playlists.get(pl_idx) else {
+                return Task::none();
+            };
+            state.picking_file = true;
+            let title = format!("Choose downloads folder for {}", pl.name);
+            let scroll = push_log(
+                state,
+                format!("Choose the downloads folder for '{}' in File Explorer...", pl.name),
+            );
+            let work = bg_task(
+                move || tools::pick_folder(&title),
+                move |picked| Message::PlaylistDownloadsDirPicked(pl_idx, picked),
+            );
+            Task::batch([scroll, work])
+        }
+        Message::PlaylistDownloadsDirPicked(pl_idx, maybe_path) => {
+            state.picking_file = false;
+            let Some(chosen) = maybe_path else {
+                return Task::none();
+            };
+            if let Some(cfg_pl) = state.cfg.playlists.get_mut(pl_idx) {
+                cfg_pl.downloads_dir = chosen.display().to_string();
+            }
+            if let Err(err) = config::save(&state.home, &state.cfg) {
+                return push_err(state, format!("Failed saving config.toml: {err}"));
+            }
+            reload_all(state);
+            push_highlight(
+                state,
+                format!("Updated downloads folder: {}", chosen.display()),
+            )
+        }
+        Message::EditPlaylistDownloadsDir(val) => {
+            let pl_idx = state.active_pl;
+            if let Some(cfg_pl) = state.cfg.playlists.get_mut(pl_idx) {
+                cfg_pl.downloads_dir = val.trim().trim_matches('"').to_string();
+            } else {
+                return Task::none();
+            }
+            if let Err(err) = config::save(&state.home, &state.cfg) {
+                return push_err(state, format!("Failed saving config.toml: {err}"));
+            }
+            Task::none()
+        }
+        Message::EditPlaylistMdFile(val) => {
+            let pl_idx = state.active_pl;
+            if let Some(cfg_pl) = state.cfg.playlists.get_mut(pl_idx) {
+                cfg_pl.md_file = val.trim().trim_matches('"').to_string();
+            } else {
+                return Task::none();
+            }
+            if let Err(err) = config::save(&state.home, &state.cfg) {
+                return push_err(state, format!("Failed saving config.toml: {err}"));
+            }
+            reload_all(state);
+            sync_raw_editor_if_visible(state);
+            Task::none()
+        }
+        Message::ResetPlaylistDownloadsDir => {
+            let pl_idx = state.active_pl;
+            if let Some(cfg_pl) = state.cfg.playlists.get_mut(pl_idx) {
+                cfg_pl.downloads_dir.clear();
+            } else {
+                return Task::none();
+            }
+            if let Err(err) = config::save(&state.home, &state.cfg) {
+                return push_err(state, format!("Failed saving config.toml: {err}"));
+            }
+            reload_all(state);
+            push_highlight(state, "Reset playlist downloads folder to global default".to_string())
+        }
+        Message::ResetPlaylistMdFile => {
+            let pl_idx = state.active_pl;
+            if let Some(cfg_pl) = state.cfg.playlists.get_mut(pl_idx) {
+                cfg_pl.md_file.clear();
+            } else {
+                return Task::none();
+            }
+            if let Err(err) = config::save(&state.home, &state.cfg) {
+                return push_err(state, format!("Failed saving config.toml: {err}"));
+            }
+            reload_all(state);
+            sync_raw_editor_if_visible(state);
+            push_highlight(state, "Reset playlist .md file path to global default".to_string())
+        }
+        Message::TogglePlaylistReadOnly(val) => {
+            let pl_idx = state.active_pl;
+            let Some(cfg_pl) = state.cfg.playlists.get_mut(pl_idx) else {
+                return Task::none();
+            };
+            cfg_pl.read_only = val;
+            let name = cfg_pl.name.clone();
+            if val {
+                state.push_modal = None;
+            }
+            if let Err(err) = config::save(&state.home, &state.cfg) {
+                return push_err(state, format!("Failed saving config.toml: {err}"));
+            }
+            push_highlight(
+                state,
+                format!(
+                    "Read-only mode {} for '{name}'",
+                    if val { "enabled" } else { "disabled" }
+                ),
+            )
+        }
         Message::OpenPath(path) => {
             let resolved = config::resolve_path(&state.home, &path);
             let _ = fs::create_dir_all(&resolved);
             tools::reveal_in_explorer(&resolved);
             let shown = resolved.display().to_string();
             push_log(state, format!("Opened folder: {shown}"))
+        }
+        Message::OpenConfigFile => {
+            let cfg_path = state.home.join("config.toml");
+            if !cfg_path.is_file() {
+                let _ = config::save(&state.home, &state.cfg);
+            }
+            tools::reveal_in_explorer(&cfg_path);
+            push_log(state, format!("Opened config file: {}", cfg_path.display()))
         }
         Message::OpenToolPath(configured) => {
             let target = tools::find_binary(&state.home, &configured)
@@ -250,7 +369,12 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                 return Task::none();
             };
             let downloads_root = config::resolve_path(&state.home, &state.cfg.downloads_dir);
-            let playlist_dl_dir = downloads_root.join(config::sanitize_name(&pl.name));
+            let playlist_dl_dir = state
+                .cfg
+                .playlists
+                .get(state.active_pl)
+                .map(|cfg_pl| config::resolve_playlist_downloads_dir(&state.home, &state.cfg, cfg_pl))
+                .unwrap_or_else(|| downloads_root.join(config::sanitize_name(&pl.name)));
             let m3u8_path =
                 markdown::section_m3u8_path(&playlist_dl_dir, &pl.doc.title, &sec_name);
             if !m3u8_path.is_file() {
@@ -324,6 +448,16 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             }
         }
         Message::OpenPushModal => {
+            state.pl_settings_open = false;
+            if state
+                .cfg
+                .playlists
+                .get(state.active_pl)
+                .is_some_and(|c| c.read_only)
+            {
+                state.push_modal = None;
+                return Task::none();
+            }
             if state.push_modal.is_some() {
                 state.push_modal = None;
                 return Task::none();
@@ -423,6 +557,17 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             let Some(target) = state.playlists.get(state.active_pl).map(|p| p.name.clone()) else {
                 return Task::none();
             };
+            if state
+                .cfg
+                .playlists
+                .get(state.active_pl)
+                .is_some_and(|c| c.read_only)
+            {
+                return push_err(
+                    state,
+                    format!("Playlist '{target}' is read-only (push disabled)."),
+                );
+            }
             state.push_executing = true;
             state.push_progress = Some(format!("Starting push for '{target}'..."));
             let (tx, rx) = mpsc::channel();

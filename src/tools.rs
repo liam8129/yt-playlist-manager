@@ -284,6 +284,67 @@ mod win_dialog {
     unsafe extern "system" {
         fn CoInitializeEx(pv_reserved: *mut core::ffi::c_void, dw_co_init: u32) -> i32;
         fn CoUninitialize();
+        fn CoTaskMemFree(pv: *mut core::ffi::c_void);
+    }
+
+    #[repr(C)]
+    struct BrowseInfoW {
+        hwnd_owner: isize,
+        pidl_root: *const core::ffi::c_void,
+        psz_display_name: *mut u16,
+        lpsz_title: *const u16,
+        ul_flags: u32,
+        lpfn: usize,
+        l_param: isize,
+        i_image: i32,
+    }
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHBrowseForFolderW(lpbi: *mut BrowseInfoW) -> *mut core::ffi::c_void;
+        fn SHGetPathFromIDListW(pidl: *const core::ffi::c_void, psz_path: *mut u16) -> i32;
+    }
+
+    const BIF_RETURNONLYFSDIRS: u32 = 0x0001;
+    const BIF_NEWDIALOGSTYLE: u32 = 0x0040;
+
+    pub fn pick_folder(title: &str) -> Option<PathBuf> {
+        let title_w = to_wide_nul(OsStr::new(title));
+        let mut display_buf = vec![0u16; 260];
+        let mut path_buf = vec![0u16; 4096];
+
+        // Safety: pointers reference live Rust buffers for the duration of the Win32 call,
+        // and any returned PIDL is freed via `CoTaskMemFree`.
+        unsafe {
+            let hr = CoInitializeEx(core::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+            let mut bi = BrowseInfoW {
+                hwnd_owner: 0,
+                pidl_root: core::ptr::null(),
+                psz_display_name: display_buf.as_mut_ptr(),
+                lpsz_title: title_w.as_ptr(),
+                ul_flags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+                lpfn: 0,
+                l_param: 0,
+                i_image: 0,
+            };
+            let pidl = SHBrowseForFolderW(&mut bi);
+            let ok = !pidl.is_null() && SHGetPathFromIDListW(pidl, path_buf.as_mut_ptr()) != 0;
+            if !pidl.is_null() {
+                CoTaskMemFree(pidl);
+            }
+            if hr >= 0 {
+                CoUninitialize();
+            }
+            if !ok {
+                return None;
+            }
+        }
+
+        let len = path_buf.iter().position(|&c| c == 0).unwrap_or(path_buf.len());
+        if len == 0 {
+            return None;
+        }
+        Some(PathBuf::from(OsString::from_wide(&path_buf[..len])))
     }
 
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
@@ -395,6 +456,50 @@ pub fn pick_markdown_file(initial_dir: Option<&Path>, title: &str) -> Option<Pat
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = (initial_dir, title);
+        None
+    }
+}
+
+/// Opens a native folder picker dialog so the user can choose a directory.
+pub fn pick_folder(title: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        return win_dialog::pick_folder(title);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("osascript")
+            .arg("-e")
+            .arg(format!(
+                "POSIX path of (choose folder with prompt \"{}\")",
+                title.replace('"', "\\\"")
+            ))
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return (!chosen.is_empty()).then(|| PathBuf::from(chosen));
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let out = Command::new("zenity")
+            .args(["--file-selection", "--directory", "--title", title])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return (!chosen.is_empty()).then(|| PathBuf::from(chosen));
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = title;
         None
     }
 }

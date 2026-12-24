@@ -347,8 +347,14 @@ fn boot(
     let load_work = bg_task(
         move || {
             let discovered = sync::discover_folder_playlists(&boot_home, &mut boot_cfg);
-            let (playlists, downloaded_ids) = load_workspace_data(&boot_home, &boot_cfg);
-            let report = tools::inspect_tools(&boot_home, &boot_cfg);
+            let ((playlists, downloaded_ids), report) = std::thread::scope(|s| {
+                let tools_handle = s.spawn(|| tools::inspect_tools(&boot_home, &boot_cfg));
+                let ws = load_workspace_data(&boot_home, &boot_cfg);
+                let report = tools_handle
+                    .join()
+                    .unwrap_or_else(|_| tools::inspect_tools(&boot_home, &boot_cfg));
+                (ws, report)
+            });
             BootPayload {
                 cfg_playlists: boot_cfg.playlists,
                 discovered,
@@ -403,6 +409,7 @@ fn boot(
         real_home,
         dev_sandbox: false,
         dev_break_innertube: false,
+        dev_old_sidebar: false,
         next_sync_at: Instant::now() + Duration::from_secs(interval_mins * 60),
         next_ytdlp_check_at: Instant::now() + tools::YTDLP_UPDATE_INTERVAL,
         cfg,
@@ -531,6 +538,8 @@ fn boot(
         console_snap_hover: false,
         sections_open: saved.sections_open,
         tools_open: saved.tools_open,
+        pl_settings_open: false,
+        pl_settings_scroll_id: Id::unique(),
         logs: init_logs,
         console_editor: text_editor::Content::with_text(&init_console_text),
         console_input: String::new(),
@@ -763,7 +772,7 @@ mod tests {
         let st_add: Vec<_> = st_after.iter().filter(|(p, t)| sb_map.get(p) != Some(t)).collect();
 
         let _ = std::fs::remove_dir_all(&dir);
-        let console_removed: Vec<_> = removed.iter().filter(|(p, _)| p.starts_with("root/0/0/2/3")).collect();
+        let console_removed: Vec<_> = removed.iter().filter(|(p, _)| p.starts_with("root/0/0/2/2/3")).collect();
         assert!(console_removed.is_empty(), "opening Push destroyed console nodes: {console_removed:?}");
         assert!(st_rem.is_empty() && st_add.is_empty(), "toggling borders changed stateful nodes: rem={st_rem:?} add={st_add:?}");
     }

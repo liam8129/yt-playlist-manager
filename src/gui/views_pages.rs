@@ -1778,3 +1778,153 @@ fn dep_status_row<'a>(
     .align_y(Vertical::Center)
     .into()
 }
+
+pub(super) fn view_playlist_settings_panel<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    pl: &'a super::LoadedPlaylist,
+) -> Element<'a, Message> {
+    let cfg_pl = state.cfg.playlists.get(state.active_pl);
+    let read_only = cfg_pl.is_some_and(|c| c.read_only);
+    let has_custom_dl = cfg_pl.is_some_and(|c| !c.downloads_dir.trim().is_empty());
+    let has_custom_md = cfg_pl.is_some_and(|c| !c.md_file.trim().is_empty());
+    let md_display = pl.md_path.display().to_string();
+    let dl_display = cfg_pl
+        .map(|c| crate::config::resolve_playlist_downloads_dir(&state.home, &state.cfg, c))
+        .unwrap_or_else(|| {
+            crate::config::resolve_path(&state.home, &state.cfg.downloads_dir)
+                .join(crate::config::sanitize_name(&pl.name))
+        })
+        .display()
+        .to_string();
+
+    let mut form = Column::new().spacing(16).padding(Padding {
+        top: 6.0,
+        right: 12.0,
+        bottom: 14.0,
+        left: 0.0,
+    });
+
+    form = form.push(settings_section_card(
+        p,
+        "Sync & Push",
+        column![setting_dropdown_row(
+            p,
+            "Read-only mode",
+            super::copy::PL_READ_ONLY_DESC,
+            &["Disabled", "Enabled"],
+            Some(if read_only { "Enabled" } else { "Disabled" }),
+            |chosen| Message::TogglePlaylistReadOnly(chosen == "Enabled"),
+        )]
+        .spacing(8),
+    ));
+
+    let path_card = |label: &'static str,
+                     desc: &'static str,
+                     val: String,
+                     pick_msg: Message,
+                     reset_msg: Option<Message>,
+                     on_edit: fn(String) -> Message| {
+        let icon_btn = button(super::tint_svg(&state.icons.folder, 15.0, p.text))
+            .width(34)
+            .padding([7, 9])
+            .on_press(pick_msg)
+            .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered)));
+        let mut input_row = row![
+            text(label).size(13).color(p.text).width(190),
+            icon_btn,
+            text_input("", &val)
+                .on_input(on_edit)
+                .padding([6, 10])
+                .size(13)
+                .width(Length::Fill)
+                .style(move |_, s| style::search_input(p, s)),
+        ]
+        .spacing(10)
+        .align_y(Vertical::Center);
+        if let Some(rm) = reset_msg {
+            input_row = input_row.push(
+                button(text("Reset").size(11.5).color(p.muted))
+                    .padding([5, 10])
+                    .on_press(rm)
+                    .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+            );
+        }
+        container(
+            column![
+                input_row,
+                row![space().width(244), text(desc).size(11).color(p.dim)],
+            ]
+            .spacing(4),
+        )
+        .width(Length::Fill)
+        .padding([12, 16])
+        .style(move |_| style::panel(p, p.tray_bg, 9.0))
+    };
+    form = form.push(settings_section_card(
+        p,
+        "Files",
+        column![
+            path_card(
+                "Downloads folder",
+                super::copy::PL_DOWNLOADS_DIR_DESC,
+                dl_display,
+                Message::PickPlaylistDownloadsDir,
+                has_custom_dl.then_some(Message::ResetPlaylistDownloadsDir),
+                Message::EditPlaylistDownloadsDir,
+            ),
+            path_card(
+                "Markdown file",
+                super::copy::PL_MD_FILE_DESC,
+                md_display,
+                Message::PickPlaylistFile,
+                has_custom_md.then_some(Message::ResetPlaylistMdFile),
+                Message::EditPlaylistMdFile,
+            ),
+        ]
+        .spacing(8),
+    ));
+
+    let close_btn = button(super::tint_svg(&state.icons.x, 14.0, p.muted))
+        .padding([6, 8])
+        .on_press(Message::CancelInteractive)
+        .style(move |_, st| style::soft_button(p, matches!(st, button::Status::Hovered)));
+
+    let open_cfg_btn = button(
+        row![
+            super::tint_svg(&state.icons.folder, 13.0, p.muted),
+            text("Open config.toml").size(12).color(p.muted),
+        ]
+        .spacing(6)
+        .align_y(Vertical::Center),
+    )
+    .padding([2, 0])
+    .on_press(Message::OpenConfigFile)
+    .style(move |_, s| style::flat_link_button(p, matches!(s, button::Status::Hovered)));
+
+    column![
+        row![
+            column![
+                text("Playlist Settings")
+                    .size(20)
+                    .font(style::bold_font())
+                    .color(p.text),
+                open_cfg_btn,
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            close_btn,
+        ]
+        .align_y(Vertical::Top),
+        scrollable(form)
+            .id(state.pl_settings_scroll_id.clone())
+            .height(Length::Fill)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new().width(6).scroller_width(6),
+            ))
+            .style(move |t, s| style::clean_scrollbar(p, t, s)),
+    ]
+    .spacing(10)
+    .height(Length::Fill)
+    .into()
+}
