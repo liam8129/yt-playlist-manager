@@ -38,6 +38,10 @@ pub struct PlaylistConfig {
     #[serde(default)]
     pub md_file: String,
     #[serde(default)]
+    pub downloads_dir: String,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
     pub number_files: bool,
 }
 
@@ -157,6 +161,19 @@ pub fn resolve_playlist_md_path(home: &Path, cfg: &Config, pl: &PlaylistConfig) 
     dir.join(format!("{}.md", sanitize_name(&pl.name)))
 }
 
+/// Uses `pl.downloads_dir` if configured, otherwise `<downloads_dir>/<safe_name>`.
+pub fn resolve_playlist_downloads_dir(
+    home: &Path,
+    cfg: &Config,
+    pl: &PlaylistConfig,
+) -> PathBuf {
+    let custom = pl.downloads_dir.trim();
+    if !custom.is_empty() {
+        return resolve_path(home, Path::new(custom));
+    }
+    resolve_path(home, &cfg.downloads_dir).join(sanitize_name(&pl.name))
+}
+
 /// Finds a playlist by exact case-insensitive name, or unique/first prefix match.
 pub fn find_playlist<'a>(cfg: &'a Config, target: &str) -> Option<&'a PlaylistConfig> {
     if let Some(exact) = cfg
@@ -212,6 +229,8 @@ mod tests {
             name: "Sample Playlist".to_string(),
             url: "https://example.com/playlist?list=TEST_01".to_string(),
             md_file: String::new(),
+            downloads_dir: String::new(),
+            read_only: false,
             number_files: true,
         });
         save(&dir, &cfg).expect("save should succeed");
@@ -234,8 +253,20 @@ mod tests {
             name: "Sample Mix".to_string(),
             url: "https://example.com/playlist?list=TEST_01".to_string(),
             md_file: "Sample Mix.md".to_string(),
+            downloads_dir: String::new(),
+            read_only: false,
             number_files: false,
         };
+        assert_eq!(
+            resolve_playlist_downloads_dir(home, &Config::default(), &bare),
+            home.join("downloads").join("Sample Mix")
+        );
+        let mut custom = bare.clone();
+        custom.downloads_dir = "custom_dl".to_string();
+        assert_eq!(
+            resolve_playlist_downloads_dir(home, &Config::default(), &custom),
+            home.join("custom_dl")
+        );
         assert_eq!(
             resolve_playlist_md_path(home, &cfg, &bare),
             home.join("playlists").join("Sample Mix.md")

@@ -7,8 +7,16 @@ pub const COOKIE_BROWSER_DESC: &str =
     "Uses unauthenticated access first, switching to Firefox when installed.";
 
 // Settings: Paths & Tools
-pub const DOWNLOADS_DIR_DESC: &str = "Where downloaded audio files and .m3u8 playlists are saved.";
-pub const PLAYLISTS_DIR_DESC: &str = "Default folder for Markdown playlist files.";
+pub const DOWNLOADS_DIR_DESC: &str =
+    "Default folder for audio files and .m3u8 playlists. Playlists with a custom downloads folder ignore this.";
+pub const PLAYLISTS_DIR_DESC: &str =
+    "Default folder for Markdown playlist files. Playlists with a custom .md path ignore this.";
+pub const PL_READ_ONLY_DESC: &str =
+    "Only download new tracks from YouTube; blocks pushing local changes back.";
+pub const PL_DOWNLOADS_DIR_DESC: &str =
+    "Custom downloads folder for this playlist. Leave default to follow Global Settings.";
+pub const PL_MD_FILE_DESC: &str =
+    "Custom .md file location for this playlist. Leave default to follow Global Settings.";
 pub const YTDLP_PATH_DESC: &str = "Fetches playlist metadata and audio.";
 pub const FFMPEG_PATH_DESC: &str = "Extracts audio and embeds metadata/artwork.";
 pub const JS_RUNTIME_PATH_DESC: &str =

@@ -27,7 +27,7 @@ pub fn view_window(state: &AppState, win_id: window::Id) -> Element<'_, Message>
                     style::divider_rule(p)
                 } else {
                     rule::Style {
-                        color: iced::Color::TRANSPARENT,
+                        color: style::chrome_bg(p),
                         radius: Radius::from(0.0),
                         fill_mode: rule::FillMode::Full,
                         snap: true,
@@ -35,9 +35,26 @@ pub fn view_window(state: &AppState, win_id: window::Id) -> Element<'_, Message>
                 }
             })
             .into();
-        let body = column![titlebar, top_sep, view(state)]
-            .width(Length::Fill)
-            .height(Length::Fill);
+        let body: Element<'_, Message> = if state.dev_old_sidebar {
+            column![titlebar, top_sep, view(state)]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            let rail = view_rail(state, p, win_id);
+            let mut rail_ma = mouse_area(rail);
+            if state.moving_track.is_some() {
+                rail_ma = rail_ma.on_press(Message::CancelChangePosition);
+            }
+            let rail_el: Element<'_, Message> = rail_ma.into();
+            let right_col = column![titlebar, top_sep, view(state)]
+                .width(Length::Fill)
+                .height(Length::Fill);
+            row![rail_el, right_col]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        };
 
         // Keep menus and drag ghosts at window root so cursor coordinates match 1:1.
         // Wrap empty slots in `container` so `Stack::push` never drops `is_void()` elements and shifts sibling indices.
@@ -75,8 +92,6 @@ pub fn view_window(state: &AppState, win_id: window::Id) -> Element<'_, Message>
 
 pub fn view(state: &AppState) -> Element<'_, Message> {
     let p = state.palette();
-    let rail = view_rail(state, p);
-    let rail_handle = resize_divider(DragPane::Rail, p, state.show_pane_borders);
 
     let has_existing_content = !state.playlists.is_empty() || !state.downloaded_ids.is_empty();
     let show_deps_gate = !state.boot_loading
@@ -106,16 +121,6 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         }
     };
 
-    let mut rail_ma = mouse_area(rail);
-    if state.moving_track.is_some() {
-        rail_ma = rail_ma.on_press(Message::CancelChangePosition);
-    }
-    let rail_el: Element<'_, Message> = rail_ma.into();
-
-    let main_row = row![rail_el, rail_handle, content]
-        .width(Length::Fill)
-        .height(Length::Fill);
-
     let show_docked = state.gui_cfg.console_mode == "in_app"
         && state.console_open
         && state.console_window.is_none();
@@ -125,21 +130,50 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         0.0
     };
 
-    let base_work: Element<'_, Message> = column![
-        main_row,
-        container(space()).width(Length::Fill).height(docked_h),
-    ]
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into();
+    let base_work: Element<'_, Message> = if state.dev_old_sidebar {
+        let rail = view_rail_old(state, p);
+        let mut rail_ma = mouse_area(rail);
+        if state.moving_track.is_some() {
+            rail_ma = rail_ma.on_press(Message::CancelChangePosition);
+        }
+        let rail_el: Element<'_, Message> = rail_ma.into();
+        let rail_handle = resize_divider(DragPane::Rail, p, state.show_pane_borders);
+        let main_row = row![rail_el, rail_handle, content]
+            .width(Length::Fill)
+            .height(Length::Fill);
+        column![
+            main_row,
+            container(space()).width(Length::Fill).height(docked_h),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    } else {
+        column![
+            content,
+            container(space()).width(Length::Fill).height(docked_h),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    };
 
     // Wrap empty slots in `container` so `Stack::push` never drops `is_void()` elements and resets console scroll state.
     let no_slot = || -> Element<'_, Message> { container(space()).width(0).height(0).into() };
 
-    let has_modal =
+    let full_modal =
         state.add_song_modal.is_some() || state.delete_playlist_modal.is_some();
+    let pl_settings_pl = (state.page == NavPage::PlaylistDetail && state.pl_settings_open && !full_modal)
+        .then(|| state.playlists.get(state.active_pl))
+        .flatten();
+    let (rail_w, sections_w) = state.clamped_pane_widths();
+    let songs_left = if state.dev_old_sidebar {
+        rail_w + sections_w + 12.0
+    } else {
+        sections_w + 6.0
+    };
 
-    let backdrop_slot: Element<'_, Message> = if has_modal {
+    let backdrop_slot: Element<'_, Message> = if full_modal {
         mouse_area(
             container(space())
                 .width(Length::Fill)
@@ -148,11 +182,64 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         )
         .on_press(Message::CancelInteractive)
         .into()
+    } else if pl_settings_pl.is_some() {
+        container(
+            mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
+                .on_press(Message::CancelInteractive),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: docked_h,
+            left: songs_left,
+        })
+        .into()
     } else {
         no_slot()
     };
 
-    let modal_slot: Element<'_, Message> = if has_modal {
+    let modal_slot: Element<'_, Message> = if let Some(pl) = pl_settings_pl {
+        let card = mouse_area(
+            container(views_pages::view_playlist_settings_panel(state, p, pl))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding {
+                    top: 16.0,
+                    right: 18.0,
+                    bottom: 10.0,
+                    left: 18.0,
+                })
+                .style(move |_| iced::widget::container::Style {
+                    background: Some(iced::Background::Color(p.main_bg)),
+                    border: iced::Border {
+                        color: p.border_strong,
+                        width: 1.0,
+                        radius: iced::border::Radius::from(10.0),
+                    },
+                    shadow: iced::Shadow {
+                        color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.72),
+                        offset: iced::Vector::new(0.0, 12.0),
+                        blur_radius: 36.0,
+                    },
+                    ..Default::default()
+                }),
+        )
+        .on_press(Message::Ignore)
+        .on_right_press(Message::Ignore)
+        .on_scroll(|_| Message::Ignore);
+        container(card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                top: 24.0,
+                right: 28.0,
+                bottom: docked_h + 24.0,
+                left: songs_left + 28.0,
+            })
+            .into()
+    } else if full_modal {
         let modal_card_el: Element<'_, Message> = if let Some(modal) = &state.add_song_modal {
             views_tracks::view_add_song_modal(state, modal)
         } else if let Some(modal) = &state.delete_playlist_modal {
@@ -275,20 +362,64 @@ pub fn resize_divider(
     .into()
 }
 
-fn view_rail(state: &AppState, p: style::Palette) -> Element<'_, Message> {
+fn view_rail(state: &AppState, p: style::Palette, win_id: window::Id) -> Element<'_, Message> {
+    let brand_label = format!("• v{}", env!("CARGO_PKG_VERSION"));
+    let brand = mouse_area(
+        container(
+            row![
+                container(
+                    image(state.logo_handle.clone())
+                        .width(20)
+                        .height(20)
+                        .content_fit(ContentFit::Cover),
+                )
+                .style(|_| container::Style {
+                    border: Border {
+                        radius: Radius::from(5.0),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .clip(true),
+                row![
+                    text("ypm")
+                        .size(13.5)
+                        .font(style::bold_font())
+                        .color(p.text)
+                        .wrapping(text::Wrapping::None),
+                    text(brand_label)
+                        .size(11.5)
+                        .color(p.dim)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(5)
+                .align_y(Vertical::Center),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .height(42)
+        .padding([0, 6])
+        .align_y(Vertical::Center),
+    )
+    .on_press(Message::DragWindow(win_id))
+    .on_double_click(Message::MaximizeWindow(win_id));
+
     let pl_active = state.page == NavPage::PlaylistsHome;
     let st_active = state.page == NavPage::Settings;
     let console_active =
         state.gui_cfg.console_mode == "in_app" && state.console_open && state.console_window.is_none();
-    let nav = column![
-        rail_icon_btn(
-            &state.icons.playlists,
-            if pl_active { p.accent_text } else { p.text },
-            "Playlists",
-            Message::SelectPage(NavPage::PlaylistsHome),
-            pl_active,
-            p,
-        ),
+    let nav_top = column![rail_icon_btn(
+        &state.icons.playlists,
+        if pl_active { p.accent_text } else { p.text },
+        "Playlists",
+        Message::SelectPage(NavPage::PlaylistsHome),
+        pl_active,
+        p,
+    )]
+    .spacing(3);
+    let nav_bottom = column![
         rail_icon_btn(
             &state.icons.console,
             if console_active { p.accent_text } else { p.text },
@@ -479,26 +610,238 @@ fn view_rail(state: &AppState, p: style::Palette) -> Element<'_, Message> {
     ))
     .style(move |t, s| style::clean_scrollbar(p, t, s));
 
-    let body = column![
-        nav,
-        column![pl_header, pl_scroll]
-            .spacing(6)
-            .height(Length::Fill),
-    ]
-    .spacing(16)
-    .height(Length::Fill);
+    let top_section = container(
+        column![
+            brand,
+            nav_top,
+            column![pl_header, pl_scroll]
+                .spacing(6)
+                .height(Length::Fill),
+        ]
+        .spacing(12)
+        .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .padding(Padding {
+        top: 0.0,
+        right: 10.0,
+        bottom: 0.0,
+        left: 10.0,
+    });
 
-    container(body)
-        .width(rail_w)
-        .height(Length::Fill)
+    let bottom_section = container(nav_bottom)
+        .width(Length::Fill)
         .padding(Padding {
             top: 8.0,
             right: 10.0,
-            bottom: 0.0,
+            bottom: 10.0,
             left: 10.0,
-        })
-        .style(move |_| style::pane_bg(p.main_bg))
+        });
+
+    let div_color = style::divider_rule(p).color;
+    let body = column![
+        top_section,
+        container(space())
+            .width(Length::Fill)
+            .height(1)
+            .style(move |_| style::pane_bg(div_color)),
+        bottom_section,
+    ]
+    .height(Length::Fill);
+
+    let bg = style::sidebar_bg(p);
+    let show_rail_border = state.show_pane_borders;
+    let edge_overlay = row![
+        space::horizontal(),
+        mouse_area(
+            container(space())
+                .width(4)
+                .height(Length::Fill),
+        )
+        .on_press(Message::StartDrag(DragPane::Rail))
+        .interaction(mouse::Interaction::ResizingHorizontally),
+        container(space())
+            .width(1)
+            .height(Length::Fill)
+            .style(move |_| {
+                style::pane_bg(if show_rail_border {
+                    div_color
+                } else {
+                    Color::TRANSPARENT
+                })
+            }),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill);
+
+    container(stack![body, edge_overlay])
+        .width(rail_w)
+        .height(Length::Fill)
+        .style(move |_| style::pane_bg(bg))
         .into()
+}
+
+fn view_rail_old(state: &AppState, p: style::Palette) -> Element<'_, Message> {
+    let pl_active = state.page == NavPage::PlaylistsHome;
+    let st_active = state.page == NavPage::Settings;
+    let console_active =
+        state.gui_cfg.console_mode == "in_app" && state.console_open && state.console_window.is_none();
+    let nav = column![
+        rail_icon_btn(
+            &state.icons.playlists,
+            if pl_active { p.accent_text } else { p.text },
+            "Playlists",
+            Message::SelectPage(NavPage::PlaylistsHome),
+            pl_active,
+            p,
+        ),
+        rail_icon_btn(
+            &state.icons.console,
+            if console_active { p.accent_text } else { p.text },
+            "Console",
+            Message::OpenConsoleSidebar,
+            console_active,
+            p,
+        ),
+        rail_icon_btn(
+            &state.icons.settings,
+            if st_active { p.accent_text } else { p.text },
+            "Settings",
+            Message::SelectPage(NavPage::Settings),
+            st_active,
+            p,
+        ),
+    ]
+    .spacing(3);
+    let pl_header = row![
+        text("PLAYLISTS").size(10).color(p.dim),
+        space::horizontal(),
+        button(super::tint_svg(&state.icons.plus, 11.0, p.text))
+            .width(22)
+            .height(22)
+            .padding(5)
+            .on_press(Message::SelectPage(NavPage::AddPlaylist))
+            .style(move |_, s| style::nav_button(p, false, matches!(s, button::Status::Hovered))),
+    ]
+    .align_y(Vertical::Center)
+    .padding([0, 6]);
+    let (rail_w, _) = state.clamped_pane_widths();
+    let mut pl_col = Column::new().spacing(3);
+    for (idx, pl) in state.playlists.iter().enumerate() {
+        let active = state.page == NavPage::PlaylistDetail && state.active_pl == idx;
+        let is_hovered = state.hovered_playlist == Some(idx);
+        let cover_el: Element<'_, Message> = match &pl.cover_handle {
+            Some(handle) => image(handle.clone())
+                .width(20)
+                .height(20)
+                .border_radius(5.0)
+                .content_fit(ContentFit::Cover)
+                .into(),
+            None => container(text(""))
+                .width(20)
+                .height(20)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(p.tray_bg)),
+                    border: Border {
+                        radius: Radius::from(5.0),
+                        width: 0.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .into(),
+        };
+        let row_card = container(
+            row![
+                cover_el,
+                container(
+                    text(&pl.name)
+                        .size(12)
+                        .color(if active { p.text } else { p.muted })
+                        .wrapping(text::Wrapping::None),
+                )
+                .width(Length::Fill)
+                .clip(true),
+                text(pl.doc.all_tracks().len().to_string())
+                    .size(11)
+                    .font(state.mono_font)
+                    .color(if active { p.text } else { p.dim }),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .height(34)
+        .padding([0, 8])
+        .style(move |_| container::Style {
+            background: if active {
+                Some(Background::Color(p.maroon_highlight))
+            } else if is_hovered {
+                Some(Background::Color(style::neutral_hover(p)))
+            } else {
+                None
+            },
+            border: Border {
+                radius: Radius::from(6.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        pl_col = pl_col.push(
+            mouse_area(row_card)
+                .on_press(Message::PlaylistPressDown(idx, pl.name.clone()))
+                .on_right_press(Message::OpenPlaylistContextMenu(idx))
+                .on_enter(Message::SidebarPlaylistEnter(idx))
+                .on_exit(Message::SidebarPlaylistExit(idx)),
+        );
+    }
+    let add_active = state.page == NavPage::AddPlaylist || state.file_drag_hovered;
+    pl_col = pl_col.push(
+        button(
+            row![
+                container(super::tint_svg(&state.icons.plus, 11.0, p.text))
+                    .width(20)
+                    .center_x(20),
+                text("Add Playlist").size(12).color(p.text),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .padding([7, 8])
+        .on_press(Message::SelectPage(NavPage::AddPlaylist))
+        .style(move |_, s| style::nav_button(p, add_active, matches!(s, button::Status::Hovered))),
+    );
+    let pl_scroll = scrollable(pl_col.padding(Padding {
+        top: 0.0,
+        right: 4.0,
+        bottom: 10.0,
+        left: 0.0,
+    }))
+    .height(Length::Fill)
+    .direction(scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new().width(4).scroller_width(4),
+    ))
+    .style(move |t, s| style::clean_scrollbar(p, t, s));
+    container(
+        column![
+            nav,
+            column![pl_header, pl_scroll].spacing(6).height(Length::Fill),
+        ]
+        .spacing(16)
+        .height(Length::Fill),
+    )
+    .width(rail_w)
+    .height(Length::Fill)
+    .padding(Padding {
+        top: 8.0,
+        right: 10.0,
+        bottom: 0.0,
+        left: 10.0,
+    })
+    .style(move |_| style::pane_bg(p.main_bg))
+    .into()
 }
 
 fn view_playlist_context_menu<'a>(
@@ -792,39 +1135,12 @@ fn view_titlebar<'a>(
     win_id: window::Id,
 ) -> Element<'a, Message> {
     let bar_h = 42.0_f32;
-    let compact_brand = state.window_width < 880.0;
-    let brand_label = format!("• v{}", env!("CARGO_PKG_VERSION"));
-    let brand = row![
-        container(
-            image(state.logo_handle.clone())
-                .width(20)
-                .height(20)
-                .content_fit(ContentFit::Cover),
-        )
-        .style(|_| container::Style {
-            border: Border {
-                radius: Radius::from(5.0),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
-        .clip(true),
-        row![
-            text("ypm")
-                .size(13.5)
-                .font(style::bold_font())
-                .color(p.text)
-                .wrapping(text::Wrapping::None),
-            text(brand_label)
-                .size(11.5)
-                .color(p.dim)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(5)
-        .align_y(Vertical::Center),
-    ]
-    .spacing(8)
-    .align_y(Vertical::Center);
+    let (rail_w, _) = state.clamped_pane_widths();
+    let bar_w = if state.dev_old_sidebar {
+        state.window_width.max(360.0)
+    } else {
+        (state.window_width - rail_w).max(360.0)
+    };
 
     let history_btn = |label: &'static str, enabled: bool, msg: Message| {
         button(
@@ -839,25 +1155,72 @@ fn view_titlebar<'a>(
         })
     };
 
-    let left_group = row![
-        brand,
+    let left_group = if state.dev_old_sidebar {
+        let brand_label = format!("• v{}", env!("CARGO_PKG_VERSION"));
+        let brand = row![
+            container(
+                image(state.logo_handle.clone())
+                    .width(20)
+                    .height(20)
+                    .content_fit(ContentFit::Cover),
+            )
+            .style(|_| container::Style {
+                border: Border {
+                    radius: Radius::from(5.0),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .clip(true),
+            row![
+                text("ypm")
+                    .size(13.5)
+                    .font(style::bold_font())
+                    .color(p.text)
+                    .wrapping(text::Wrapping::None),
+                text(brand_label)
+                    .size(11.5)
+                    .color(p.dim)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(5)
+            .align_y(Vertical::Center),
+        ]
+        .spacing(8)
+        .align_y(Vertical::Center);
+        row![
+            brand,
+            row![
+                history_btn("<", !state.nav_back.is_empty(), Message::NavBack),
+                history_btn(">", !state.nav_forward.is_empty(), Message::NavForward),
+            ]
+            .spacing(2)
+            .align_y(Vertical::Center),
+        ]
+        .spacing(12)
+        .padding(Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 12.0,
+        })
+        .align_y(Vertical::Center)
+    } else {
         row![
             history_btn("<", !state.nav_back.is_empty(), Message::NavBack),
             history_btn(">", !state.nav_forward.is_empty(), Message::NavForward),
         ]
         .spacing(2)
-        .align_y(Vertical::Center),
-    ]
-    .spacing(if compact_brand { 8 } else { 12 })
-    .padding(Padding {
-        top: 0.0,
-        right: 0.0,
-        bottom: 0.0,
-        left: 12.0,
-    })
-    .align_y(Vertical::Center);
+        .padding(Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 10.0,
+        })
+        .align_y(Vertical::Center)
+    };
 
-    let compact_search = state.window_width < 880.0;
+    let compact_search = bar_w < 720.0;
     let on_settings = state.page == NavPage::Settings;
     let placeholder = match state.page {
         NavPage::Settings => "Search settings...",
@@ -893,16 +1256,16 @@ fn view_titlebar<'a>(
         search_input = search_input.on_submit(Message::RawSearchStep(1));
     }
 
-    let left_est: f32 = 200.0;
+    let left_est: f32 = if state.dev_old_sidebar { 200.0 } else { 68.0 };
     let right_est: f32 = 114.0;
     let max_side = left_est.max(right_est);
-    let can_anchor_center = state.window_width >= (max_side * 2.0) + 180.0;
+    let can_anchor_center = bar_w >= (max_side * 2.0) + 180.0;
     let max_search_w = if can_anchor_center {
-        (state.window_width - (max_side * 2.0) - 28.0).max(120.0)
+        (bar_w - (max_side * 2.0) - 28.0).max(120.0)
     } else {
-        (state.window_width - left_est - right_est - 24.0).max(120.0)
+        (bar_w - left_est - right_est - 24.0).max(120.0)
     };
-    let search_w = (state.window_width * 0.36).clamp(120.0, 480.0).min(max_search_w);
+    let search_w = (bar_w * 0.44).clamp(120.0, 480.0).min(max_search_w);
 
     let mut search_row = row![
         super::tint_svg(&state.icons.search, 12.5, p.muted),

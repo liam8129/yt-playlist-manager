@@ -155,6 +155,37 @@ fn view_sections_pane<'a>(
 
     let mut header_col = column![top_header_row].spacing(10);
 
+    let pl_settings_active = state.pl_settings_open;
+    let pl_settings_toggle = button(
+        row![
+            super::tint_svg(&state.icons.settings, 14.0, p.text),
+            text("Playlist Settings").size(12.5).color(p.text),
+            super::tint_svg(
+                if pl_settings_active {
+                    &state.icons.chevron_up
+                } else {
+                    &state.icons.chevron_down
+                },
+                12.0,
+                p.muted,
+            ),
+        ]
+        .spacing(7)
+        .align_y(Vertical::Center),
+    )
+    .width(Length::Fill)
+    .padding([6, 8])
+    .on_press(Message::TogglePlaylistSettings)
+    .style(move |_, s| {
+        let hov = matches!(s, button::Status::Hovered);
+        if pl_settings_active {
+            style::tray_nav_button(p, true, hov)
+        } else {
+            style::soft_button(p, hov)
+        }
+    });
+    header_col = header_col.push(pl_settings_toggle);
+
     let tools_toggle = button(
         row![
             super::tint_svg(&state.icons.wrench, 14.0, p.text),
@@ -195,28 +226,28 @@ fn view_sections_pane<'a>(
                 Some(Message::AiOrganizeNotice),
             )
         };
-        let file_btn = || {
+        let cleanup_btn = || {
             centered_mgmt_btn(
                 p,
-                Some(&state.icons.folder),
-                "File Location",
-                Some(Message::PickPlaylistFile),
+                Some(&state.icons.wrench),
+                "Metadata Cleanup",
+                Some(Message::Ignore),
             )
         };
         if inner_w >= 334.0 {
-            header_col = header_col.push(row![sync_btn(), ai_btn(), file_btn()].spacing(6));
+            header_col = header_col.push(row![sync_btn(), ai_btn(), cleanup_btn()].spacing(6));
         } else if inner_w >= 224.0 {
             header_col = header_col.push(
-                column![row![sync_btn(), ai_btn()].spacing(6), file_btn()].spacing(6),
+                column![row![sync_btn(), ai_btn()].spacing(6), cleanup_btn()].spacing(6),
             );
         } else {
-            header_col = header_col.push(column![sync_btn(), ai_btn(), file_btn()].spacing(6));
+            header_col = header_col.push(column![sync_btn(), ai_btn(), cleanup_btn()].spacing(6));
         }
     }
 
     let header_block = container(header_col).width(Length::Fill).padding(Padding {
         top: 0.0,
-        right: 10.0,
+        right: 8.0,
         bottom: 0.0,
         left: 0.0,
     });
@@ -251,7 +282,7 @@ fn view_sections_pane<'a>(
     .width(Length::Fill)
     .padding(Padding {
         top: 0.0,
-        right: 10.0,
+        right: 8.0,
         bottom: 0.0,
         left: 0.0,
     });
@@ -325,7 +356,7 @@ fn view_sections_pane<'a>(
 
         let mut sec_list = Column::new().spacing(2).padding(Padding {
             top: 0.0,
-            right: 10.0,
+            right: 8.0,
             bottom: 12.0,
             left: 0.0,
         });
@@ -367,9 +398,9 @@ fn view_sections_pane<'a>(
         .height(Length::Fill)
         .padding(Padding {
             top: 10.0,
-            right: 2.0,
+            right: 0.0,
             bottom: 0.0,
-            left: 12.0,
+            left: 22.0,
         })
         .style(move |_| style::pane_bg(p.main_bg))
         .into()
@@ -514,7 +545,7 @@ fn view_playlist_main<'a>(
             top: 10.0,
             right: 18.0,
             bottom: 0.0,
-            left: 18.0,
+            left: 8.0,
         })
         .style(move |_| style::pane_bg(p.main_bg))
         .into()
@@ -2333,7 +2364,14 @@ pub fn push_status_pill<'a>(state: &'a AppState, p: style::Palette) -> Element<'
         }
     });
 
-    let (push_icon, dot_color) = if state.push_executing {
+    let is_read_only = state
+        .cfg
+        .playlists
+        .get(state.active_pl)
+        .is_some_and(|cfg_pl| cfg_pl.read_only);
+    let (push_icon, dot_color) = if is_read_only {
+        (&state.icons.git_pr_closed, p.dim)
+    } else if state.push_executing {
         (&state.icons.git_pr, p.yellow_text)
     } else if pl.file_missing || !pl.md_path.is_file() {
         (&state.icons.git_branch_x, p.dim)
@@ -2352,7 +2390,14 @@ pub fn push_status_pill<'a>(state: &'a AppState, p: style::Palette) -> Element<'
     let push_icon_el = super::tint_svg(push_icon, 13.5, dot_color);
 
     let mut content_row = row![push_icon_el].spacing(6).align_y(Vertical::Center);
-    if state.push_executing {
+    if is_read_only {
+        content_row = content_row.push(
+            text("Read-only")
+                .size(11.5)
+                .color(p.dim)
+                .wrapping(text::Wrapping::None),
+        );
+    } else if state.push_executing {
         content_row = content_row.push(
             text("Pushing...")
                 .size(11.5)
@@ -2429,8 +2474,13 @@ pub fn push_status_pill<'a>(state: &'a AppState, p: style::Palette) -> Element<'
     )
     .height(22)
     .padding([0, 8])
-    .on_press_maybe((!pl.file_missing && pl.md_path.is_file()).then_some(Message::OpenPushModal))
-    .style(move |_, s| style::segment_button(p, false, matches!(s, button::Status::Hovered)));
+    .on_press_maybe(
+        (!is_read_only && !pl.file_missing && pl.md_path.is_file())
+            .then_some(Message::OpenPushModal),
+    )
+    .style(move |_, s| {
+        style::segment_button(p, false, !is_read_only && matches!(s, button::Status::Hovered))
+    });
 
     container(inner)
         .height(28)
@@ -2682,14 +2732,6 @@ pub fn view_push_diff_modal<'a>(
             .color(p.text),
         space::horizontal(),
         button(
-            text(if modal.loading { "Refreshing..." } else { "Refresh" })
-                .size(11.5)
-                .color(p.muted),
-        )
-        .padding([5, 10])
-        .on_press_maybe((!modal.loading && !modal.executing).then_some(Message::PreviewPush))
-        .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
-        button(
             text(if modal.executing {
                 "Hide"
             } else if modal.progress.is_some() {
@@ -2704,6 +2746,14 @@ pub fn view_push_diff_modal<'a>(
         .on_press(Message::ClosePushModal)
         .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
         button(
+            text(if modal.loading { "Refreshing..." } else { "Refresh" })
+                .size(11.5)
+                .color(p.muted),
+        )
+        .padding([5, 10])
+        .on_press_maybe((!modal.loading && !modal.executing).then_some(Message::PreviewPush))
+        .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+        button(
             row![
                 super::tint_svg(&state.icons.git_pr, 13.0, p.primary_text),
                 text(if modal.executing { "Pushing..." } else { "Push Changes" })
@@ -2715,7 +2765,15 @@ pub fn view_push_diff_modal<'a>(
         )
         .padding([5, 12])
         .on_press_maybe(
-            (has_changes && !modal.loading && !modal.executing).then_some(Message::ExecutePush)
+            (has_changes
+                && !modal.loading
+                && !modal.executing
+                && !state
+                    .cfg
+                    .playlists
+                    .get(state.active_pl)
+                    .is_some_and(|c| c.read_only))
+            .then_some(Message::ExecutePush)
         )
         .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
     ]

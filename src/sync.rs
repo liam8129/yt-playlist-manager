@@ -222,6 +222,8 @@ pub fn register_existing_md(
             name,
             url,
             md_file: md_file_setting,
+            downloads_dir: String::new(),
+            read_only: false,
             number_files: false,
         };
         cfg.playlists.push(entry.clone());
@@ -284,6 +286,8 @@ pub fn discover_folder_playlists(home: &Path, cfg: &mut Config) -> Vec<String> {
             name: name.clone(),
             url: url.clone(),
             md_file,
+            downloads_dir: String::new(),
+            read_only: false,
             number_files: false,
         });
         known_urls.insert(url);
@@ -343,10 +347,12 @@ pub fn delete_playlist_data(
         }
     }
 
-    let downloads_root = config::resolve_path(home, &cfg.downloads_dir);
-    let pl_dl_dir = downloads_root.join(sanitize_name(&pl.name));
+    let pl_dl_dir = config::resolve_playlist_downloads_dir(home, cfg, &pl);
     let pl_dl_prefix = format!("{}/", sanitize_name(&pl.name));
-    if pl_dl_dir.is_dir() {
+    let dir_shared = cfg.playlists.iter().enumerate().any(|(i, other)| {
+        i != playlist_idx && config::resolve_playlist_downloads_dir(home, cfg, other) == pl_dl_dir
+    });
+    if !dir_shared && pl_dl_dir.is_dir() {
         let _ = fs::remove_dir_all(&pl_dl_dir);
     }
 
@@ -429,6 +435,8 @@ pub fn connect_url_only(
             name,
             url,
             md_file: String::new(),
+            downloads_dir: String::new(),
+            read_only: false,
             number_files: false,
         };
         cfg.playlists.push(entry.clone());
@@ -498,6 +506,8 @@ pub fn connect_with_logs(
         name,
         url,
         md_file: String::new(),
+        downloads_dir: String::new(),
+        read_only: false,
         number_files: false,
     };
     cfg.playlists.push(entry.clone());
@@ -737,7 +747,7 @@ fn sync_with_remote(
     let (doc, mut track_cache, diff) = prepare_remote_sync(home, cfg, pl, remote, log_tx)?;
 
     let downloads_root = config::resolve_path(home, &cfg.downloads_dir);
-    let playlist_dl_dir = downloads_root.join(sanitize_name(&pl.name));
+    let playlist_dl_dir = config::resolve_playlist_downloads_dir(home, cfg, pl);
     fs::create_dir_all(&playlist_dl_dir)
         .map_err(|e| format!("Failed creating {}: {e}", playlist_dl_dir.display()))?;
 
@@ -1098,7 +1108,9 @@ pub fn download_one_track(
     let ytdlp = require_ytdlp(home, cfg)?;
     let ffmpeg_dir = find_ffmpeg_dir(home, cfg);
     let downloads_root = config::resolve_path(home, &cfg.downloads_dir);
-    let playlist_dl_dir = downloads_root.join(sanitize_name(playlist_name));
+    let playlist_dl_dir = config::find_playlist(cfg, playlist_name)
+        .map(|pl| config::resolve_playlist_downloads_dir(home, cfg, pl))
+        .unwrap_or_else(|| downloads_root.join(sanitize_name(playlist_name)));
     fs::create_dir_all(&playlist_dl_dir)
         .map_err(|e| format!("Failed creating {}: {e}", playlist_dl_dir.display()))?;
 
@@ -1160,8 +1172,11 @@ pub fn download_one_track(
     }
 }
 
-/// Scans `downloads_root` and playlist subfolders for completed audio files with embedded video IDs.
-pub fn scan_downloaded_files(downloads_root: &Path) -> HashMap<String, String> {
+/// Scans `downloads_root` and playlist subfolders for untracked audio files with embedded video IDs.
+pub fn scan_downloaded_files(
+    downloads_root: &Path,
+    known_rels: &HashSet<String>,
+) -> HashMap<String, String> {
     let mut found = HashMap::new();
     let Ok(entries) = fs::read_dir(downloads_root) else {
         return found;
@@ -1182,12 +1197,15 @@ pub fn scan_downloaded_files(downloads_root: &Path) -> HashMap<String, String> {
             if !p.is_file() || is_non_audio_file(&p) {
                 continue;
             }
+            let rel = p
+                .strip_prefix(downloads_root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if known_rels.contains(&rel) {
+                continue;
+            }
             if let Some(id) = extract_embedded_video_id(&p) {
-                let rel = p
-                    .strip_prefix(downloads_root)
-                    .unwrap_or(&p)
-                    .to_string_lossy()
-                    .replace('\\', "/");
                 found.entry(id).or_insert(rel);
             }
         }
@@ -2229,6 +2247,8 @@ mod tests {
             name: "Sample Mix".to_string(),
             url: "https://example.com/playlist?list=PL_TEST_01".to_string(),
             md_file: "RenamedAway.md".to_string(),
+            downloads_dir: String::new(),
+            read_only: false,
             number_files: true,
         };
         let remote = RemotePlaylist {
@@ -2368,8 +2388,11 @@ mod tests {
 
         let fake_opus = dir.join("Sample Track.opus");
         fs::write(&fake_opus, b"OggS\0OpusTags\0PURL=https://www.youtube.com/watch?v=test_vid_01\0").unwrap();
-        let scanned = scan_downloaded_files(&dir);
+        let scanned = scan_downloaded_files(&dir, &HashSet::new());
         assert_eq!(scanned.get("test_vid_01").map(String::as_str), Some("Sample Track.opus"));
+        let mut known = HashSet::new();
+        known.insert("Sample Track.opus".to_string());
+        assert!(scan_downloaded_files(&dir, &known).is_empty());
         assert_eq!(find_downloaded_by_id(&dir, "test_vid_01").as_deref(), Some(fake_opus.as_path()));
 
         let _ = fs::remove_dir_all(&dir);
@@ -2385,12 +2408,16 @@ mod tests {
             name: "Mix A".to_string(),
             url: "https://example.com/playlist?list=PL_A".to_string(),
             md_file: String::new(),
+            downloads_dir: String::new(),
+            read_only: false,
             number_files: false,
         };
         let pl_b = PlaylistConfig {
             name: "Mix B".to_string(),
             url: "https://example.com/playlist?list=PL_B".to_string(),
             md_file: String::new(),
+            downloads_dir: String::new(),
+            read_only: false,
             number_files: false,
         };
         cfg.playlists = vec![pl_a, pl_b];

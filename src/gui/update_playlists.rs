@@ -162,6 +162,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             if state.active_section != sec || state.active_status.is_some() {
                 push_nav_history(state);
             }
+            state.pl_settings_open = false;
             state.active_section = sec;
             state.active_status = None;
             state.tracks_scroll_y = 0.0;
@@ -181,6 +182,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             if state.active_status != Some(filter) || state.active_section.is_some() {
                 push_nav_history(state);
             }
+            state.pl_settings_open = false;
             state.active_status = Some(filter);
             state.active_section = None;
             state.tracks_scroll_y = 0.0;
@@ -211,11 +213,29 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             apply_nav_snapshot(state, next)
         }
         Message::FocusSearch => operation::focus(state.search_id.clone()),
+        Message::TogglePlaylistSettings => {
+            state.moving_track = None;
+            state.push_modal = None;
+            state.context_menu = None;
+            state.pl_settings_open = !state.pl_settings_open;
+            if state.pl_settings_open {
+                operation::scroll_to(
+                    state.pl_settings_scroll_id.clone(),
+                    iced::widget::scrollable::AbsoluteOffset {
+                        x: Some(0.0),
+                        y: Some(0.0),
+                    },
+                )
+            } else {
+                Task::none()
+            }
+        }
         Message::SetMode(mode) => {
             if state.mode != mode {
                 push_nav_history(state);
             }
             state.mode = mode;
+            state.pl_settings_open = false;
             state.push_modal = None;
             state.hovered_gap = None;
             state.hovered_status_track = None;
@@ -242,6 +262,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                     views_tracks::convert_tracks_scroll_y(state, prev_layout, layout, show_reason);
             }
             state.mode = ViewMode::Visual;
+            state.pl_settings_open = false;
             state.track_layout = layout;
             state.hovered_gap = None;
             state.hovered_status_track = None;
@@ -480,6 +501,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             state.drag_track = None;
             state.drag_target = None;
             state.selected_failure_id = None;
+            state.pl_settings_open = false;
             state.editing_preset = None;
             state.editing_preset_name.clear();
             Task::none()

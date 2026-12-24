@@ -127,6 +127,9 @@ pub fn run(home: &Path, cfg: &Config, target: &str, dry_run: bool, yes: bool) ->
         println!("Dry run complete. No remote changes made.");
         return Ok(());
     }
+    if config::find_playlist(cfg, target).is_some_and(|p| p.read_only) {
+        return Err(format!("Playlist '{target}' is read-only (push disabled)."));
+    }
 
     if !yes && !confirm_push()? {
         println!("Cancelled.");
@@ -195,6 +198,11 @@ pub fn execute_with_logs(
     target: &str,
     log_tx: Option<&Sender<String>>,
 ) -> Result<PushSummary, String> {
+    if let Some(pl) = config::find_playlist(cfg, target)
+        && pl.read_only
+    {
+        return Err(format!("Playlist '{}' is read-only (push disabled).", pl.name));
+    }
     let ctx = prepare_context(home, cfg, target, log_tx)?;
     let target_vids = ctx.target_vids.clone();
     let target_titles = ctx.target_titles.clone();
