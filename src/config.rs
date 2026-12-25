@@ -31,6 +31,33 @@ pub struct Config {
     pub playlists: Vec<PlaylistConfig>,
 }
 
+#[derive(Debug, Default, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceOfTruth {
+    #[default]
+    Both,
+    Remote,
+    Local,
+}
+
+impl SourceOfTruth {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Both => "Both (Pull & Push)",
+            Self::Remote => "Remote (Read-only)",
+            Self::Local => "Local (Push only)",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Self {
+        match label {
+            "Remote (Read-only)" => Self::Remote,
+            "Local (Push only)" => Self::Local,
+            _ => Self::Both,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 pub struct PlaylistConfig {
     pub name: String,
@@ -40,7 +67,7 @@ pub struct PlaylistConfig {
     #[serde(default)]
     pub downloads_dir: String,
     #[serde(default)]
-    pub read_only: bool,
+    pub source_of_truth: SourceOfTruth,
     #[serde(default)]
     pub number_files: bool,
 }
@@ -230,7 +257,7 @@ mod tests {
             url: "https://example.com/playlist?list=TEST_01".to_string(),
             md_file: String::new(),
             downloads_dir: String::new(),
-            read_only: false,
+            source_of_truth: SourceOfTruth::Both,
             number_files: true,
         });
         save(&dir, &cfg).expect("save should succeed");
@@ -254,7 +281,7 @@ mod tests {
             url: "https://example.com/playlist?list=TEST_01".to_string(),
             md_file: "Sample Mix.md".to_string(),
             downloads_dir: String::new(),
-            read_only: false,
+            source_of_truth: SourceOfTruth::Both,
             number_files: false,
         };
         assert_eq!(

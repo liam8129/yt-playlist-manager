@@ -2402,7 +2402,7 @@ pub fn push_status_pill<'a>(state: &'a AppState, p: style::Palette) -> Element<'
         .cfg
         .playlists
         .get(state.active_pl)
-        .is_some_and(|cfg_pl| cfg_pl.read_only);
+        .is_some_and(|cfg_pl| cfg_pl.source_of_truth == crate::config::SourceOfTruth::Remote);
     let (push_icon, dot_color) = if is_read_only {
         (&state.icons.git_pr_closed, p.dim)
     } else if state.push_executing {
@@ -2806,7 +2806,7 @@ pub fn view_push_diff_modal<'a>(
                     .cfg
                     .playlists
                     .get(state.active_pl)
-                    .is_some_and(|c| c.read_only))
+                    .is_some_and(|c| c.source_of_truth == crate::config::SourceOfTruth::Remote))
             .then_some(Message::ExecutePush)
         )
         .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
@@ -2862,13 +2862,24 @@ pub fn view_push_diff_modal<'a>(
             .padding([20, 16])
             .into()
         } else {
+            let max_chars = pr
+                .diff_lines
+                .iter()
+                .map(|l| l.text.chars().count())
+                .max()
+                .unwrap_or(0);
+            let (rail_w, sections_w) = state.clamped_pane_widths();
+            let avail_w = (state.window_width - rail_w - sections_w - 150.0).max(400.0);
+            // Explicit width prevents Iced `stack!` inside horizontal scroll from collapsing `bg_stripes` + `diff_editor` to 0px.
+            let diff_w = (max_chars as f32 * 7.6 + 40.0).max(avail_w);
+
             let mut gutter_col = Column::new().spacing(0).padding(Padding {
                 top: CODE_VPAD,
                 right: 0.0,
                 bottom: CODE_VPAD,
                 left: 0.0,
             });
-            let mut bg_stripes = Column::new().spacing(0).width(Length::Fill).padding(Padding {
+            let mut bg_stripes = Column::new().spacing(0).width(diff_w).padding(Padding {
                 top: CODE_VPAD,
                 right: 0.0,
                 bottom: CODE_VPAD,
@@ -2881,7 +2892,7 @@ pub fn view_push_diff_modal<'a>(
                 let (_, body_bg, _, _) = diff_row_colors(line.kind, light_mode, p);
                 bg_stripes = bg_stripes.push(
                     container(space())
-                        .width(Length::Fill)
+                        .width(diff_w)
                         .height(CODE_LINE_H)
                         .style(move |_| style::pane_bg(body_bg)),
                 );
@@ -2909,6 +2920,7 @@ pub fn view_push_diff_modal<'a>(
                 .size(12.5)
                 .line_height(text::LineHeight::Absolute(Pixels(CODE_LINE_H)))
                 .wrapping(text::Wrapping::None)
+                .width(diff_w)
                 .height(Length::Shrink)
                 .padding(Padding {
                     top: CODE_VPAD,
@@ -2918,7 +2930,8 @@ pub fn view_push_diff_modal<'a>(
                 })
                 .style(move |_, _| style::transparent_code_editor(p));
 
-            let code_layer: Element<'_, Message> = stack![bg_stripes, diff_editor].into();
+            let code_layer: Element<'_, Message> =
+                container(stack![bg_stripes, diff_editor]).width(diff_w).into();
             line_numbered_scroll(
                 p,
                 state.push_diff_scroll_id.clone(),

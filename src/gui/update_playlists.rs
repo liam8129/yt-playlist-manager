@@ -111,12 +111,19 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                 md_path: md_path.display().to_string(),
                 downloads_dir: dl_dir.display().to_string(),
                 external_md: !inside,
+                delete_external_md: false,
                 error: None,
             });
             Task::none()
         }
         Message::CloseDeletePlaylistModal => {
             state.delete_playlist_modal = None;
+            Task::none()
+        }
+        Message::ToggleDeleteExternalMd(val) => {
+            if let Some(m) = &mut state.delete_playlist_modal {
+                m.delete_external_md = val;
+            }
             Task::none()
         }
         Message::ConfirmDeletePlaylist => {
@@ -126,7 +133,8 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             if state.busy {
                 return push_log(state, "Wait for current background job before deleting a playlist.");
             }
-            match sync::delete_playlist_data(&state.home, &mut state.cfg, modal.playlist_idx) {
+            let delete_md = !modal.external_md || modal.delete_external_md;
+            match sync::delete_playlist_data(&state.home, &mut state.cfg, modal.playlist_idx, delete_md) {
                 Ok(msg) => {
                     let was_active = state.active_pl == modal.playlist_idx;
                     state.push_preview = None;
@@ -715,6 +723,10 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                 Message::ConnectMdFilePicked,
             )
         }
+        Message::SetConnectSourceOfTruth(mode) => {
+            state.connect_source_of_truth = mode;
+            Task::none()
+        }
         Message::ConnectMdFilePicked(maybe_path) => {
             state.picking_file = false;
             if let Some(chosen) = maybe_path {
@@ -736,8 +748,22 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
 
             if sync::looks_like_local_md_input(&raw_input) {
                 return match sync::register_existing_md(&state.home, &mut state.cfg, Path::new(&raw_input)) {
-                    Ok((pl, added_msg)) => {
+                    Ok((mut pl, added_msg)) => {
+                        let chosen_mode = state.connect_source_of_truth;
+                        if let Some(cfg_pl) = state
+                            .cfg
+                            .playlists
+                            .iter_mut()
+                            .find(|p| sync::normalize_playlist_url(&p.url) == sync::normalize_playlist_url(&pl.url))
+                        {
+                            cfg_pl.source_of_truth = chosen_mode;
+                            pl.source_of_truth = chosen_mode;
+                        }
+                        if let Err(err) = config::save(&state.home, &state.cfg) {
+                            return push_err(state, format!("Failed saving config.toml: {err}"));
+                        }
                         state.connect_url.clear();
+                        state.connect_source_of_truth = config::SourceOfTruth::Both;
                         reload_all(state);
                         let target_url = sync::normalize_playlist_url(&pl.url);
                         let target_idx = state

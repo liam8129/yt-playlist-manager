@@ -15,6 +15,7 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::ClosePlaylistContextMenu
         | Message::OpenDeletePlaylistModal
         | Message::CloseDeletePlaylistModal
+        | Message::ToggleDeleteExternalMd(..)
         | Message::ConfirmDeletePlaylist
         | Message::SelectSection(..)
         | Message::SelectStatusFilter(..)
@@ -53,6 +54,7 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::RawEditCmd(..)
         | Message::SaveRawIfRaw
         | Message::ConnectUrlChanged(..)
+        | Message::SetConnectSourceOfTruth(..)
         | Message::PickConnectMdFile
         | Message::ConnectMdFilePicked(..)
         | Message::SubmitConnect
@@ -71,7 +73,7 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::EditPlaylistMdFile(..)
         | Message::ResetPlaylistDownloadsDir
         | Message::ResetPlaylistMdFile
-        | Message::TogglePlaylistReadOnly(..)
+        | Message::SetPlaylistSourceOfTruth(..)
         | Message::OpenPath(..)
         | Message::OpenConfigFile
         | Message::OpenToolPath(..)

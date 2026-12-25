@@ -718,6 +718,17 @@ fn view_delete_playlist_modal<'a>(
     modal: &'a super::DeletePlaylistModal,
 ) -> Element<'a, Message> {
     let bullet = |line: String| text(format!("• {line}")).size(12).color(p.muted);
+    let mut items = column![].spacing(4);
+    if !modal.external_md || modal.delete_external_md {
+        items = items.push(bullet(format!("Markdown file: {}", modal.md_path)));
+    }
+    items = items
+        .push(bullet(format!("Downloads & .m3u8 files: {}", modal.downloads_dir)))
+        .push(bullet(
+            "Track metadata cache, cover art, and unshared thumbnails".to_string(),
+        ))
+        .push(bullet("Playlist entry in config.toml".to_string()));
+
     let mut content = column![
         text("Delete Playlist")
             .size(18)
@@ -729,22 +740,26 @@ fn view_delete_playlist_modal<'a>(
         ))
         .size(12.5)
         .color(p.text),
-        column![
-            bullet(format!("Markdown file: {}", modal.md_path)),
-            bullet(format!("Downloads & .m3u8 files: {}", modal.downloads_dir)),
-            bullet("Track metadata cache, cover art, and unshared thumbnails".to_string()),
-            bullet("Playlist entry in config.toml".to_string()),
-        ]
-        .spacing(4),
+        items,
     ]
     .spacing(12);
 
     if modal.external_md {
-        content = content.push(
-            text("Warning: this .md file is outside your playlists folder and will be permanently deleted.")
+        content = content
+            .push(
+                text(format!(
+                    "This .md file is outside your playlists folder ({}).",
+                    modal.md_path
+                ))
                 .size(11.5)
                 .color(p.yellow_text),
-        );
+            )
+            .push(
+                iced::widget::checkbox(modal.delete_external_md)
+                    .label("Also delete external .md file")
+                    .on_toggle(Message::ToggleDeleteExternalMd)
+                    .text_size(12.5),
+            );
     }
     if let Some(err) = &modal.error {
         content = content.push(text(err).size(12).color(p.red_text));

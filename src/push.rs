@@ -127,7 +127,9 @@ pub fn run(home: &Path, cfg: &Config, target: &str, dry_run: bool, yes: bool) ->
         println!("Dry run complete. No remote changes made.");
         return Ok(());
     }
-    if config::find_playlist(cfg, target).is_some_and(|p| p.read_only) {
+    if config::find_playlist(cfg, target)
+        .is_some_and(|p| p.source_of_truth == config::SourceOfTruth::Remote)
+    {
         return Err(format!("Playlist '{target}' is read-only (push disabled)."));
     }
 
@@ -199,7 +201,7 @@ pub fn execute_with_logs(
     log_tx: Option<&Sender<String>>,
 ) -> Result<PushSummary, String> {
     if let Some(pl) = config::find_playlist(cfg, target)
-        && pl.read_only
+        && pl.source_of_truth == config::SourceOfTruth::Remote
     {
         return Err(format!("Playlist '{}' is read-only (push disabled).", pl.name));
     }
@@ -1103,10 +1105,9 @@ pub fn innertube_warning(err: &str) -> Option<&'static str> {
         Some("YouTube session signed out - sign into YouTube in Firefox and retry.")
     } else if err.contains("STATUS_FAILED") {
         Some("InnerTube rejected the edit (STATUS_FAILED) - check Firefox sign-in or YouTube availability.")
-    } else if err.contains("Missing playlistVideoListRenderer")
-        || err.contains("Invalid JSON from InnerTube")
-        || err.contains("InnerTube ")
-    {
+    } else if err.contains("Missing playlistVideoListRenderer") {
+        Some("Missing playlist data from YouTube - if multiple Firefox accounts are signed in, switch your default YouTube account to the one owning this playlist.")
+    } else if err.contains("Invalid JSON from InnerTube") || err.contains("InnerTube ") {
         Some("InnerTube returned an unexpected response - push may be temporarily unavailable.")
     } else {
         None
@@ -1451,7 +1452,7 @@ mod tests {
         assert!(innertube_warning("{\"loggedOut\":true}").unwrap().contains("signed out"));
         assert!(innertube_warning("No SAPISID cookie found").unwrap().contains("signed out"));
         assert!(innertube_warning("edit_playlist status=STATUS_FAILED").unwrap().contains("STATUS_FAILED"));
-        assert!(innertube_warning("Missing playlistVideoListRenderer").unwrap().contains("unexpected response"));
+        assert!(innertube_warning("Missing playlistVideoListRenderer").unwrap().contains("default YouTube account"));
         assert!(innertube_warning("unrelated IO error").is_none());
     }
 }

@@ -489,6 +489,7 @@ fn boot(
         raw_match_idx: 0,
         push_diff_match_idx: 0,
         connect_url: String::new(),
+        connect_source_of_truth: config::SourceOfTruth::Both,
         connect_error: None,
         push_preview: None,
         busy: false,
