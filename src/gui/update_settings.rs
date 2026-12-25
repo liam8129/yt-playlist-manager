@@ -86,12 +86,15 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
         }
         Message::ConsoleHistoryStep(delta) => {
             let console_visible = state.console_open || state.console_window.is_some();
-            if !console_visible
-                || state.console_history.is_empty()
-                || state.mode == ViewMode::Raw
-                || state.push_modal.is_some()
-                || state.add_song_modal.is_some()
-            {
+            if !console_visible || state.console_history.is_empty() {
+                return Task::none();
+            }
+            // Ask Iced directly so Up/Down only steps history when `>` actually has focus.
+            operation::is_focused(state.console_input_id.clone())
+                .map(move |focused| Message::ConsoleHistoryApply(delta, focused))
+        }
+        Message::ConsoleHistoryApply(delta, focused) => {
+            if !focused || state.console_history.is_empty() {
                 return Task::none();
             }
             let len = state.console_history.len();
