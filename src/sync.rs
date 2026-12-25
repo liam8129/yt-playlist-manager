@@ -151,8 +151,7 @@ pub fn looks_like_local_md_input(trimmed: &str) -> bool {
         || (trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':')
 }
 
-/// Validates an existing `.md` file, copies it into `<home>/playlists/` if external,
-/// and registers (or updates) it in `config.toml`.
+/// Validates an existing `.md` file and registers (or updates) it in `config.toml` at its current path.
 pub fn register_existing_md(
     home: &Path,
     cfg: &mut Config,
@@ -161,61 +160,28 @@ pub fn register_existing_md(
     let (name, url, _) = validate_existing_md_file(home, cfg, md_path)?;
 
     let playlists_root = config::resolve_path(home, &cfg.playlists_dir);
-    fs::create_dir_all(&playlists_root)
-        .map_err(|e| format!("Failed creating {}: {e}", playlists_root.display()))?;
     let abs_src = fs::canonicalize(md_path).unwrap_or_else(|_| md_path.to_path_buf());
     let abs_root = fs::canonicalize(&playlists_root).unwrap_or_else(|_| playlists_root.clone());
 
-    let (md_file_setting, dest_path, copied) = if abs_src.parent() == Some(abs_root.as_path()) {
-        let fname = md_path
+    let md_file_setting = if abs_src.parent() == Some(abs_root.as_path()) {
+        md_path
             .file_name()
             .and_then(|n| n.to_str())
             .map(str::to_string)
-            .unwrap_or_else(|| format!("{}.md", sanitize_name(&name)));
-        (fname, abs_src, false)
+            .unwrap_or_else(|| format!("{}.md", sanitize_name(&name)))
     } else {
-        let base_stem = md_path
-            .file_stem()
-            .and_then(|n| n.to_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(sanitize_name)
-            .unwrap_or_else(|| sanitize_name(&name));
-        let mut fname = format!("{base_stem}.md");
-        let mut dest = playlists_root.join(&fname);
-        let mut n = 2usize;
-        while dest.exists() {
-            let same_url = fs::read_to_string(&dest)
-                .ok()
-                .map(|raw| normalize_playlist_url(markdown::parse(&raw, &name, "").url.trim()) == url)
-                .unwrap_or(false);
-            if same_url {
-                break;
-            }
-            fname = format!("{base_stem} ({n}).md");
-            dest = playlists_root.join(&fname);
-            n += 1;
-        }
-        fs::copy(md_path, &dest)
-            .map_err(|e| format!("Failed copying .md file into {}: {e}", dest.display()))?;
-        (fname, dest, true)
+        // Keep external `.md` files in place instead of copying them into `.ypm/playlists/`.
+        abs_src.to_string_lossy().to_string()
     };
 
     if let Some(idx) = cfg.playlists.iter().position(|p| p.url == url) {
         cfg.playlists[idx].md_file = md_file_setting;
         config::save(home, cfg)?;
-        let msg = if copied {
-            format!(
-                "Linked '{}' (copied to {})",
-                cfg.playlists[idx].name,
-                dest_path.display()
-            )
-        } else {
-            format!(
-                "Linked '{}' to {}",
-                cfg.playlists[idx].name,
-                dest_path.display()
-            )
-        };
+        let msg = format!(
+            "Linked '{}' to {}",
+            cfg.playlists[idx].name,
+            abs_src.display()
+        );
         Ok((cfg.playlists[idx].clone(), msg))
     } else {
         let entry = PlaylistConfig {
@@ -228,11 +194,7 @@ pub fn register_existing_md(
         };
         cfg.playlists.push(entry.clone());
         config::save(home, cfg)?;
-        let msg = if copied {
-            format!("Added '{}' (copied to {})", entry.name, dest_path.display())
-        } else {
-            format!("Added '{}' from {}", entry.name, dest_path.display())
-        };
+        let msg = format!("Added '{}' from {}", entry.name, abs_src.display());
         Ok((entry, msg))
     }
 }
@@ -301,12 +263,11 @@ pub fn discover_folder_playlists(home: &Path, cfg: &mut Config) -> Vec<String> {
     discovered
 }
 
-/// Removes a playlist from `config.toml` and deletes its cached metadata, artwork, downloads, and optional `.md` file.
+/// Removes a playlist from `config.toml` and deletes its `.md` file, downloads, cached metadata, artwork, and unshared thumbnails.
 pub fn delete_playlist_data(
     home: &Path,
     cfg: &mut Config,
     playlist_idx: usize,
-    delete_md: bool,
 ) -> Result<String, String> {
     if playlist_idx >= cfg.playlists.len() {
         return Err("Playlist no longer exists.".to_string());
@@ -349,9 +310,10 @@ pub fn delete_playlist_data(
 
     let pl_dl_dir = config::resolve_playlist_downloads_dir(home, cfg, &pl);
     let pl_dl_prefix = format!("{}/", sanitize_name(&pl.name));
-    let dir_shared = cfg.playlists.iter().enumerate().any(|(i, other)| {
-        i != playlist_idx && config::resolve_playlist_downloads_dir(home, cfg, other) == pl_dl_dir
-    });
+    let dir_shared = cfg
+        .playlists
+        .iter()
+        .any(|other| config::resolve_playlist_downloads_dir(home, cfg, other) == pl_dl_dir);
     if !dir_shared && pl_dl_dir.is_dir() {
         let _ = fs::remove_dir_all(&pl_dl_dir);
     }
@@ -363,6 +325,12 @@ pub fn delete_playlist_data(
     }
     if !tc.avatar_file.trim().is_empty() && !still_used_avatars.contains(&tc.avatar_file) {
         let _ = fs::remove_file(cache_dir.join(&tc.avatar_file));
+    }
+    let thumbs_dir = cache_dir.join("thumbs");
+    for id in &doomed_ids {
+        if !still_used_ids.contains(id) {
+            let _ = fs::remove_file(thumbs_dir.join(format!("{}.jpg", sanitize_name(id))));
+        }
     }
 
     let mut manifest = cache::load_manifest(home);
@@ -377,16 +345,12 @@ pub fn delete_playlist_data(
     });
     let _ = cache::save_manifest(home, &manifest);
 
-    if delete_md && md_path.is_file() {
+    if md_path.is_file() {
         let _ = fs::remove_file(&md_path);
     }
     config::save(home, cfg)?;
 
-    if delete_md {
-        Ok(format!("Deleted '{}', downloads, cache, and .md file.", pl.name))
-    } else {
-        Ok(format!("Deleted '{}' and its downloads/cache (kept .md file).", pl.name))
-    }
+    Ok(format!("Deleted '{}', downloads, cache, thumbnails, and .md file.", pl.name))
 }
 
 /// Connects a remote playlist URL, creates its `.md` + metadata cache, and returns right before downloading.
@@ -2432,8 +2396,11 @@ mod tests {
         fs::write(dir.join("downloads").join("Mix A").join("S1.opus"), b"audio").unwrap();
         fs::create_dir_all(dir.join("cache").join("avatars")).unwrap();
         fs::create_dir_all(dir.join("cache").join("covers")).unwrap();
+        fs::create_dir_all(dir.join("cache").join("thumbs")).unwrap();
         fs::write(dir.join("cache").join("avatars").join("SharedCreator.jpg"), b"av").unwrap();
         fs::write(dir.join("cache").join("covers").join("Mix A.jpg"), b"cov").unwrap();
+        fs::write(dir.join("cache").join("thumbs").join("vid_only_a.jpg"), b"t1").unwrap();
+        fs::write(dir.join("cache").join("thumbs").join("vid_shared.jpg"), b"t2").unwrap();
 
         let tc_a = TrackCache {
             avatar_file: "avatars/SharedCreator.jpg".to_string(),
@@ -2461,7 +2428,7 @@ mod tests {
         manifest.failed.insert("vid_only_a".to_string(), "err".to_string());
         cache::save_manifest(&dir, &manifest).unwrap();
 
-        delete_playlist_data(&dir, &mut cfg, 0, true).expect("delete Mix A");
+        delete_playlist_data(&dir, &mut cfg, 0).expect("delete Mix A");
         assert_eq!(cfg.playlists.len(), 1);
         assert_eq!(cfg.playlists[0].name, "Mix B");
         assert!(!md_a.exists());
@@ -2470,6 +2437,8 @@ mod tests {
         assert!(!cache::track_cache_path(&dir, "Mix A").exists());
         assert!(!dir.join("cache").join("covers").join("Mix A.jpg").exists());
         assert!(dir.join("cache").join("avatars").join("SharedCreator.jpg").exists());
+        assert!(!dir.join("cache").join("thumbs").join("vid_only_a.jpg").exists());
+        assert!(dir.join("cache").join("thumbs").join("vid_shared.jpg").exists());
 
         let m_after = cache::load_manifest(&dir);
         assert!(!m_after.tracks.contains_key("vid_only_a"));
