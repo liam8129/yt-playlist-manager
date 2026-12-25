@@ -149,8 +149,9 @@ pub struct PlaylistContextMenu {
 pub struct DeletePlaylistModal {
     pub playlist_idx: usize,
     pub name: String,
-    pub inside_playlists_dir: bool,
-    pub delete_md: bool,
+    pub md_path: String,
+    pub downloads_dir: String,
+    pub external_md: bool,
     pub error: Option<String>,
 }
 
@@ -499,7 +500,6 @@ pub enum Message {
     ClosePlaylistContextMenu,
     OpenDeletePlaylistModal,
     CloseDeletePlaylistModal,
-    ToggleDeletePlaylistMd(bool),
     ConfirmDeletePlaylist,
     SelectSection(Option<usize>),
     SelectStatusFilter(StatusFilter),

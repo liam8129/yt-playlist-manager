@@ -15,7 +15,6 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::ClosePlaylistContextMenu
         | Message::OpenDeletePlaylistModal
         | Message::CloseDeletePlaylistModal
-        | Message::ToggleDeletePlaylistMd(..)
         | Message::ConfirmDeletePlaylist
         | Message::SelectSection(..)
         | Message::SelectStatusFilter(..)

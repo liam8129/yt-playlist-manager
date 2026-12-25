@@ -100,6 +100,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                 return Task::none();
             };
             let md_path = config::resolve_playlist_md_path(&state.home, &state.cfg, cfg_pl);
+            let dl_dir = config::resolve_playlist_downloads_dir(&state.home, &state.cfg, cfg_pl);
             let pl_dir = config::resolve_path(&state.home, &state.cfg.playlists_dir);
             let abs_md = fs::canonicalize(&md_path).unwrap_or_else(|_| md_path.clone());
             let abs_dir = fs::canonicalize(&pl_dir).unwrap_or(pl_dir);
@@ -107,20 +108,15 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             state.delete_playlist_modal = Some(DeletePlaylistModal {
                 playlist_idx: menu.playlist_idx,
                 name: cfg_pl.name.clone(),
-                inside_playlists_dir: inside,
-                delete_md: inside,
+                md_path: md_path.display().to_string(),
+                downloads_dir: dl_dir.display().to_string(),
+                external_md: !inside,
                 error: None,
             });
             Task::none()
         }
         Message::CloseDeletePlaylistModal => {
             state.delete_playlist_modal = None;
-            Task::none()
-        }
-        Message::ToggleDeletePlaylistMd(val) => {
-            if let Some(m) = &mut state.delete_playlist_modal {
-                m.delete_md = val;
-            }
             Task::none()
         }
         Message::ConfirmDeletePlaylist => {
@@ -130,12 +126,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             if state.busy {
                 return push_log(state, "Wait for current background job before deleting a playlist.");
             }
-            match sync::delete_playlist_data(
-                &state.home,
-                &mut state.cfg,
-                modal.playlist_idx,
-                modal.delete_md,
-            ) {
+            match sync::delete_playlist_data(&state.home, &mut state.cfg, modal.playlist_idx) {
                 Ok(msg) => {
                     let was_active = state.active_pl == modal.playlist_idx;
                     state.push_preview = None;

@@ -717,27 +717,31 @@ fn view_delete_playlist_modal<'a>(
     p: style::Palette,
     modal: &'a super::DeletePlaylistModal,
 ) -> Element<'a, Message> {
+    let bullet = |line: String| text(format!("• {line}")).size(12).color(p.muted);
     let mut content = column![
         text("Delete Playlist")
             .size(18)
             .font(style::bold_font())
             .color(p.text),
         text(format!(
-            "This removes '{}' from ypm and deletes its downloaded audio, .m3u8 files, cover art, and cache.",
+            "Are you sure you want to delete '{}' and all of the following?",
             modal.name
         ))
         .size(12.5)
-        .color(p.muted),
-        iced::widget::checkbox(modal.delete_md)
-            .label("Also delete .md file")
-            .on_toggle(Message::ToggleDeletePlaylistMd)
-            .text_size(12.5),
+        .color(p.text),
+        column![
+            bullet(format!("Markdown file: {}", modal.md_path)),
+            bullet(format!("Downloads & .m3u8 files: {}", modal.downloads_dir)),
+            bullet("Track metadata cache, cover art, and unshared thumbnails".to_string()),
+            bullet("Playlist entry in config.toml".to_string()),
+        ]
+        .spacing(4),
     ]
     .spacing(12);
 
-    if modal.inside_playlists_dir && !modal.delete_md {
+    if modal.external_md {
         content = content.push(
-            text("Note: keeping an .md file inside your playlists folder means ypm will auto-rediscover it on restart.")
+            text("Warning: this .md file is outside your playlists folder and will be permanently deleted.")
                 .size(11.5)
                 .color(p.yellow_text),
         );
