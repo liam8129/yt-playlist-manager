@@ -16,7 +16,12 @@ use iced::{Background, Border, Color, ContentFit, Element, Length, Padding, wind
 pub fn view_window(state: &AppState, win_id: window::Id) -> Element<'_, Message> {
     let p = state.palette();
     if Some(win_id) == state.console_window {
-        wrap_borderless_frame(p, win_id, view_console_window(state, win_id))
+        wrap_borderless_frame(
+            p,
+            win_id,
+            state.console_maximized,
+            view_console_window(state, win_id),
+        )
     } else {
         let titlebar = view_titlebar(state, p, win_id);
         // Always render a 1px `Rule` (transparent when hidden) so toggling pane borders is purely visual with zero layout/tree shift.
@@ -79,7 +84,12 @@ pub fn view_window(state: &AppState, win_id: window::Id) -> Element<'_, Message>
             no_slot()
         };
 
-        wrap_borderless_frame(p, win_id, stack![body, drag_slot, menu_slot].into())
+        wrap_borderless_frame(
+            p,
+            win_id,
+            state.main_maximized,
+            stack![body, drag_slot, menu_slot].into(),
+        )
     }
 }
 
@@ -838,9 +848,11 @@ fn rail_icon_btn<'a>(
 fn wrap_borderless_frame<'a>(
     _p: style::Palette,
     win_id: window::Id,
+    is_maximized: bool,
     body: Element<'a, Message>,
 ) -> Element<'a, Message> {
-    let e = 3.0;
+    // Collapse hit strips to 0px while maximized so edges never show dead resize cursors (keeps widget tree stable).
+    let e = if is_maximized { 0.0 } else { 3.0 };
     let corner = |dir, cur| {
         mouse_area(container(space()).width(e).height(e))
             .on_press(Message::StartWindowResize(win_id, dir))
@@ -984,13 +996,19 @@ fn view_titlebar<'a>(
     let (rail_w, _) = state.clamped_pane_widths();
     let bar_w = (state.window_width - rail_w).max(360.0);
 
-    let history_btn = |label: &'static str, enabled: bool, msg: Message| {
+    let history_btn = |icon: &'a iced::widget::svg::Handle, enabled: bool, msg: Message| {
         button(
-            text(label)
-                .size(12.5)
-                .color(if enabled { p.text } else { p.dim }),
+            container(super::tint_svg(
+                icon,
+                14.0,
+                if enabled { p.text } else { p.dim },
+            ))
+            .center_x(20)
+            .center_y(20),
         )
-        .padding([3, 7])
+        .width(22)
+        .height(22)
+        .padding(0)
         .on_press_maybe(enabled.then_some(msg))
         .style(move |_, s| {
             style::soft_button(p, enabled && matches!(s, button::Status::Hovered))
@@ -998,8 +1016,8 @@ fn view_titlebar<'a>(
     };
 
     let left_group = row![
-        history_btn("<", !state.nav_back.is_empty(), Message::NavBack),
-        history_btn(">", !state.nav_forward.is_empty(), Message::NavForward),
+        history_btn(&state.icons.chevron_left, !state.nav_back.is_empty(), Message::NavBack),
+        history_btn(&state.icons.chevron_right, !state.nav_forward.is_empty(), Message::NavForward),
     ]
     .spacing(2)
     .padding(Padding {
@@ -1064,10 +1082,14 @@ fn view_titlebar<'a>(
     .spacing(7)
     .align_y(Vertical::Center);
 
-    if state.page == NavPage::PlaylistDetail
+    let show_raw_search_nav = state.page == NavPage::PlaylistDetail
         && state.mode == ViewMode::Raw
-        && !state.query.trim().is_empty()
-    {
+        && !state.query.trim().is_empty();
+    let show_visual_counts = state.page == NavPage::PlaylistDetail
+        && state.mode == ViewMode::Visual
+        && !state.query.trim().is_empty();
+
+    if show_raw_search_nav {
         let count = state.raw_match_count;
         let label = if count == 0 {
             "0/0".to_string()
@@ -1075,26 +1097,63 @@ fn view_titlebar<'a>(
             format!("{}/{}", (state.raw_match_idx % count) + 1, count)
         };
         let has_matches = count > 0;
-        search_row = search_row
-            .push(text(label).size(10.5).font(state.mono_font).color(p.muted))
-            .push(
-                button(text("<").size(11).color(p.text))
-                    .padding([1, 5])
-                    .on_press_maybe(has_matches.then_some(Message::RawSearchStep(-1)))
-                    .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+        let step_btn = |icon: &'a iced::widget::svg::Handle, step: isize| {
+            button(
+                container(super::tint_svg(
+                    icon,
+                    13.0,
+                    if has_matches { p.text } else { p.dim },
+                ))
+                .center_x(18)
+                .center_y(18),
             )
-            .push(
-                button(text(">").size(11).color(p.text))
-                    .padding([1, 5])
-                    .on_press_maybe(has_matches.then_some(Message::RawSearchStep(1)))
-                    .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
-            );
+            .width(18)
+            .height(18)
+            .padding(0)
+            .on_press_maybe(has_matches.then_some(Message::RawSearchStep(step)))
+            .style(move |_, s| {
+                style::soft_button(p, has_matches && matches!(s, button::Status::Hovered))
+            })
+        };
+        search_row = search_row.push(
+            row![
+                container(text(label).size(10.5).font(state.mono_font).color(p.muted))
+                    .height(Length::Fill)
+                    .center_y(Length::Fill),
+                row![
+                    step_btn(&state.icons.chevron_up, -1),
+                    step_btn(&state.icons.chevron_down, 1),
+                ]
+                .spacing(1)
+                .align_y(Vertical::Center),
+            ]
+            .spacing(4)
+            .align_y(Vertical::Center),
+        );
+    } else if show_visual_counts {
+        let (shown, total) = views_tracks::active_track_counts(state);
+        search_row = search_row.push(
+            container(
+                text(format!("{shown}/{total}"))
+                    .size(10.5)
+                    .font(state.mono_font)
+                    .color(p.muted),
+            )
+            .height(Length::Fill)
+            .center_y(Length::Fill),
+        );
     }
 
+    let search_pad_right = if show_raw_search_nav { 5.0 } else { 11.0 };
     let center_search = container(search_row)
         .width(search_w)
         .height(28)
-        .padding([0, 11])
+        .padding(Padding {
+            top: 0.0,
+            right: search_pad_right,
+            bottom: 0.0,
+            left: 11.0,
+        })
         .center_y(28)
         .style(move |_| style::search_box(p));
 
