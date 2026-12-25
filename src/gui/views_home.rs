@@ -365,18 +365,14 @@ pub fn view_add_playlist_page(state: &AppState) -> Element<'_, Message> {
     .style(move |_, s| {
         let hovered = drag_active || matches!(s, button::Status::Hovered);
         button::Style {
-            background: Some(iced::Background::Color(if drag_active {
-                p.maroon_highlight
-            } else if hovered {
-                p.maroon_hover
+            background: Some(iced::Background::Color(if drag_active || hovered {
+                style::neutral_hover(p)
             } else {
                 p.main_bg
             })),
             text_color: if hovered { p.text } else { p.muted },
             border: iced::Border {
-                color: if drag_active {
-                    p.maroon_border
-                } else if hovered {
+                color: if drag_active || hovered {
                     p.border_strong
                 } else {
                     p.border

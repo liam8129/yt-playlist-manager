@@ -97,34 +97,35 @@ fn view_sections_pane<'a>(
     pl: &'a super::LoadedPlaylist,
 ) -> Element<'a, Message> {
     let total = pl.total_count();
-    let downloaded = pl
-        .doc
-        .all_tracks()
-        .iter()
-        .filter(|t| state.downloaded_ids.contains(&t.id))
-        .count();
-
     let (_, sections_w) = state.clamped_pane_widths();
     let inner_w = (sections_w - 24.0).max(150.0);
 
-    let title_col = container(
-        column![
-            text(&pl.name)
-                .size(18)
-                .font(style::bold_font())
-                .color(p.text),
-            text(format!("{total} tracks · {downloaded} downloaded"))
-                .size(12)
-                .color(p.muted),
-        ]
-        .spacing(3),
+    let pl_settings_active = state.is_active_pl_settings_open();
+    let settings_icon_btn = button(
+        container(super::tint_svg(
+            &state.icons.settings,
+            14.0,
+            if pl_settings_active { p.text } else { p.muted },
+        ))
+        .center_x(24)
+        .center_y(24),
     )
-    .width(Length::Fill)
-    .clip(true);
+    .width(24)
+    .height(24)
+    .padding(0)
+    .on_press(Message::TogglePlaylistSettings)
+    .style(move |_, s| {
+        let hov = matches!(s, button::Status::Hovered);
+        if pl_settings_active {
+            style::tray_nav_button(p, true, hov)
+        } else {
+            style::soft_button(p, hov)
+        }
+    });
 
-    let mut top_header_row = Row::new()
-        .push(title_col)
-        .spacing(10)
+    let mut meta_row = Row::new()
+        .push(settings_icon_btn)
+        .spacing(6)
         .align_y(Vertical::Center);
 
     let owner_clean = pl.owner_name.trim();
@@ -143,48 +144,63 @@ fn view_sections_pane<'a>(
         } else {
             channel_search_url(owner_clean)
         };
-        owner_row = owner_row.push(text(owner_clean).size(12).color(p.text));
+        owner_row = owner_row.push(text(owner_clean).size(12));
 
         let owner_el: Element<'_, Message> = button(owner_row)
             .padding([2, 0])
             .on_press(Message::OpenUrl(target_url))
             .style(move |_, s| style::flat_link_button(p, matches!(s, button::Status::Hovered)))
             .into();
-        top_header_row = top_header_row.push(owner_el);
+        meta_row = meta_row.push(owner_el);
     }
 
-    let mut header_col = column![top_header_row].spacing(10);
+    let title_w = (sections_w - 38.0).max(120.0);
+    let est_units = pl
+        .name
+        .chars()
+        .map(|c| {
+            if matches!(c, 'i' | 'l' | 'I' | '!' | '.' | ',' | ':' | ';' | ' ' | '(' | ')') {
+                0.38
+            } else if c.is_ascii_uppercase() {
+                0.72
+            } else {
+                0.60
+            }
+        })
+        .sum::<f32>()
+        .max(1.0);
+    let title_size = (title_w / est_units).clamp(13.0, 24.0);
 
-    let pl_settings_active = state.is_active_pl_settings_open();
-    let pl_settings_toggle = button(
-        row![
-            super::tint_svg(&state.icons.settings, 14.0, p.text),
-            text("Playlist Settings").size(12.5).color(p.text),
-            super::tint_svg(
-                if pl_settings_active {
-                    &state.icons.chevron_up
-                } else {
-                    &state.icons.chevron_down
-                },
-                12.0,
-                p.muted,
-            ),
-        ]
-        .spacing(7)
-        .align_y(Vertical::Center),
+    // Fixed title slot height so smaller/larger scaled names never shift rows below it.
+    let title_box = container(
+        text(&pl.name)
+            .size(title_size)
+            .font(style::bold_font())
+            .color(p.text)
+            .wrapping(text::Wrapping::None),
     )
     .width(Length::Fill)
-    .padding([6, 8])
-    .on_press(Message::TogglePlaylistSettings)
-    .style(move |_, s| {
-        let hov = matches!(s, button::Status::Hovered);
-        if pl_settings_active {
-            style::tray_nav_button(p, true, hov)
-        } else {
-            style::soft_button(p, hov)
-        }
-    });
-    header_col = header_col.push(pl_settings_toggle);
+    .height(32)
+    .align_y(Vertical::Bottom)
+    .clip(true);
+
+    let title_col = container(
+        column![title_box, meta_row]
+            .spacing(4)
+            .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding(Padding {
+        top: 4.0,
+        right: 0.0,
+        bottom: 2.0,
+        left: 8.0,
+    })
+    .clip(true);
+
+    let header_divider = rule::horizontal(1).style(move |_| style::divider_rule(p));
+
+    let mut header_col = column![title_col, header_divider].spacing(10);
 
     let tools_toggle = button(
         row![
@@ -485,7 +501,19 @@ fn section_row_btn<'a>(
     .width(Length::Fill)
     .padding([6, 8])
     .on_press(Message::SelectSection(target))
-    .style(move |_, s| style::nav_button(p, active, matches!(s, button::Status::Hovered)))
+    .style(move |_, s| {
+        let hovered = matches!(s, button::Status::Hovered);
+        button::Style {
+            background: (active || hovered)
+                .then_some(iced::Background::Color(style::neutral_hover(p))),
+            border: iced::Border {
+                radius: iced::border::Radius::from(6.0),
+                ..Default::default()
+            },
+            text_color: p.text,
+            ..Default::default()
+        }
+    })
     .into()
 }
 
@@ -757,6 +785,7 @@ fn view_visual_tracks<'a>(
     };
 
     let header_row = row![
+        space::horizontal(),
         container(
             text(shown_label)
                 .size(11)
@@ -765,7 +794,6 @@ fn view_visual_tracks<'a>(
                 .wrapping(text::Wrapping::None),
         )
         .clip(true),
-        space::horizontal(),
         playlist_toolbar_controls(state, p),
     ]
     .spacing(10)
@@ -966,7 +994,7 @@ fn insert_gap_slot<'a>(
                 .width(Length::Fill)
                 .height(2)
                 .style(move |_| iced::widget::container::Style {
-                    background: Some(iced::Background::Color(p.accent_text)),
+                    background: Some(iced::Background::Color(p.text)),
                     border: iced::Border {
                         radius: iced::border::Radius::from(1.0),
                         ..Default::default()
@@ -1338,7 +1366,7 @@ fn view_compact_track_row<'a>(
         .height(28)
         .style(move |_| {
             style::pane_bg(if is_selected {
-                p.accent_text
+                p.text
             } else {
                 p.border_strong
             })
@@ -1896,7 +1924,7 @@ fn view_grid_track_card<'a>(
                 .width(3)
                 .height(thumb_h)
                 .style(move |_| iced::widget::container::Style {
-                    background: visible.then_some(iced::Background::Color(p.accent_text)),
+                    background: visible.then_some(iced::Background::Color(p.text)),
                     border: iced::Border {
                         radius: iced::border::Radius::from(1.5),
                         ..Default::default()

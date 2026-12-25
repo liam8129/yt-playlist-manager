@@ -612,7 +612,7 @@ pub fn dim_selectable_text_input(p: Palette, _status: text_input::Status) -> tex
 pub fn insert_plus_button(p: Palette, hovered: bool) -> button::Style {
     button::Style {
         background: Some(Background::Color(if hovered {
-            p.maroon_primary_hover
+            neutral_hover(p)
         } else {
             p.tray_bg
         })),
@@ -621,7 +621,7 @@ pub fn insert_plus_button(p: Palette, hovered: bool) -> button::Style {
             width: 1.0,
             color: p.border_strong,
         },
-        text_color: if hovered { p.primary_text } else { p.text },
+        text_color: p.text,
         ..Default::default()
     }
 }
@@ -669,7 +669,7 @@ pub fn search_input(p: Palette, status: text_input::Status) -> text_input::Style
 pub fn link_text_button(p: Palette, hovered: bool) -> button::Style {
     button::Style {
         background: None,
-        text_color: if hovered { p.accent_text } else { p.muted },
+        text_color: if hovered { p.text } else { p.muted },
         border: Border::default(),
         ..Default::default()
     }
@@ -688,7 +688,7 @@ pub fn dropdown_style(p: Palette, status: pick_list::Status) -> pick_list::Style
         border: Border {
             radius: Radius::from(6.0),
             width: 1.0,
-            color: if active { p.maroon } else { p.border },
+            color: if active { p.border_strong } else { p.border },
         },
     }
 }
@@ -702,8 +702,8 @@ pub fn dropdown_menu_style(p: Palette) -> menu::Style {
             color: p.border_strong,
         },
         text_color: p.text,
-        selected_text_color: p.primary_text,
-        selected_background: Background::Color(p.maroon_primary),
+        selected_text_color: p.text,
+        selected_background: Background::Color(neutral_hover(p)),
         shadow: Shadow {
             color: p.shadow_color,
             offset: Vector::new(0.0, 4.0),
