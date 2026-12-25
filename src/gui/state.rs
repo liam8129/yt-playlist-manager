@@ -249,6 +249,8 @@ pub struct Icons {
     pub console: svg::Handle,
     pub chevron_up: svg::Handle,
     pub chevron_down: svg::Handle,
+    pub chevron_left: svg::Handle,
+    pub chevron_right: svg::Handle,
     pub sections: svg::Handle,
     pub wrench: svg::Handle,
     pub ytdlp: svg::Handle,
@@ -299,11 +301,15 @@ impl Icons {
             list: svg::Handle::from_memory(include_bytes!("../../assets/list-icon.svg").as_slice()),
             console: svg::Handle::from_memory(include_bytes!("../../assets/console-icon.svg").as_slice()),
             chevron_up: svg::Handle::from_memory(
-                b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#000' d='M12 7.5l8 8-1.5 1.5L12 10.5 5.5 17 4 15.5z'/></svg>".as_slice(),
+                b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#000' d='M5.293 14.293l6-6a1 1 0 0 1 1.414 0l6 6a1 1 0 0 1-1.414 1.414L12 10.414l-5.293 5.293a1 1 0 0 1-1.414-1.414z'/></svg>".as_slice(),
             ),
             chevron_down: svg::Handle::from_memory(
-                b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#000' d='M12 16.5l-8-8L5.5 7 12 13.5 18.5 7 20 8.5z'/></svg>".as_slice(),
+                b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#000' d='M5.293 9.707l6 6a1 1 0 0 0 1.414 0l6-6a1 1 0 0 0-1.414-1.414L12 13.586 6.707 8.293a1 1 0 0 0-1.414 1.414z'/></svg>".as_slice(),
             ),
+            chevron_left: svg::Handle::from_memory(
+                b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#000' d='M14.293 5.293l-6 6a1 1 0 0 0 0 1.414l6 6a1 1 0 0 0 1.414-1.414L10.414 12l5.293-5.293a1 1 0 0 0-1.414-1.414z'/></svg>".as_slice(),
+            ),
+            chevron_right: svg::Handle::from_memory(include_bytes!("../../assets/chevron-right-icon.svg").as_slice()),
             sections: svg::Handle::from_memory(include_bytes!("../../assets/sections-icon.svg").as_slice()),
             wrench: svg::Handle::from_memory(include_bytes!("../../assets/wrench-icon.svg").as_slice()),
             ytdlp: svg::Handle::from_memory(include_bytes!("../../assets/yt-dlp.svg").as_slice()),

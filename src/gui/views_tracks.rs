@@ -684,6 +684,63 @@ pub fn playlist_toolbar_controls<'a>(
         .into()
 }
 
+pub(super) fn active_track_counts(state: &AppState) -> (usize, usize) {
+    let Some(pl) = state.playlists.get(state.active_pl) else {
+        return (0, 0);
+    };
+    let q = state.query.trim().to_lowercase();
+    let status_matches = |t: &crate::markdown::Track| {
+        let Some(want) = state.active_status else {
+            return true;
+        };
+        track_status(state.downloaded_ids.contains(&t.id), is_track_unavailable(pl, t)) == want
+    };
+    let active_sec = if state.active_status.is_some() {
+        None
+    } else {
+        state.active_section
+    };
+    let mut matched = 0usize;
+    let mut unavail = 0usize;
+    let mut count_track = |sec_name: &str, t: &crate::markdown::Track| {
+        if track_matches_query(pl, sec_name, t, &q) {
+            matched += 1;
+            if !state.downloaded_ids.contains(&t.id) && is_track_unavailable(pl, t) {
+                unavail += 1;
+            }
+        }
+    };
+    match active_sec {
+        None => {
+            for t in &pl.doc.root_tracks {
+                if status_matches(t) {
+                    count_track(&pl.name, t);
+                }
+            }
+            for sec in &pl.doc.sections {
+                for t in &sec.tracks {
+                    if status_matches(t) {
+                        count_track(&sec.title, t);
+                    }
+                }
+            }
+        }
+        Some(idx) => {
+            if let Some(sec) = pl.doc.sections.get(idx) {
+                for t in &sec.tracks {
+                    count_track(&sec.title, t);
+                }
+            }
+        }
+    }
+    let shown = if state.active_status == Some(StatusFilter::Deleted) {
+        matched
+    } else {
+        matched.saturating_sub(unavail)
+    };
+    (shown, pl.total_count())
+}
+
 fn view_visual_tracks<'a>(
     state: &'a AppState,
     p: style::Palette,
@@ -759,41 +816,8 @@ fn view_visual_tracks<'a>(
         }
     }
 
-    let unavail_in_view = matching
-        .iter()
-        .filter(|e| !state.downloaded_ids.contains(&e.track.id) && is_track_unavailable(pl, e.track))
-        .count();
-    let remote_gap = if active_sec.is_none() && state.active_status.is_none() && q.is_empty() {
-        pl.total_count().saturating_sub(pl.doc.all_tracks().len())
-    } else {
-        0
-    };
-    let shown = if state.active_status == Some(StatusFilter::Deleted) {
-        matching.len()
-    } else {
-        matching.len().saturating_sub(unavail_in_view)
-    };
-    let total_unavail = if state.active_status.is_some() {
-        0
-    } else {
-        unavail_in_view + remote_gap
-    };
-    let shown_label = if total_unavail > 0 {
-        format!("{shown} shown, {total_unavail} unavailable")
-    } else {
-        format!("{shown} shown")
-    };
-
     let header_row = row![
         space::horizontal(),
-        container(
-            text(shown_label)
-                .size(11)
-                .font(state.mono_font)
-                .color(p.dim)
-                .wrapping(text::Wrapping::None),
-        )
-        .clip(true),
         playlist_toolbar_controls(state, p),
     ]
     .spacing(10)
@@ -2093,11 +2117,11 @@ fn line_numbered_scroll<'a>(
     .clip(true)
     .style(move |_| style::panel(p, p.tray_bg, 8.0));
 
-    // Right/bottom padding places scrollbars cleanly outside the rounded card edges.
+    // Put horizontal margin outside `sc` so the horizontal scrollbar ends flush with `inner_card`.
     let mut sc = scrollable(container(inner_card).width(Length::Shrink).padding(Padding {
         top: 0.0,
-        right: 14.0,
-        bottom: 14.0,
+        right: 0.0,
+        bottom: 10.0,
         left: 0.0,
     }))
     .id(scroll_id)
@@ -2112,7 +2136,16 @@ fn line_numbered_scroll<'a>(
     if let Some(target) = on_scroll {
         sc = sc.on_scroll(move |vp| Message::Scrolled(target, vp.absolute_offset().y));
     }
-    sc.into()
+    container(sc)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 0.0,
+            right: 14.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .into()
 }
 
 fn view_raw_editor(state: &AppState, p: style::Palette) -> Element<'_, Message> {

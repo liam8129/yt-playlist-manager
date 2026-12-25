@@ -21,7 +21,21 @@
 - **List Icon (`assets/list-icon.svg`):** Icon made by [Magnific](https://www.flaticon.com/authors/magnific) ([direct-link](https://www.flaticon.com/free-icon/list_2099192?term=list&page=1&position=9&origin=search&related_id=2099192))
 - **Console Icon (`assets/console-icon.svg`):** Icon made by [GCONS](https://www.flaticon.com/authors/gcons) ([direct-link](https://www.flaticon.com/free-icon/terminal_16860915))
 - **Drop File Icon (`assets/drop-file-icon.svg`):** Icon made by [KP Arts](https://www.flaticon.com/authors/kp-arts) ([direct-link](https://www.flaticon.com/free-icon/download_7475765?term=drop+file&page=1&position=3&origin=search&related_id=7475765))
-- **Git Status & Settings Category Icons (`assets/git-compare.svg`, `assets/git-pull-request.svg`, `assets/git-branch-check.svg`, `assets/git-branch-x.svg`, `assets/settings-home-icon.svg`, `assets/dependencies-icon.svg`, `assets/cloud-download-icon.svg`, `assets/customization-icon.svg`, `assets/keybinds-icon.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
+- **Chevron Right Icon (`assets/chevron-right-icon.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
+- **Git Compare Icon (`assets/git-compare.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
+- **Git Pull Request Icon (`assets/git-pull-request.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
+- **Git Pull Request Closed Icon (`assets/git-pull-request-closed.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
+- **Git Branch Check Icon (`assets/git-branch-check.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
+- **Git Branch X Icon (`assets/git-branch-x.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
+- **Settings Home Icon (`assets/settings-home-icon.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
+- **Dependencies Icon (`assets/dependencies-icon.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
+- **Cloud Download Icon (`assets/cloud-download-icon.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
+- **Customization Icon (`assets/customization-icon.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
+- **Keybinds Icon (`assets/keybinds-icon.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
+- **Download Icon (`assets/download-icon.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
+- **Save Icon (`assets/save-icon.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
+- **Update Icon (`assets/update-icon.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
+- **Edit Icon (`assets/edit-icon.svg`):** From [Tabler Icons](https://tabler.io/icons) (MIT License)
 
 
     
