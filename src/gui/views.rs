@@ -410,8 +410,6 @@ fn view_rail(state: &AppState, p: style::Palette, win_id: window::Id) -> Element
 
     let pl_active = state.page == NavPage::PlaylistsHome;
     let st_active = state.page == NavPage::Settings;
-    let console_active =
-        state.gui_cfg.console_mode == "in_app" && state.console_open && state.console_window.is_none();
     let nav_top = column![rail_icon_btn(
         &state.icons.playlists,
         if pl_active { p.accent_text } else { p.text },
@@ -439,11 +437,11 @@ fn view_rail(state: &AppState, p: style::Palette, win_id: window::Id) -> Element
         ),
         rail_icon_btn(
             &state.icons.console,
-            if console_active { p.accent_text } else { p.text },
+            p.text,
             15.0,
             "Console",
             Message::OpenConsoleSidebar,
-            console_active,
+            false,
             p,
         ),
         rail_icon_btn(
@@ -704,8 +702,6 @@ fn view_rail(state: &AppState, p: style::Palette, win_id: window::Id) -> Element
 fn view_rail_old(state: &AppState, p: style::Palette) -> Element<'_, Message> {
     let pl_active = state.page == NavPage::PlaylistsHome;
     let st_active = state.page == NavPage::Settings;
-    let console_active =
-        state.gui_cfg.console_mode == "in_app" && state.console_open && state.console_window.is_none();
     let nav = column![
         rail_icon_btn(
             &state.icons.playlists,
@@ -718,11 +714,11 @@ fn view_rail_old(state: &AppState, p: style::Palette) -> Element<'_, Message> {
         ),
         rail_icon_btn(
             &state.icons.console,
-            if console_active { p.accent_text } else { p.text },
+            p.text,
             15.0,
             "Console",
             Message::OpenConsoleSidebar,
-            console_active,
+            false,
             p,
         ),
         rail_icon_btn(

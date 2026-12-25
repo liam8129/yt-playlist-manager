@@ -579,7 +579,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                         radius: iced::border::Radius::from(6.0),
                         width: 1.0,
                         color: if is_open || hovered {
-                            p.maroon
+                            p.border_strong
                         } else {
                             p.border
                         },
@@ -601,9 +601,9 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
             let hovered = can_update && matches!(st, button::Status::Hovered);
             if update_open {
                 button::Style {
-                    background: Some(iced::Background::Color(p.maroon_highlight)),
+                    background: Some(iced::Background::Color(style::neutral_hover(p))),
                     border: iced::Border {
-                        color: p.maroon_border,
+                        color: p.border_strong,
                         width: 1.0,
                         radius: iced::border::Radius::from(6.0),
                     },
@@ -643,7 +643,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                                     icon: p.muted,
                                     placeholder: p.dim,
                                     value: p.text,
-                                    selection: p.maroon_highlight,
+                                    selection: style::SELECTION_COLOR,
                                 }),
                             preset_swatches(preset),
                         ]
@@ -655,7 +655,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                     .style(move |_| iced::widget::container::Style {
                         background: Some(iced::Background::Color(p.tray_bg)),
                         border: iced::Border {
-                            color: p.maroon_border,
+                            color: p.border_strong,
                             width: 1.0,
                             radius: iced::border::Radius::from(5.0),
                         },
@@ -682,11 +682,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                         let hovered = matches!(st, button::Status::Hovered);
                         button::Style {
                             background: (active || hovered).then_some(iced::Background::Color(
-                                if hovered {
-                                    style::neutral_hover(p)
-                                } else {
-                                    p.maroon_highlight
-                                },
+                                style::neutral_hover(p),
                             )),
                             border: iced::Border {
                                 radius: iced::border::Radius::from(5.0),
@@ -871,7 +867,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                     icon: p.muted,
                     placeholder: p.dim,
                     value: p.text,
-                    selection: p.maroon_highlight,
+                    selection: style::SELECTION_COLOR,
                 }),
             row![
                 swatch_sq(bg_preview),
@@ -1039,7 +1035,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
             .height(16)
             .style(move |_| {
                 style::pane_bg(if active {
-                    p.accent_text
+                    p.text
                 } else {
                     iced::Color::TRANSPARENT
                 })
@@ -1249,7 +1245,7 @@ fn setting_color_row<'a>(
                 background: Some(iced::Background::Color(preview_color)),
                 border: iced::Border {
                     color: if picker_open {
-                        p.maroon_border
+                        p.text
                     } else if hovered {
                         p.border_strong
                     } else {

@@ -749,24 +749,21 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                         state.connect_url.clear();
                         reload_all(state);
                         let target_url = sync::normalize_playlist_url(&pl.url);
-                        state.active_pl = state
+                        let target_idx = state
                             .playlists
                             .iter()
                             .position(|p| sync::normalize_playlist_url(&p.url) == target_url)
                             .unwrap_or_else(|| state.playlists.len().saturating_sub(1));
-                        state.page = NavPage::PlaylistDetail;
-                        state.active_section = None;
-                        sync_raw_editor_if_visible(state);
+                        let select_task = select_playlist_view(state, target_idx, None);
 
                         let log_task = push_highlight(state, added_msg);
-                        let decode_task = spawn_cached_thumbs_decode(state);
                         let backfill_task = spawn_media_backfill(state);
                         let sync_task = if state.online && !state.missing_tools.contains(&"yt-dlp") {
                             start_sync_task(state, Some(pl.name))
                         } else {
                             Task::none()
                         };
-                        Task::batch([log_task, decode_task, backfill_task, sync_task])
+                        Task::batch([log_task, select_task, backfill_task, sync_task])
                     }
                     Err(err) => {
                         state.connect_error = Some(err.clone());
@@ -811,14 +808,12 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                     state.connect_error = None;
                     reload_all(state);
                     let target_url = sync::normalize_playlist_url(&pl.url);
-                    state.active_pl = state
+                    let target_idx = state
                         .playlists
                         .iter()
                         .position(|p| sync::normalize_playlist_url(&p.url) == target_url)
                         .unwrap_or_else(|| state.playlists.len().saturating_sub(1));
-                    state.page = NavPage::PlaylistDetail;
-                    state.active_section = None;
-                    sync_raw_editor_if_visible(state);
+                    let select_task = select_playlist_view(state, target_idx, None);
                     let sync_task = if state.online && !state.missing_tools.contains(&"yt-dlp") {
                         start_sync_task(state, Some(pl.name))
                     } else {
@@ -826,7 +821,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                     };
                     Task::batch([
                         drain,
-                        spawn_cached_thumbs_decode(state),
+                        select_task,
                         spawn_media_backfill(state),
                         sync_task,
                     ])
