@@ -163,7 +163,9 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
     let full_modal =
         state.add_song_modal.is_some() || state.delete_playlist_modal.is_some();
-    let pl_settings_pl = (state.page == NavPage::PlaylistDetail && state.pl_settings_open && !full_modal)
+    let pl_settings_pl = (state.page == NavPage::PlaylistDetail
+        && state.is_active_pl_settings_open()
+        && !full_modal)
         .then(|| state.playlists.get(state.active_pl))
         .flatten();
     let (rail_w, sections_w) = state.clamped_pane_widths();
@@ -413,16 +415,32 @@ fn view_rail(state: &AppState, p: style::Palette, win_id: window::Id) -> Element
     let nav_top = column![rail_icon_btn(
         &state.icons.playlists,
         if pl_active { p.accent_text } else { p.text },
+        15.0,
         "Playlists",
         Message::SelectPage(NavPage::PlaylistsHome),
         pl_active,
         p,
     )]
     .spacing(3);
+    let daemon_icon = if state.daemon_running {
+        &state.icons.pause
+    } else {
+        &state.icons.play
+    };
     let nav_bottom = column![
+        rail_icon_btn(
+            daemon_icon,
+            p.text,
+            12.0,
+            "Daemon",
+            Message::ToggleDaemon,
+            false,
+            p,
+        ),
         rail_icon_btn(
             &state.icons.console,
             if console_active { p.accent_text } else { p.text },
+            15.0,
             "Console",
             Message::OpenConsoleSidebar,
             console_active,
@@ -431,6 +449,7 @@ fn view_rail(state: &AppState, p: style::Palette, win_id: window::Id) -> Element
         rail_icon_btn(
             &state.icons.settings,
             if st_active { p.accent_text } else { p.text },
+            15.0,
             "Settings",
             Message::SelectPage(NavPage::Settings),
             st_active,
@@ -691,6 +710,7 @@ fn view_rail_old(state: &AppState, p: style::Palette) -> Element<'_, Message> {
         rail_icon_btn(
             &state.icons.playlists,
             if pl_active { p.accent_text } else { p.text },
+            15.0,
             "Playlists",
             Message::SelectPage(NavPage::PlaylistsHome),
             pl_active,
@@ -699,6 +719,7 @@ fn view_rail_old(state: &AppState, p: style::Palette) -> Element<'_, Message> {
         rail_icon_btn(
             &state.icons.console,
             if console_active { p.accent_text } else { p.text },
+            15.0,
             "Console",
             Message::OpenConsoleSidebar,
             console_active,
@@ -707,6 +728,7 @@ fn view_rail_old(state: &AppState, p: style::Palette) -> Element<'_, Message> {
         rail_icon_btn(
             &state.icons.settings,
             if st_active { p.accent_text } else { p.text },
+            15.0,
             "Settings",
             Message::SelectPage(NavPage::Settings),
             st_active,
@@ -969,6 +991,7 @@ fn view_playlist_drag_ghost<'a>(
 fn rail_icon_btn<'a>(
     icon: &'a iced::widget::svg::Handle,
     icon_color: Color,
+    icon_size: f32,
     label: &'a str,
     msg: Message,
     active: bool,
@@ -976,7 +999,9 @@ fn rail_icon_btn<'a>(
 ) -> Element<'a, Message> {
     button(
         row![
-            super::tint_svg(icon, 15.0, icon_color),
+            container(super::tint_svg(icon, icon_size, icon_color))
+                .center_x(15)
+                .center_y(15),
             text(label).size(13).color(p.text),
         ]
         .spacing(9)
@@ -1423,12 +1448,6 @@ fn console_inner(
         state.home.display()
     );
 
-    let (daemon_icon, daemon_btn_label) = if state.daemon_running {
-        (&state.icons.pause, "Pause")
-    } else {
-        (&state.icons.play, "Start")
-    };
-
     let title_area = row![
         dot,
         column![
@@ -1455,17 +1474,6 @@ fn console_inner(
 
     let mut header_row = row![
         drag_title,
-        button(
-            row![
-                super::tint_svg(daemon_icon, 10.0, p.text),
-                text(daemon_btn_label).size(11).color(p.text),
-            ]
-            .spacing(5)
-            .align_y(Vertical::Center),
-        )
-        .padding([4, 10])
-        .on_press(Message::ToggleDaemon)
-        .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
         button(text("Clear").size(11).color(p.muted))
             .padding([4, 10])
             .on_press(Message::ClearLogs)

@@ -448,7 +448,7 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             }
         }
         Message::OpenPushModal => {
-            state.pl_settings_open = false;
+            state.set_active_pl_settings_open(false);
             if state
                 .cfg
                 .playlists
