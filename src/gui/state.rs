@@ -335,7 +335,6 @@ pub struct AppState {
     pub real_home: PathBuf,
     pub dev_sandbox: bool,
     pub dev_break_innertube: bool,
-    pub dev_old_sidebar: bool,
     pub cfg: Config,
     pub gui_cfg: persist::GuiConfig,
     pub mono_font: Font,

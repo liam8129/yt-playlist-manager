@@ -418,22 +418,11 @@ fn run_dev_command(state: &mut AppState, sub: Option<&str>) -> Task<Message> {
                 push_highlight(state, "Simulated InnerTube failure DISABLED")
             }
         }
-        Some("sidebar") => {
-            state.dev_old_sidebar = !state.dev_old_sidebar;
-            push_highlight(
-                state,
-                format!(
-                    "Sidebar layout: {} (/dev sidebar to switch)",
-                    if state.dev_old_sidebar { "old" } else { "new" }
-                ),
-            )
-        }
         _ => {
             let l1 = push_log(state, "/dev sandbox   - toggle clean test user (hides PATH tools)");
             let l2 = push_log(state, "/dev reset     - delete ~/.ypm-dev-sandbox");
             let l3 = push_log(state, "/dev innertube - toggle fake Push failure");
-            let l4 = push_log(state, "/dev sidebar   - toggle old vs new sidebar layout");
-            Task::batch([l1, l2, l3, l4])
+            Task::batch([l1, l2, l3])
         }
     }
 }

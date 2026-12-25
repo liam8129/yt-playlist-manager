@@ -409,7 +409,6 @@ fn boot(
         real_home,
         dev_sandbox: false,
         dev_break_innertube: false,
-        dev_old_sidebar: false,
         next_sync_at: Instant::now() + Duration::from_secs(interval_mins * 60),
         next_ytdlp_check_at: Instant::now() + tools::YTDLP_UPDATE_INTERVAL,
         cfg,
