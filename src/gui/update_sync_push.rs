@@ -415,6 +415,16 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             Task::none()
         }
         Message::PushDiffAction(action) => {
+            if let iced::widget::text_editor::Action::Scroll { lines } = &action {
+                let dy = (*lines as f32) * super::views_tracks::CODE_LINE_H;
+                return iced::widget::operation::scroll_by(
+                    state.push_diff_scroll_id.clone(),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
+                );
+            }
+            if matches!(&action, iced::widget::text_editor::Action::Click(_)) {
+                state.push_diff_dragging = true;
+            }
             if !action.is_edit() {
                 state.push_diff_editor.perform(action);
             }

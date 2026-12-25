@@ -13,7 +13,6 @@ pub enum MdToken {
     Url,
     Pipe,
     Archived,
-    Match,
 }
 
 impl MdToken {
@@ -26,7 +25,6 @@ impl MdToken {
                 MdToken::Url => Some(Color::from_rgb8(0, 106, 177)),
                 MdToken::Pipe => Some(Color::from_rgb8(110, 118, 129)),
                 MdToken::Archived => Some(Color::from_rgb8(154, 103, 0)),
-                MdToken::Match => Some(Color::from_rgb8(180, 90, 0)),
             }
         } else {
             match self {
@@ -36,7 +34,6 @@ impl MdToken {
                 MdToken::Url => Some(Color::from_rgb8(118, 178, 232)),
                 MdToken::Pipe => Some(Color::from_rgb8(130, 134, 142)),
                 MdToken::Archived => Some(Color::from_rgb8(220, 220, 170)),
-                MdToken::Match => Some(Color::from_rgb8(255, 213, 79)),
             }
         };
         Format {
@@ -47,7 +44,6 @@ impl MdToken {
 }
 
 pub struct MarkdownHighlighter {
-    query: String,
     current_line: usize,
     spans: Vec<(Range<usize>, MdToken)>,
 }
@@ -57,16 +53,14 @@ impl Highlighter for MarkdownHighlighter {
     type Highlight = MdToken;
     type Iterator<'a> = std::vec::IntoIter<(Range<usize>, MdToken)>;
 
-    fn new(settings: &Self::Settings) -> Self {
+    fn new(_settings: &Self::Settings) -> Self {
         Self {
-            query: settings.trim().to_lowercase(),
             current_line: 0,
             spans: Vec::new(),
         }
     }
 
-    fn update(&mut self, new_settings: &Self::Settings) {
-        self.query = new_settings.trim().to_lowercase();
+    fn update(&mut self, _new_settings: &Self::Settings) {
         self.current_line = 0;
     }
 
@@ -89,13 +83,11 @@ impl Highlighter for MarkdownHighlighter {
                     let url_end = url_start + close_rel;
                     self.spans.push((url_start..url_end, MdToken::Url));
                     self.spans.push((url_end..line.len(), MdToken::Text));
-                    let out = overlay_search_matches(&self.spans, line, &self.query);
-                    return out.into_iter();
+                    return self.spans.clone().into_iter();
                 }
             }
             self.spans.push((0..line.len(), MdToken::Heading));
-            let out = overlay_search_matches(&self.spans, line, &self.query);
-            return out.into_iter();
+            return self.spans.clone().into_iter();
         }
 
         let mut pos = 0usize;
@@ -144,7 +136,7 @@ impl Highlighter for MarkdownHighlighter {
             self.spans.push((pos..line.len(), MdToken::Text));
         }
 
-        overlay_search_matches(&self.spans, line, &self.query).into_iter()
+        self.spans.clone().into_iter()
     }
 
     fn current_line(&self) -> usize {
@@ -196,88 +188,6 @@ pub fn find_line_match_ranges(line: &str, query_lower: &str) -> Vec<Range<usize>
     matches
 }
 
-fn overlay_search_matches(
-    base: &[(Range<usize>, MdToken)],
-    line: &str,
-    query_lower: &str,
-) -> Vec<(Range<usize>, MdToken)> {
-    if query_lower.is_empty() {
-        return base.to_vec();
-    }
-    let matches = find_line_match_ranges(line, query_lower);
-    if matches.is_empty() {
-        return base.to_vec();
-    }
-
-    let mut out = Vec::with_capacity(base.len() + matches.len() * 2);
-    for (span, tok) in base {
-        let mut cursor = span.start;
-        for m in &matches {
-            if m.end <= cursor {
-                continue;
-            }
-            if m.start >= span.end {
-                break;
-            }
-            if cursor < m.start {
-                out.push((cursor..m.start, *tok));
-            }
-            let hi_end = m.end.min(span.end);
-            out.push((m.start.max(cursor)..hi_end, MdToken::Match));
-            cursor = hi_end;
-        }
-        if cursor < span.end {
-            out.push((cursor..span.end, *tok));
-        }
-    }
-    out
-}
-
-pub struct ConsoleHighlighter {
-    kinds: Vec<super::style::LogKind>,
-    current_line: usize,
-}
-
-impl Highlighter for ConsoleHighlighter {
-    type Settings = Vec<super::style::LogKind>;
-    type Highlight = super::style::LogKind;
-    type Iterator<'a> = std::vec::IntoIter<(Range<usize>, super::style::LogKind)>;
-
-    fn new(settings: &Self::Settings) -> Self {
-        Self {
-            kinds: settings.clone(),
-            current_line: 0,
-        }
-    }
-
-    fn update(&mut self, new_settings: &Self::Settings) {
-        self.kinds = new_settings.clone();
-        self.current_line = 0;
-    }
-
-    fn change_line(&mut self, line: usize) {
-        self.current_line = line;
-    }
-
-    fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
-        let kind = self
-            .kinds
-            .get(self.current_line)
-            .copied()
-            .unwrap_or(super::style::LogKind::Info);
-        self.current_line += 1;
-        if line.is_empty() {
-            Vec::new().into_iter()
-        } else {
-            vec![(0..line.len(), kind)].into_iter()
-        }
-    }
-
-    fn current_line(&self) -> usize {
-        self.current_line
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PushDiffSettings {
     pub kinds: Vec<crate::push::DiffKind>,
@@ -291,7 +201,6 @@ pub enum PushDiffToken {
     Delete,
     Add,
     Move,
-    Match,
 }
 
 impl PushDiffToken {
@@ -303,7 +212,6 @@ impl PushDiffToken {
                 PushDiffToken::Delete | PushDiffToken::Add | PushDiffToken::Move => {
                     Some(Color::from_rgb(0.094, 0.102, 0.122))
                 }
-                PushDiffToken::Match => Some(Color::from_rgb8(180, 90, 0)),
             }
         } else {
             match self {
@@ -312,7 +220,6 @@ impl PushDiffToken {
                 PushDiffToken::Delete | PushDiffToken::Add | PushDiffToken::Move => {
                     Some(Color::from_rgb(0.945, 0.953, 0.965))
                 }
-                PushDiffToken::Match => Some(Color::from_rgb8(255, 213, 79)),
             }
         };
         Format {
@@ -324,7 +231,6 @@ impl PushDiffToken {
 
 pub struct PushDiffHighlighter {
     kinds: Vec<crate::push::DiffKind>,
-    query: String,
     current_line: usize,
     spans: Vec<(Range<usize>, PushDiffToken)>,
 }
@@ -337,7 +243,6 @@ impl Highlighter for PushDiffHighlighter {
     fn new(settings: &Self::Settings) -> Self {
         Self {
             kinds: settings.kinds.clone(),
-            query: settings.query.trim().to_lowercase(),
             current_line: 0,
             spans: Vec::new(),
         }
@@ -345,7 +250,6 @@ impl Highlighter for PushDiffHighlighter {
 
     fn update(&mut self, new_settings: &Self::Settings) {
         self.kinds = new_settings.kinds.clone();
-        self.query = new_settings.query.trim().to_lowercase();
         self.current_line = 0;
     }
 
@@ -372,22 +276,7 @@ impl Highlighter for PushDiffHighlighter {
         if line.is_empty() {
             return Vec::new().into_iter();
         }
-        if self.query.is_empty() {
-            self.spans.push((0..line.len(), base_tok));
-        } else {
-            let matches = find_line_match_ranges(line, &self.query);
-            let mut cursor = 0usize;
-            for m in matches {
-                if cursor < m.start {
-                    self.spans.push((cursor..m.start, base_tok));
-                }
-                self.spans.push((m.start..m.end, PushDiffToken::Match));
-                cursor = m.end;
-            }
-            if cursor < line.len() {
-                self.spans.push((cursor..line.len(), base_tok));
-            }
-        }
+        self.spans.push((0..line.len(), base_tok));
         self.spans.clone().into_iter()
     }
 
@@ -401,18 +290,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn overlay_preserves_sorted_non_overlapping_ranges() {
-        let line = "* [Sample Track](https://example.com/v1) | Artist";
-        let base = vec![
-            (0..2, MdToken::Bullet),
-            (2..17, MdToken::Text),
-            (17..39, MdToken::Url),
-            (39..49, MdToken::Text),
-        ];
-        let overlaid = overlay_search_matches(&base, line, "track");
-        for pair in overlaid.windows(2) {
-            assert!(pair[0].0.end <= pair[1].0.start);
-        }
-        assert!(overlaid.iter().any(|(r, t)| *t == MdToken::Match && &line[r.clone()] == "Track"));
+    fn find_line_match_ranges_handles_ascii_and_unicode() {
+        let line = "* [Sample Track](https://example.com/v1) | 測試";
+        let ascii = find_line_match_ranges(line, "track");
+        assert_eq!(ascii.len(), 1);
+        assert_eq!(&line[ascii[0].clone()], "Track");
+
+        let uni = find_line_match_ranges(line, "測試");
+        assert_eq!(uni.len(), 1);
+        assert_eq!(&line[uni[0].clone()], "測試");
     }
 }

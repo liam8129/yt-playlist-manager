@@ -2073,7 +2073,7 @@ fn view_status_pill<'a>(
         .into()
 }
 
-const CODE_LINE_H: f32 = 20.0;
+pub(super) const CODE_LINE_H: f32 = 20.0;
 const CODE_VPAD: f32 = 8.0;
 
 fn line_numbered_scroll<'a>(
@@ -2083,25 +2083,18 @@ fn line_numbered_scroll<'a>(
     code_layer: Element<'a, Message>,
     on_scroll: Option<ScrollTarget>,
 ) -> Element<'a, Message> {
-    // Inner horizontal scroll lets long lines pan smoothly while keeping line numbers pinned.
-    let horiz_code = scrollable(container(code_layer).width(Length::Shrink))
-        .width(Length::Fill)
-        .direction(scrollable::Direction::Horizontal(
-            scrollable::Scrollbar::new().width(6).scroller_width(6),
-        ))
-        .style(move |t, s| style::clean_scrollbar(p, t, s));
-
+    // Single `Direction::Both` scrollable keeps the horizontal scrollbar anchored to the pane bottom.
     let inner_card = container(
-        row![gutter, horiz_code]
-            .width(Length::Fill)
+        row![gutter, code_layer]
+            .width(Length::Shrink)
             .align_y(Vertical::Top),
     )
-    .width(Length::Fill)
+    .width(Length::Shrink)
     .clip(true)
     .style(move |_| style::panel(p, p.tray_bg, 8.0));
 
-    // Right padding places the vertical scrollbar outside the rounded box, aligned with grid thumbnails.
-    let mut sc = scrollable(container(inner_card).width(Length::Fill).padding(Padding {
+    // Right/bottom padding places scrollbars cleanly outside the rounded card edges.
+    let mut sc = scrollable(container(inner_card).width(Length::Shrink).padding(Padding {
         top: 0.0,
         right: 14.0,
         bottom: 14.0,
@@ -2110,9 +2103,10 @@ fn line_numbered_scroll<'a>(
     .id(scroll_id)
     .width(Length::Fill)
     .height(Length::Fill)
-    .direction(scrollable::Direction::Vertical(
-        scrollable::Scrollbar::new().width(6).scroller_width(6),
-    ))
+    .direction(scrollable::Direction::Both {
+        vertical: scrollable::Scrollbar::new().width(6).scroller_width(6),
+        horizontal: scrollable::Scrollbar::new().width(6).scroller_width(6),
+    })
     .style(move |t, s| style::clean_scrollbar(p, t, s));
 
     if let Some(target) = on_scroll {
@@ -2154,6 +2148,16 @@ fn view_raw_editor(state: &AppState, p: style::Palette) -> Element<'_, Message> 
     ]
     .height(Length::Shrink);
 
+    let (rail_w, sections_w) = state.clamped_pane_widths();
+    let avail_w = (state.window_width - rail_w - sections_w - 150.0).max(400.0);
+    let raw_w = (state.raw_max_units as f32 * 7.6 + 48.0).max(avail_w);
+    let raw_pad = Padding {
+        top: CODE_VPAD,
+        right: 12.0,
+        bottom: CODE_VPAD,
+        left: 10.0,
+    };
+
     let editor = text_editor(&state.raw_editor)
         .on_action(Message::RawAction)
         .key_binding(super::raw_editor::raw_key_binding)
@@ -2165,20 +2169,33 @@ fn view_raw_editor(state: &AppState, p: style::Palette) -> Element<'_, Message> 
         .size(12.5)
         .line_height(text::LineHeight::Absolute(Pixels(CODE_LINE_H)))
         .wrapping(text::Wrapping::None)
+        .width(raw_w)
         .height(Length::Shrink)
-        .padding(Padding {
-            top: CODE_VPAD,
-            right: 12.0,
-            bottom: CODE_VPAD,
-            left: 10.0,
-        })
+        .padding(raw_pad)
         .style(move |_, _| style::transparent_code_editor(p));
+
+    let match_overlay = super::search_overlay::SearchHighlightOverlay::new(
+        &state.raw_editor,
+        &state.query,
+        state.raw_text_rev,
+        mono,
+        12.5,
+        CODE_LINE_H,
+        raw_pad,
+        style::SELECTION_COLOR,
+        state.raw_dragging,
+        Some(Message::RawAction),
+    );
+
+    let code_layer: Element<'_, Message> = container(stack![match_overlay, editor])
+        .width(raw_w)
+        .into();
 
     let scroll_box = line_numbered_scroll(
         p,
         state.raw_scroll_id.clone(),
         gutter.into(),
-        editor.into(),
+        code_layer,
         Some(ScrollTarget::Raw),
     );
 
@@ -2898,6 +2915,12 @@ pub fn view_push_diff_modal<'a>(
             ]
             .height(Length::Shrink);
 
+            let diff_pad = Padding {
+                top: CODE_VPAD,
+                right: 12.0,
+                bottom: CODE_VPAD,
+                left: 10.0,
+            };
             let diff_editor = text_editor(&state.push_diff_editor)
                 .on_action(Message::PushDiffAction)
                 .highlight_with::<PushDiffHighlighter>(
@@ -2916,16 +2939,26 @@ pub fn view_push_diff_modal<'a>(
                 .wrapping(text::Wrapping::None)
                 .width(diff_w)
                 .height(Length::Shrink)
-                .padding(Padding {
-                    top: CODE_VPAD,
-                    right: 12.0,
-                    bottom: CODE_VPAD,
-                    left: 10.0,
-                })
+                .padding(diff_pad)
                 .style(move |_, _| style::transparent_code_editor(p));
 
+            let match_overlay = super::search_overlay::SearchHighlightOverlay::new(
+                &state.push_diff_editor,
+                &state.query,
+                state.push_diff_rev,
+                mono,
+                12.5,
+                CODE_LINE_H,
+                diff_pad,
+                style::SELECTION_COLOR,
+                state.push_diff_dragging,
+                Some(Message::PushDiffAction),
+            );
+
             let code_layer: Element<'_, Message> =
-                container(stack![bg_stripes, diff_editor]).width(diff_w).into();
+                container(stack![bg_stripes, match_overlay, diff_editor])
+                    .width(diff_w)
+                    .into();
             line_numbered_scroll(
                 p,
                 state.push_diff_scroll_id.clone(),

@@ -40,20 +40,7 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
             }
         }
         Message::DockConsoleWindow => dock_console_window(state),
-        Message::ConsoleAction(action) => {
-            if !action.is_edit() {
-                let was_click = matches!(action, iced::widget::text_editor::Action::Click(_));
-                state.console_editor.perform(action);
-                if state.console_sync_pending && state.console_editor.selection().is_none() {
-                    state.console_sync_pending = false;
-                    sync_console_editor(state);
-                }
-                if was_click {
-                    state.console_output_clicked = true;
-                }
-            }
-            Task::none()
-        }
+        Message::CopyText(text) => iced::clipboard::write(text),
         Message::ConsoleScrolled(at_bottom) => {
             state.console_at_bottom = at_bottom;
             Task::none()
@@ -62,7 +49,7 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
         Message::ClearLogs => {
             state.moving_track = None;
             state.logs.clear();
-            sync_console_editor(state);
+            state.console_rev = state.console_rev.wrapping_add(1);
             reset_console_log_file(state);
             Task::none()
         }
@@ -397,12 +384,8 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
                 }
             }
             state.drag_target = None;
-            if std::mem::take(&mut state.console_output_clicked)
-                && state.console_editor.selection().is_none()
-                && state.console_at_bottom
-            {
-                return operation::focus(state.console_input_id.clone());
-            }
+            state.raw_dragging = false;
+            state.push_diff_dragging = false;
             Task::none()
         }
         Message::BootReady(payload) => {

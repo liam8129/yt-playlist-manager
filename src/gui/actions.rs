@@ -185,6 +185,8 @@ pub fn collect_raw_matches(content: &text_editor::Content, query: &str) -> Vec<(
 pub(super) fn clear_editor_selection(content: &mut text_editor::Content) {
     let cursor = content.cursor();
     if cursor.selection.is_some() {
+        // Iced 0.14 `move_to` ignores `selection: None`, so nudge via `Action::Move` to actually clear selection.
+        content.perform(text_editor::Action::Move(text_editor::Motion::Left));
         content.move_to(text_editor::Cursor {
             position: cursor.position,
             selection: None,
@@ -193,6 +195,16 @@ pub(super) fn clear_editor_selection(content: &mut text_editor::Content) {
 }
 
 pub(super) fn refresh_raw_match_cache(state: &mut AppState) {
+    let mut max_units = 0usize;
+    for line in state.raw_editor.lines() {
+        let units = line
+            .text
+            .chars()
+            .map(|c| if c.is_ascii() { 1 } else { 2 })
+            .sum::<usize>();
+        max_units = max_units.max(units);
+    }
+    state.raw_max_units = max_units;
     if state.page != NavPage::PlaylistDetail
         || state.mode != ViewMode::Raw
         || state.query.trim().is_empty()
@@ -227,6 +239,7 @@ pub(super) fn sync_push_diff_editor(state: &mut AppState) {
         })
         .unwrap_or_default();
     state.push_diff_editor = text_editor::Content::with_text(&text);
+    state.push_diff_rev = state.push_diff_rev.wrapping_add(1);
     state.push_diff_match_idx = 0;
 }
 
@@ -776,6 +789,7 @@ pub(super) fn sync_raw_editor_from_active(state: &mut AppState) {
     state.raw_editor = text_editor::Content::with_text(raw);
     state.raw_history.reset(raw);
     state.raw_dirty = false;
+    state.raw_text_rev = state.raw_text_rev.wrapping_add(1);
     refresh_raw_match_cache(state);
 }
 
@@ -786,7 +800,9 @@ pub(super) fn sync_raw_editor_if_visible(state: &mut AppState) {
         state.raw_editor = text_editor::Content::new();
         state.raw_history.reset("");
         state.raw_dirty = false;
+        state.raw_text_rev = state.raw_text_rev.wrapping_add(1);
         state.raw_match_count = 0;
         state.raw_active_match_line = None;
+        state.raw_max_units = 0;
     }
 }

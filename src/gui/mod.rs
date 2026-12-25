@@ -2,10 +2,12 @@
 
 mod actions;
 mod console;
+mod console_view;
 mod copy;
 mod highlight;
 mod persist;
 mod raw_editor;
+mod search_overlay;
 mod state;
 mod style;
 mod update;
@@ -332,7 +334,6 @@ fn boot(
         ..Default::default()
     });
     let init_logs = vec![daemon_log];
-    let init_console_text = logs_as_plain_text(&init_logs);
     let style_main = open_main.then(move |_| {
         Task::batch([
             window::raw_id::<u64>(main_id).map(Message::ApplyWindowStyle),
@@ -417,8 +418,7 @@ fn boot(
         console_id: Id::unique(),
         console_input_id: Id::unique(),
         console_at_bottom: true,
-        console_sync_pending: false,
-        console_output_clicked: false,
+        console_rev: 0,
         logo_handle,
         icons,
         playlists: Vec::new(),
@@ -488,6 +488,11 @@ fn boot(
         raw_match_idx: 0,
         raw_match_count: 0,
         raw_active_match_line: None,
+        raw_text_rev: 0,
+        raw_max_units: 0,
+        raw_dragging: false,
+        push_diff_rev: 0,
+        push_diff_dragging: false,
         push_diff_match_idx: 0,
         connect_url: String::new(),
         connect_source_of_truth: config::SourceOfTruth::Both,
@@ -542,7 +547,6 @@ fn boot(
         pl_settings_open_for: HashSet::new(),
         pl_settings_scroll_id: Id::unique(),
         logs: init_logs,
-        console_editor: text_editor::Content::with_text(&init_console_text),
         console_input: String::new(),
         console_history: Vec::new(),
         console_history_idx: None,
@@ -573,31 +577,6 @@ fn boot(
 #[cfg(test)]
 mod tests {
     use super::actions::{clamped_widths_for, clean_failure_reason};
-    use super::{console_line_kinds, LogLine, style};
-
-    #[test]
-    fn expands_multiline_logs_for_highlighter_alignment() {
-        let logs = vec![
-            LogLine {
-                text: "line 1\nline 2".to_string(),
-                kind: style::LogKind::Error,
-                track_id: None,
-            },
-            LogLine {
-                text: "ok".to_string(),
-                kind: style::LogKind::Success,
-                track_id: None,
-            },
-        ];
-        assert_eq!(
-            console_line_kinds(&logs),
-            vec![
-                style::LogKind::Error,
-                style::LogKind::Error,
-                style::LogKind::Success,
-            ]
-        );
-    }
 
     #[test]
     fn cleans_multiline_ytdlp_failure_to_single_line() {
