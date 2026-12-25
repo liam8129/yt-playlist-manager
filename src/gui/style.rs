@@ -598,6 +598,18 @@ pub fn transparent_input(p: Palette, _status: text_input::Status) -> text_input:
     }
 }
 
+pub fn console_prompt_input(p: Palette, status: text_input::Status) -> text_input::Style {
+    let focused = matches!(status, text_input::Status::Focused { .. });
+    text_input::Style {
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border::default(),
+        icon: p.muted,
+        placeholder: if focused { p.dim } else { Color::TRANSPARENT },
+        value: p.text,
+        selection: SELECTION_COLOR,
+    }
+}
+
 pub fn dim_selectable_text_input(p: Palette, _status: text_input::Status) -> text_input::Style {
     text_input::Style {
         background: Background::Color(Color::TRANSPARENT),

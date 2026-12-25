@@ -1068,13 +1068,13 @@ fn view_titlebar<'a>(
         && state.mode == ViewMode::Raw
         && !state.query.trim().is_empty()
     {
-        let matches = super::collect_raw_matches(&state.raw_editor, &state.query);
-        let label = if matches.is_empty() {
+        let count = state.raw_match_count;
+        let label = if count == 0 {
             "0/0".to_string()
         } else {
-            format!("{}/{}", (state.raw_match_idx % matches.len()) + 1, matches.len())
+            format!("{}/{}", (state.raw_match_idx % count) + 1, count)
         };
-        let has_matches = !matches.is_empty();
+        let has_matches = count > 0;
         search_row = search_row
             .push(text(label).size(10.5).font(state.mono_font).color(p.muted))
             .push(
@@ -1325,7 +1325,7 @@ fn console_inner(
             .size(13.0)
             .padding(0)
             .width(Length::Fill)
-            .style(move |_, s| style::transparent_input(p, s)),
+            .style(move |_, s| style::console_prompt_input(p, s)),
         ]
         .spacing(6)
         .align_y(Vertical::Center),

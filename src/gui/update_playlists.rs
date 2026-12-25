@@ -285,10 +285,17 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             state.hovered_status_track = None;
             state.context_menu = None;
             state.gui_state_dirty = true;
-            if state.push_modal.is_some() && !state.query.trim().is_empty() {
-                jump_push_diff_match(state, 0)
+            if state.push_modal.is_some() {
+                if state.query.trim().is_empty() {
+                    clear_editor_selection(&mut state.push_diff_editor);
+                    Task::none()
+                } else {
+                    jump_push_diff_match(state, 0)
+                }
             } else if state.page == NavPage::PlaylistDetail && state.mode == ViewMode::Raw {
                 if state.query.trim().is_empty() {
+                    clear_editor_selection(&mut state.raw_editor);
+                    refresh_raw_match_cache(state);
                     Task::none()
                 } else {
                     jump_raw_match(state, 0)
@@ -654,6 +661,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                     state
                         .raw_history
                         .record_edit(before_text, before_cursor, after_cursor, kind);
+                    refresh_raw_match_cache(state);
                 }
                 state.raw_dirty = state.raw_history.is_dirty(&after_text);
             } else {
@@ -665,6 +673,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             if state.raw_history.undo(&mut state.raw_editor) {
                 let text = state.raw_editor.text();
                 state.raw_dirty = state.raw_history.is_dirty(&text);
+                refresh_raw_match_cache(state);
             }
             Task::none()
         }
@@ -672,6 +681,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             if state.raw_history.redo(&mut state.raw_editor) {
                 let text = state.raw_editor.text();
                 state.raw_dirty = state.raw_history.is_dirty(&text);
+                refresh_raw_match_cache(state);
             }
             Task::none()
         }
@@ -690,6 +700,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                     .raw_history
                     .record_edit(before_text, before_cursor, after_cursor, kind);
                 state.raw_dirty = state.raw_history.is_dirty(&after_text);
+                refresh_raw_match_cache(state);
             }
             Task::none()
         }

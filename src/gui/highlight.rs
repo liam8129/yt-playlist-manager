@@ -26,7 +26,7 @@ impl MdToken {
                 MdToken::Url => Some(Color::from_rgb8(0, 106, 177)),
                 MdToken::Pipe => Some(Color::from_rgb8(110, 118, 129)),
                 MdToken::Archived => Some(Color::from_rgb8(154, 103, 0)),
-                MdToken::Match => Some(Color::from_rgb8(4, 81, 165)),
+                MdToken::Match => Some(Color::from_rgb8(180, 90, 0)),
             }
         } else {
             match self {
@@ -36,7 +36,7 @@ impl MdToken {
                 MdToken::Url => Some(Color::from_rgb8(118, 178, 232)),
                 MdToken::Pipe => Some(Color::from_rgb8(130, 134, 142)),
                 MdToken::Archived => Some(Color::from_rgb8(220, 220, 170)),
-                MdToken::Match => Some(Color::from_rgb8(86, 156, 214)),
+                MdToken::Match => Some(Color::from_rgb8(255, 213, 79)),
             }
         };
         Format {
@@ -201,6 +201,9 @@ fn overlay_search_matches(
     line: &str,
     query_lower: &str,
 ) -> Vec<(Range<usize>, MdToken)> {
+    if query_lower.is_empty() {
+        return base.to_vec();
+    }
     let matches = find_line_match_ranges(line, query_lower);
     if matches.is_empty() {
         return base.to_vec();
@@ -300,7 +303,7 @@ impl PushDiffToken {
                 PushDiffToken::Delete | PushDiffToken::Add | PushDiffToken::Move => {
                     Some(Color::from_rgb(0.094, 0.102, 0.122))
                 }
-                PushDiffToken::Match => Some(Color::from_rgb8(4, 81, 165)),
+                PushDiffToken::Match => Some(Color::from_rgb8(180, 90, 0)),
             }
         } else {
             match self {
@@ -309,7 +312,7 @@ impl PushDiffToken {
                 PushDiffToken::Delete | PushDiffToken::Add | PushDiffToken::Move => {
                     Some(Color::from_rgb(0.945, 0.953, 0.965))
                 }
-                PushDiffToken::Match => Some(Color::from_rgb8(86, 156, 214)),
+                PushDiffToken::Match => Some(Color::from_rgb8(255, 213, 79)),
             }
         };
         Format {
