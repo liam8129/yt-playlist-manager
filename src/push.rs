@@ -581,6 +581,7 @@ fn apply_context(
         );
         let action = json!({
             "action": "ACTION_REMOVE_VIDEO",
+            "removedVideoId": item.video_id,
             "setVideoId": item.set_video_id
         });
         edit_playlist(&ctx.session, &ctx.playlist_id, vec![action])
@@ -611,6 +612,14 @@ fn apply_context(
             "Refreshing remote playlist state before reordering...",
         );
         ctx.remote_items = fetch_remote_items(&ctx.session, &ctx.playlist_id)?.0;
+        // YouTube's browse endpoint can briefly return stale counts right after edits.
+        for delay_ms in [400u64, 700, 1200, 1800] {
+            if ctx.remote_items.len() == ctx.target_vids.len() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            ctx.remote_items = fetch_remote_items(&ctx.session, &ctx.playlist_id)?.0;
+        }
     }
 
     let (planned, display_moves) =
