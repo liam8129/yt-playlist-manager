@@ -469,7 +469,7 @@ pub struct AppState {
     pub console_snap_hover: bool,
     pub sections_open: bool,
     pub tools_open: bool,
-    pub pl_settings_open: bool,
+    pub pl_settings_open_for: HashSet<String>,
     pub pl_settings_scroll_id: Id,
     pub logs: Vec<LogLine>,
     pub console_editor: text_editor::Content,
@@ -593,6 +593,7 @@ pub enum Message {
     EditJsRuntime(String),
     SelectSettingsTab(SettingsTab),
     SettingsSearchChanged(String),
+    ScrollSettingsBy(f32),
     ConsoleInputChanged(String),
     SubmitConsoleCommand,
     ConsoleHistoryStep(isize),
@@ -676,6 +677,23 @@ impl AppState {
             &self.gui_cfg.surface_color,
             &self.gui_cfg.accent_color,
         )
+    }
+
+    pub fn is_active_pl_settings_open(&self) -> bool {
+        self.playlists
+            .get(self.active_pl)
+            .is_some_and(|pl| self.pl_settings_open_for.contains(&pl.name))
+    }
+
+    pub fn set_active_pl_settings_open(&mut self, open: bool) {
+        let Some(name) = self.playlists.get(self.active_pl).map(|pl| pl.name.clone()) else {
+            return;
+        };
+        if open {
+            self.pl_settings_open_for.insert(name);
+        } else {
+            self.pl_settings_open_for.remove(&name);
+        }
     }
 
     pub fn clamped_pane_widths(&self) -> (f32, f32) {

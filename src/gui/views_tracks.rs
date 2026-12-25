@@ -155,7 +155,7 @@ fn view_sections_pane<'a>(
 
     let mut header_col = column![top_header_row].spacing(10);
 
-    let pl_settings_active = state.pl_settings_open;
+    let pl_settings_active = state.is_active_pl_settings_open();
     let pl_settings_toggle = button(
         row![
             super::tint_svg(&state.icons.settings, 14.0, p.text),
@@ -813,8 +813,11 @@ fn view_visual_tracks<'a>(
                 let item_stride = if show_reason { 88.0 } else { 62.0 };
                 let view_h = state.window_height.max(600.0);
                 let overscan = 6usize;
-                let vis_start = ((state.tracks_scroll_y - 22.0).max(0.0) / item_stride).floor() as usize;
+                let mut vis_start = ((state.tracks_scroll_y - 22.0).max(0.0) / item_stride).floor() as usize;
                 let vis_count = (view_h / item_stride).ceil() as usize + 2;
+                if vis_start >= matching.len() {
+                    vis_start = 0;
+                }
                 let lo = vis_start.saturating_sub(overscan).min(matching.len());
                 let hi = (vis_start + vis_count + overscan).min(matching.len());
 
@@ -1655,7 +1658,10 @@ fn view_track_grid<'a>(
 
     // Virtualize Grid rows around the viewport so large playlists open and scroll smoothly.
     let total_rows = matching.len().div_ceil(cols);
-    let vis_row = (state.tracks_scroll_y.max(0.0) / grid_row_stride).floor() as usize;
+    let mut vis_row = (state.tracks_scroll_y.max(0.0) / grid_row_stride).floor() as usize;
+    if vis_row >= total_rows {
+        vis_row = 0;
+    }
     let vis_rows = (state.window_height.max(600.0) / grid_row_stride).ceil() as usize + 2;
     let lo_row = vis_row.saturating_sub(2).min(total_rows);
     let hi_row = (vis_row + vis_rows + 2).min(total_rows);

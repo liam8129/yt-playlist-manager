@@ -96,6 +96,7 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::EditJsRuntime(..)
         | Message::SelectSettingsTab(..)
         | Message::SettingsSearchChanged(..)
+        | Message::ScrollSettingsBy(..)
         | Message::ConsoleInputChanged(..)
         | Message::SubmitConsoleCommand
         | Message::ConsoleHistoryStep(..)

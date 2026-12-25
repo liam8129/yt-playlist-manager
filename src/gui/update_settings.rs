@@ -64,6 +64,10 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             state.settings_query = q;
             Task::none()
         }
+        Message::ScrollSettingsBy(dy) => operation::scroll_by(
+            state.settings_scroll_id.clone(),
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
+        ),
         Message::ConsoleInputChanged(v) => {
             state.console_input = v;
             state.console_history_idx = None;

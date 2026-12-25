@@ -1076,31 +1076,40 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         })
     };
 
-    let cat_pane = container(
-        column![
-            header,
+    let cat_pane = mouse_area(
+        container(
             column![
-                cat_btn(SettingsTab::All, &state.icons.settings_home, "All"),
-                cat_btn(SettingsTab::Dependencies, &state.icons.dependencies, "Dependencies"),
-                cat_btn(SettingsTab::Sync, &state.icons.cloud_download, "Sync & Downloads"),
-                cat_btn(SettingsTab::Paths, &state.icons.folder, "Paths & Tools"),
-                cat_btn(SettingsTab::Appearance, &state.icons.customization, "Personalization"),
-                cat_btn(SettingsTab::Shortcuts, &state.icons.keybinds, "Shortcuts"),
+                header,
+                column![
+                    cat_btn(SettingsTab::All, &state.icons.settings_home, "All"),
+                    cat_btn(SettingsTab::Dependencies, &state.icons.dependencies, "Dependencies"),
+                    cat_btn(SettingsTab::Sync, &state.icons.cloud_download, "Sync & Downloads"),
+                    cat_btn(SettingsTab::Paths, &state.icons.folder, "Paths & Tools"),
+                    cat_btn(SettingsTab::Appearance, &state.icons.customization, "Personalization"),
+                    cat_btn(SettingsTab::Shortcuts, &state.icons.keybinds, "Shortcuts"),
+                ]
+                .spacing(3),
             ]
-            .spacing(3),
-        ]
-        .spacing(12)
-        .height(Length::Fill),
+            .spacing(12)
+            .height(Length::Fill),
+        )
+        .width(sections_w)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 10.0,
+            right: 12.0,
+            bottom: 0.0,
+            left: 12.0,
+        })
+        .style(move |_| style::pane_bg(p.main_bg)),
     )
-    .width(sections_w)
-    .height(Length::Fill)
-    .padding(Padding {
-        top: 10.0,
-        right: 12.0,
-        bottom: 0.0,
-        left: 12.0,
-    })
-    .style(move |_| style::pane_bg(p.main_bg));
+    .on_scroll(|delta| {
+        let dy = match delta {
+            iced::mouse::ScrollDelta::Lines { y, .. } => -y * 48.0,
+            iced::mouse::ScrollDelta::Pixels { y, .. } => -y,
+        };
+        Message::ScrollSettingsBy(dy)
+    });
 
     let divider = super::views::resize_divider(super::DragPane::Sections, p, state.show_pane_borders);
 
@@ -1885,11 +1894,6 @@ pub(super) fn view_playlist_settings_panel<'a>(
         .spacing(8),
     ));
 
-    let close_btn = button(super::tint_svg(&state.icons.x, 14.0, p.muted))
-        .padding([6, 8])
-        .on_press(Message::CancelInteractive)
-        .style(move |_, st| style::soft_button(p, matches!(st, button::Status::Hovered)));
-
     let open_cfg_btn = button(
         row![
             super::tint_svg(&state.icons.folder, 13.0, p.muted),
@@ -1903,19 +1907,14 @@ pub(super) fn view_playlist_settings_panel<'a>(
     .style(move |_, s| style::flat_link_button(p, matches!(s, button::Status::Hovered)));
 
     column![
-        row![
-            column![
-                text("Playlist Settings")
-                    .size(20)
-                    .font(style::bold_font())
-                    .color(p.text),
-                open_cfg_btn,
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            close_btn,
+        column![
+            text("Playlist Settings")
+                .size(20)
+                .font(style::bold_font())
+                .color(p.text),
+            open_cfg_btn,
         ]
-        .align_y(Vertical::Top),
+        .spacing(2),
         scrollable(form)
             .id(state.pl_settings_scroll_id.clone())
             .height(Length::Fill)

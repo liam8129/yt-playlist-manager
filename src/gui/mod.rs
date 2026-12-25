@@ -538,7 +538,7 @@ fn boot(
         console_snap_hover: false,
         sections_open: saved.sections_open,
         tools_open: saved.tools_open,
-        pl_settings_open: false,
+        pl_settings_open_for: HashSet::new(),
         pl_settings_scroll_id: Id::unique(),
         logs: init_logs,
         console_editor: text_editor::Content::with_text(&init_console_text),
