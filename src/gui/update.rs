@@ -140,7 +140,7 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::Ignore => update_settings::handle_settings(state, msg),
         Message::OpenConsoleSidebar
         | Message::DockConsoleWindow
-        | Message::ConsoleAction(..)
+        | Message::CopyText(..)
         | Message::ConsoleScrolled(..)
         | Message::FocusConsoleInput
         | Message::ClearLogs

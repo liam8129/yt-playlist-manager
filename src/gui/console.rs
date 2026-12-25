@@ -11,7 +11,7 @@ use super::workers::{
 use crate::config;
 use crate::sync;
 use crate::tools;
-use iced::widget::{operation, text_editor};
+use iced::widget::operation;
 use iced::{Point, Task, window};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -42,40 +42,12 @@ pub(super) fn push_log_entry(state: &mut AppState, entry: LogLine) -> Task<Messa
         let excess = state.logs.len() - 250;
         state.logs.drain(0..excess);
     }
-    if state.console_editor.selection().is_some() {
-        state.console_sync_pending = true;
-        return Task::none();
-    }
-    state.console_sync_pending = false;
-    sync_console_editor(state);
+    state.console_rev = state.console_rev.wrapping_add(1);
     if (state.console_open || state.console_window.is_some()) && state.console_at_bottom {
         operation::snap_to_end(state.console_id.clone())
     } else {
         Task::none()
     }
-}
-
-pub(super) fn logs_as_plain_text(logs: &[LogLine]) -> String {
-    logs.iter()
-        .map(|l| l.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-pub(super) fn sync_console_editor(state: &mut AppState) {
-    let text = logs_as_plain_text(&state.logs);
-    state.console_editor = text_editor::Content::with_text(&text);
-}
-
-/// Expands multi-line log entries so `ConsoleHighlighter` stays 1:1 with `text_editor` lines.
-pub(super) fn console_line_kinds(logs: &[LogLine]) -> Vec<style::LogKind> {
-    let mut kinds = Vec::with_capacity(logs.len());
-    for entry in logs {
-        for _ in entry.text.split('\n') {
-            kinds.push(entry.kind);
-        }
-    }
-    kinds
 }
 
 pub(super) fn push_log(state: &mut AppState, line: impl Into<String>) -> Task<Message> {
@@ -317,7 +289,7 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
         }
         "clear" => {
             state.logs.clear();
-            sync_console_editor(state);
+            state.console_rev = state.console_rev.wrapping_add(1);
             reset_console_log_file(state);
             Task::none()
         }

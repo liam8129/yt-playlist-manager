@@ -82,7 +82,6 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             state.console_history_idx = None;
             state.console_history_draft.clear();
             state.console_at_bottom = true;
-            state.console_sync_pending = false;
             run_console_command(state, &raw)
         }
         Message::ConsoleHistoryStep(delta) => {

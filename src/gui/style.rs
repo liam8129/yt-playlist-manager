@@ -730,14 +730,31 @@ pub fn clean_scrollbar(
     status: scrollable::Status,
 ) -> scrollable::Style {
     let mut base = scrollable::default(theme, status);
-    base.container = container::Style::default();
-    base.vertical_rail.background = Some(Background::Color(Color::TRANSPARENT));
-    base.vertical_rail.border = Border::default();
-    base.vertical_rail.scroller.background = Background::Color(p.scrollbar_thumb);
-    base.vertical_rail.scroller.border = Border {
-        radius: Radius::from(4.0),
-        ..Default::default()
+    let active = matches!(
+        status,
+        scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. }
+    );
+    let thumb = if active {
+        let a = (p.scrollbar_thumb.a + 0.14).min(1.0);
+        Color::from_rgba(p.scrollbar_thumb.r, p.scrollbar_thumb.g, p.scrollbar_thumb.b, a)
+    } else {
+        p.scrollbar_thumb
     };
+    let rail = scrollable::Rail {
+        background: Some(Background::Color(Color::TRANSPARENT)),
+        border: Border::default(),
+        scroller: scrollable::Scroller {
+            background: Background::Color(thumb),
+            border: Border {
+                radius: Radius::from(4.0),
+                ..Default::default()
+            },
+        },
+    };
+    base.container = container::Style::default();
+    base.vertical_rail = rail;
+    base.horizontal_rail = rail;
+    base.gap = Some(Background::Color(Color::TRANSPARENT));
     base
 }
 
@@ -747,16 +764,6 @@ pub fn transparent_code_editor(p: Palette) -> text_editor::Style {
         border: Border::default(),
         placeholder: p.dim,
         value: p.text,
-        selection: SELECTION_COLOR,
-    }
-}
-
-pub fn console_editor(p: Palette) -> text_editor::Style {
-    text_editor::Style {
-        background: Background::Color(Color::TRANSPARENT),
-        border: Border::default(),
-        placeholder: p.dim,
-        value: p.muted,
         selection: SELECTION_COLOR,
     }
 }

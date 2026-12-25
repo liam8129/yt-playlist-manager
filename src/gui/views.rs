@@ -1,6 +1,6 @@
 //! Top-level GUI shell: left sidebar, resizable content panes, and docked bottom console.
 
-use super::highlight::ConsoleHighlighter;
+use super::console_view::ConsoleView;
 use super::style;
 use super::{AppState, DragPane, Message, NavPage, ViewMode};
 use super::{views_home, views_pages, views_tracks};
@@ -9,7 +9,7 @@ use iced::border::Radius;
 use iced::mouse;
 use iced::widget::{
     Column, button, column, container, image, mouse_area, opaque, row, rule, scrollable, space,
-    stack, text, text_editor, text_input,
+    stack, text, text_input,
 };
 use iced::{Background, Border, Color, ContentFit, Element, Length, Padding, window};
 
@@ -1285,31 +1285,22 @@ fn console_inner(
             }
         });
 
-    let log_kinds = super::console_line_kinds(&state.logs);
-    let log_editor = text_editor(&state.console_editor)
-        .on_action(Message::ConsoleAction)
-        .highlight_with::<ConsoleHighlighter>(log_kinds, |kind, theme| {
-            let p = style::palette(matches!(theme, iced::Theme::Light));
-            let font = if cfg!(windows) {
-                iced::Font::with_name("Consolas")
-            } else {
-                iced::Font::MONOSPACE
-            };
-            iced::advanced::text::highlighter::Format {
-                color: Some(style::log_color(p, *kind)),
-                font: Some(font),
-            }
-        })
-        .font(state.console_font)
-        .size(13.0)
-        .height(Length::Shrink)
-        .padding(Padding {
+    let log_view = ConsoleView::new(
+        &state.logs,
+        state.console_rev,
+        state.console_font,
+        13.0,
+        18.0,
+        Padding {
             top: 8.0,
             right: 14.0,
             bottom: 0.0,
             left: 14.0,
-        })
-        .style(move |_, _| style::console_editor(p));
+        },
+        p,
+        Message::FocusConsoleInput,
+        Message::CopyText,
+    );
 
     let prompt_row = container(
         row![
@@ -1340,7 +1331,7 @@ fn console_inner(
 
     // Keep output and prompt in one unified scrollable surface so `>` always sits right under the last line.
     let console_content = column![
-        log_editor,
+        log_view,
         mouse_area(prompt_row).on_press(Message::FocusConsoleInput),
     ]
     .width(Length::Fill);
