@@ -611,6 +611,7 @@ pub enum Message {
     ConsoleInputChanged(String),
     SubmitConsoleCommand,
     ConsoleHistoryStep(isize),
+    ConsoleHistoryApply(isize, bool),
     EditBrowser(String),
     ToggleArchiveMissing(bool),
     ToggleLightMode(bool),
