@@ -318,14 +318,14 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             sync_raw_editor_if_visible(state);
             push_highlight(state, "Reset playlist .md file path to global default".to_string())
         }
-        Message::TogglePlaylistReadOnly(val) => {
+        Message::SetPlaylistSourceOfTruth(mode) => {
             let pl_idx = state.active_pl;
             let Some(cfg_pl) = state.cfg.playlists.get_mut(pl_idx) else {
                 return Task::none();
             };
-            cfg_pl.read_only = val;
+            cfg_pl.source_of_truth = mode;
             let name = cfg_pl.name.clone();
-            if val {
+            if mode == config::SourceOfTruth::Remote {
                 state.push_modal = None;
             }
             if let Err(err) = config::save(&state.home, &state.cfg) {
@@ -333,10 +333,7 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             }
             push_highlight(
                 state,
-                format!(
-                    "Read-only mode {} for '{name}'",
-                    if val { "enabled" } else { "disabled" }
-                ),
+                format!("Source of truth set to '{}' for '{name}'", mode.label()),
             )
         }
         Message::OpenPath(path) => {
@@ -453,7 +450,7 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                 .cfg
                 .playlists
                 .get(state.active_pl)
-                .is_some_and(|c| c.read_only)
+                .is_some_and(|c| c.source_of_truth == config::SourceOfTruth::Remote)
             {
                 state.push_modal = None;
                 return Task::none();
@@ -535,9 +532,14 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                     state.push_warning = warn.clone();
                     if let Some(m) = &mut state.push_modal {
                         m.loading = false;
-                        m.error = Some(warn.unwrap_or_else(|| err.clone()));
+                        m.error = Some(warn.clone().unwrap_or_else(|| err.clone()));
                     }
-                    push_err(state, format!("Push preview error: {err}"))
+                    let err_task = push_err(state, format!("Push preview error: {err}"));
+                    if let Some(hint) = warn {
+                        Task::batch([err_task, push_log(state, format!("Hint: {hint}"))])
+                    } else {
+                        err_task
+                    }
                 }
             }
         }
@@ -561,7 +563,7 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                 .cfg
                 .playlists
                 .get(state.active_pl)
-                .is_some_and(|c| c.read_only)
+                .is_some_and(|c| c.source_of_truth == config::SourceOfTruth::Remote)
             {
                 return push_err(
                     state,
@@ -621,10 +623,14 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                     if let Some(m) = &mut state.push_modal {
                         m.executing = false;
                         m.progress = None;
-                        m.error = Some(warn.unwrap_or_else(|| err.clone()));
+                        m.error = Some(warn.clone().unwrap_or_else(|| err.clone()));
                     }
                     let err_task = push_err(state, format!("Push error: {err}"));
-                    Task::batch([drained, err_task])
+                    if let Some(hint) = warn {
+                        Task::batch([drained, err_task, push_log(state, format!("Hint: {hint}"))])
+                    } else {
+                        Task::batch([drained, err_task])
+                    }
                 }
             }
         }

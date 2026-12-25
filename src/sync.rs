@@ -189,7 +189,7 @@ pub fn register_existing_md(
             url,
             md_file: md_file_setting,
             downloads_dir: String::new(),
-            read_only: false,
+            source_of_truth: config::SourceOfTruth::Both,
             number_files: false,
         };
         cfg.playlists.push(entry.clone());
@@ -249,7 +249,7 @@ pub fn discover_folder_playlists(home: &Path, cfg: &mut Config) -> Vec<String> {
             url: url.clone(),
             md_file,
             downloads_dir: String::new(),
-            read_only: false,
+            source_of_truth: config::SourceOfTruth::Both,
             number_files: false,
         });
         known_urls.insert(url);
@@ -263,11 +263,12 @@ pub fn discover_folder_playlists(home: &Path, cfg: &mut Config) -> Vec<String> {
     discovered
 }
 
-/// Removes a playlist from `config.toml` and deletes its `.md` file, downloads, cached metadata, artwork, and unshared thumbnails.
+/// Removes a playlist from `config.toml` and deletes its downloads, cached metadata, artwork, unshared thumbnails, and optional `.md` file.
 pub fn delete_playlist_data(
     home: &Path,
     cfg: &mut Config,
     playlist_idx: usize,
+    delete_md: bool,
 ) -> Result<String, String> {
     if playlist_idx >= cfg.playlists.len() {
         return Err("Playlist no longer exists.".to_string());
@@ -345,12 +346,22 @@ pub fn delete_playlist_data(
     });
     let _ = cache::save_manifest(home, &manifest);
 
-    if md_path.is_file() {
+    if delete_md && md_path.is_file() {
         let _ = fs::remove_file(&md_path);
     }
     config::save(home, cfg)?;
 
-    Ok(format!("Deleted '{}', downloads, cache, thumbnails, and .md file.", pl.name))
+    if delete_md {
+        Ok(format!(
+            "Deleted '{}', downloads, cache, thumbnails, and .md file.",
+            pl.name
+        ))
+    } else {
+        Ok(format!(
+            "Deleted '{}', downloads, cache, and thumbnails (kept external .md file).",
+            pl.name
+        ))
+    }
 }
 
 /// Connects a remote playlist URL, creates its `.md` + metadata cache, and returns right before downloading.
@@ -400,7 +411,7 @@ pub fn connect_url_only(
             url,
             md_file: String::new(),
             downloads_dir: String::new(),
-            read_only: false,
+            source_of_truth: config::SourceOfTruth::Both,
             number_files: false,
         };
         cfg.playlists.push(entry.clone());
@@ -471,7 +482,7 @@ pub fn connect_with_logs(
         url,
         md_file: String::new(),
         downloads_dir: String::new(),
-        read_only: false,
+        source_of_truth: config::SourceOfTruth::Both,
         number_files: false,
     };
     cfg.playlists.push(entry.clone());
@@ -505,6 +516,10 @@ fn connect_existing_md_with_logs(
     }
 
     let ffmpeg_dir = find_ffmpeg_dir(home, cfg);
+    if pl.source_of_truth == config::SourceOfTruth::Local {
+        let sync_msg = sync_local_only(home, cfg, &pl, &ytdlp, ffmpeg_dir.as_deref(), log_tx, cancel)?;
+        return Ok(vec![added_msg, sync_msg]);
+    }
     emit(log_tx, format!("[{}] Fetching remote playlist...", pl.name));
     match fetch_remote_playlist(&ytdlp, &cfg.cookies_from_browser, &pl.url, cancel) {
         Ok(remote) => {
@@ -563,6 +578,21 @@ pub fn sync_all_with_logs(
         if is_cancelled(cancel) {
             emit(log_tx, "Sync paused.");
             break;
+        }
+        if pl.source_of_truth == config::SourceOfTruth::Local {
+            logs.push(sync_local_only(
+                home,
+                cfg,
+                pl,
+                &ytdlp,
+                ffmpeg_dir.as_deref(),
+                log_tx,
+                cancel,
+            )?);
+            if is_cancelled(cancel) || !has_internet() {
+                break;
+            }
+            continue;
         }
         emit(log_tx, format!("[{}] Fetching remote playlist...", pl.name));
         let remote = match fetch_remote_playlist(&ytdlp, &cfg.cookies_from_browser, &pl.url, cancel) {
@@ -697,6 +727,109 @@ fn prepare_remote_sync(
     Ok((doc, track_cache, diff))
 }
 
+fn sync_local_only(
+    home: &Path,
+    cfg: &Config,
+    pl: &PlaylistConfig,
+    ytdlp: &Path,
+    ffmpeg_dir: Option<&Path>,
+    log_tx: Option<&Sender<SyncEvent>>,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, String> {
+    let md_path = config::resolve_playlist_md_path(home, cfg, pl);
+    if !md_path.is_file() {
+        return Err(format!(
+            "Playlist file not found for '{}': {}",
+            pl.name,
+            md_path.display()
+        ));
+    }
+    emit(
+        log_tx,
+        format!("[{}] Local source of truth: skipping remote pull...", pl.name),
+    );
+    let raw = fs::read_to_string(&md_path)
+        .map_err(|e| format!("Failed reading {}: {e}", md_path.display()))?;
+    let mut doc = markdown::parse(&raw, &pl.name, &pl.url);
+    let mut track_cache = cache::load_track_cache(home, &pl.name);
+    restore_cached_titles(&mut doc, &track_cache);
+    let (newly_downloaded, failed_now, m3u8_count, halted) = finalize_downloads_and_m3u8(
+        home,
+        cfg,
+        pl,
+        &doc,
+        &mut track_cache,
+        ytdlp,
+        ffmpeg_dir,
+        log_tx,
+        cancel,
+    )?;
+    let msg = if let Some(reason) = halted {
+        format!("[{}] Sync {reason} ({newly_downloaded} downloaded).", pl.name)
+    } else {
+        format!(
+            "[{}] local only (skipped remote pull) | audio: {newly_downloaded} downloaded, {failed_now} failed | {m3u8_count} .m3u8 file(s)",
+            pl.name
+        )
+    };
+    emit(log_tx, &msg);
+    Ok(msg)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_downloads_and_m3u8(
+    home: &Path,
+    cfg: &Config,
+    pl: &PlaylistConfig,
+    doc: &PlaylistDoc,
+    track_cache: &mut TrackCache,
+    ytdlp: &Path,
+    ffmpeg_dir: Option<&Path>,
+    log_tx: Option<&Sender<SyncEvent>>,
+    cancel: Option<&AtomicBool>,
+) -> Result<(usize, usize, usize, Option<&'static str>), String> {
+    let downloads_root = config::resolve_path(home, &cfg.downloads_dir);
+    let playlist_dl_dir = config::resolve_playlist_downloads_dir(home, cfg, pl);
+    fs::create_dir_all(&playlist_dl_dir)
+        .map_err(|e| format!("Failed creating {}: {e}", playlist_dl_dir.display()))?;
+
+    let mut manifest = cache::load_manifest(home);
+    let (newly_downloaded, failed_now, network_lost) = download_missing_tracks(
+        home,
+        &pl.name,
+        doc,
+        &downloads_root,
+        &playlist_dl_dir,
+        pl.number_files,
+        ytdlp,
+        ffmpeg_dir,
+        &cfg.cookies_from_browser,
+        &cfg.js_runtime_path,
+        cfg.download_concurrency,
+        &mut manifest,
+        track_cache,
+        log_tx,
+        cancel,
+    );
+    cache::save_manifest(home, &manifest)?;
+    let _ = cache::save_track_cache(home, &pl.name, track_cache);
+
+    let downloaded_map = collect_downloaded_paths(doc, &downloads_root, &manifest);
+    emit(
+        log_tx,
+        format!("[{}] Organizing .m3u8 playlists...", pl.name),
+    );
+    let m3u8_files = markdown::write_m3u8_files(doc, &playlist_dl_dir, &downloaded_map)?;
+    let halted = if network_lost {
+        Some("offline")
+    } else if is_cancelled(cancel) {
+        Some("paused")
+    } else {
+        None
+    };
+    Ok((newly_downloaded, failed_now, m3u8_files.len(), halted))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sync_with_remote(
     home: &Path,
@@ -709,42 +842,19 @@ fn sync_with_remote(
     cancel: Option<&AtomicBool>,
 ) -> Result<String, String> {
     let (doc, mut track_cache, diff) = prepare_remote_sync(home, cfg, pl, remote, log_tx)?;
-
-    let downloads_root = config::resolve_path(home, &cfg.downloads_dir);
-    let playlist_dl_dir = config::resolve_playlist_downloads_dir(home, cfg, pl);
-    fs::create_dir_all(&playlist_dl_dir)
-        .map_err(|e| format!("Failed creating {}: {e}", playlist_dl_dir.display()))?;
-
-    let mut manifest = cache::load_manifest(home);
-    let (newly_downloaded, failed_now, network_lost) = download_missing_tracks(
+    let (newly_downloaded, failed_now, m3u8_count, halted) = finalize_downloads_and_m3u8(
         home,
-        &pl.name,
+        cfg,
+        pl,
         &doc,
-        &downloads_root,
-        &playlist_dl_dir,
-        pl.number_files,
+        &mut track_cache,
         ytdlp,
         ffmpeg_dir,
-        &cfg.cookies_from_browser,
-        &cfg.js_runtime_path,
-        cfg.download_concurrency,
-        &mut manifest,
-        &mut track_cache,
         log_tx,
         cancel,
-    );
-    cache::save_manifest(home, &manifest)?;
-    let _ = cache::save_track_cache(home, &pl.name, &track_cache);
+    )?;
 
-    let downloaded_map = collect_downloaded_paths(&doc, &downloads_root, &manifest);
-    emit(
-        log_tx,
-        format!("[{}] Organizing .m3u8 playlists...", pl.name),
-    );
-    let m3u8_files = markdown::write_m3u8_files(&doc, &playlist_dl_dir, &downloaded_map)?;
-
-    if is_cancelled(cancel) || network_lost {
-        let reason = if network_lost { "offline" } else { "paused" };
+    if let Some(reason) = halted {
         let msg = format!("[{}] Sync {reason} ({newly_downloaded} downloaded).", pl.name);
         emit(log_tx, &msg);
         return Ok(msg);
@@ -758,7 +868,7 @@ fn sync_with_remote(
         diff.removed,
         newly_downloaded,
         failed_now,
-        m3u8_files.len()
+        m3u8_count
     );
     emit(log_tx, &summary);
     Ok(summary)
@@ -2212,7 +2322,7 @@ mod tests {
             url: "https://example.com/playlist?list=PL_TEST_01".to_string(),
             md_file: "RenamedAway.md".to_string(),
             downloads_dir: String::new(),
-            read_only: false,
+            source_of_truth: config::SourceOfTruth::Both,
             number_files: true,
         };
         let remote = RemotePlaylist {
@@ -2373,7 +2483,7 @@ mod tests {
             url: "https://example.com/playlist?list=PL_A".to_string(),
             md_file: String::new(),
             downloads_dir: String::new(),
-            read_only: false,
+            source_of_truth: config::SourceOfTruth::Both,
             number_files: false,
         };
         let pl_b = PlaylistConfig {
@@ -2381,7 +2491,7 @@ mod tests {
             url: "https://example.com/playlist?list=PL_B".to_string(),
             md_file: String::new(),
             downloads_dir: String::new(),
-            read_only: false,
+            source_of_truth: config::SourceOfTruth::Both,
             number_files: false,
         };
         cfg.playlists = vec![pl_a, pl_b];
@@ -2428,7 +2538,7 @@ mod tests {
         manifest.failed.insert("vid_only_a".to_string(), "err".to_string());
         cache::save_manifest(&dir, &manifest).unwrap();
 
-        delete_playlist_data(&dir, &mut cfg, 0).expect("delete Mix A");
+        delete_playlist_data(&dir, &mut cfg, 0, true).expect("delete Mix A");
         assert_eq!(cfg.playlists.len(), 1);
         assert_eq!(cfg.playlists[0].name, "Mix B");
         assert!(!md_a.exists());

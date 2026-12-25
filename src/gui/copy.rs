@@ -11,8 +11,14 @@ pub const DOWNLOADS_DIR_DESC: &str =
     "Default folder for audio files and .m3u8 playlists. Playlists with a custom downloads folder ignore this.";
 pub const PLAYLISTS_DIR_DESC: &str =
     "Default folder for Markdown playlist files. Playlists with a custom .md path ignore this.";
-pub const PL_READ_ONLY_DESC: &str =
-    "Only download new tracks from YouTube; blocks pushing local changes back.";
+pub const PL_SOURCE_OF_TRUTH_DESC: &str =
+    "Choose whether ypm pulls and pushes (Both), only pulls (Remote), or only pushes local edits (Local).";
+pub const ADD_MD_SOURCE_BOTH: &str =
+    "Syncs remote changes into this .md file now and allows pushing local edits back.";
+pub const ADD_MD_SOURCE_REMOTE: &str =
+    "Syncs remote changes into this .md file now; blocks pushing local edits back.";
+pub const ADD_MD_SOURCE_LOCAL: &str =
+    "Keeps this .md file untouched on connect (downloads missing audio only); push edits when ready.";
 pub const PL_DOWNLOADS_DIR_DESC: &str =
     "Custom downloads folder for this playlist. Leave default to follow Global Settings.";
 pub const PL_MD_FILE_DESC: &str =

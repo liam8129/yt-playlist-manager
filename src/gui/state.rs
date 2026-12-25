@@ -152,6 +152,7 @@ pub struct DeletePlaylistModal {
     pub md_path: String,
     pub downloads_dir: String,
     pub external_md: bool,
+    pub delete_external_md: bool,
     pub error: Option<String>,
 }
 
@@ -410,6 +411,7 @@ pub struct AppState {
     pub raw_match_idx: usize,
     pub push_diff_match_idx: usize,
     pub connect_url: String,
+    pub connect_source_of_truth: config::SourceOfTruth,
     pub connect_error: Option<String>,
     pub push_preview: Option<PushPreview>,
     pub settings: SettingsForm,
@@ -500,6 +502,7 @@ pub enum Message {
     ClosePlaylistContextMenu,
     OpenDeletePlaylistModal,
     CloseDeletePlaylistModal,
+    ToggleDeleteExternalMd(bool),
     ConfirmDeletePlaylist,
     SelectSection(Option<usize>),
     SelectStatusFilter(StatusFilter),
@@ -570,7 +573,8 @@ pub enum Message {
     EditPlaylistMdFile(String),
     ResetPlaylistDownloadsDir,
     ResetPlaylistMdFile,
-    TogglePlaylistReadOnly(bool),
+    SetPlaylistSourceOfTruth(config::SourceOfTruth),
+    SetConnectSourceOfTruth(config::SourceOfTruth),
     OpenPath(PathBuf),
     OpenConfigFile,
     OpenToolPath(String),

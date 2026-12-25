@@ -326,14 +326,20 @@ pub fn view_add_playlist_page(state: &AppState) -> Element<'_, Message> {
     .size(13)
     .style(move |_, s| style::search_input(p, s));
 
-    let btn = button(
-        text(if state.busy { "Connecting..." } else { "Connect & Sync" })
-            .size(12.5)
-            .color(p.primary_text),
-    )
-    .padding([9, 16])
-    .on_press_maybe((!state.busy && !state.connect_url.trim().is_empty()).then_some(Message::SubmitConnect))
-    .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered)));
+    let is_local_md = crate::sync::looks_like_local_md_input(&state.connect_url);
+    let btn_label = if state.busy {
+        "Connecting..."
+    } else if is_local_md && state.connect_source_of_truth == crate::config::SourceOfTruth::Local {
+        "Connect & Keep Local"
+    } else {
+        "Connect & Sync"
+    };
+    let btn = button(text(btn_label).size(12.5).color(p.primary_text))
+        .padding([9, 16])
+        .on_press_maybe(
+            (!state.busy && !state.connect_url.trim().is_empty()).then_some(Message::SubmitConnect),
+        )
+        .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered)));
 
     let drag_active = state.file_drag_hovered;
     let drop_zone = button(
@@ -390,12 +396,55 @@ pub fn view_add_playlist_page(state: &AppState) -> Element<'_, Message> {
             .size(12.5)
             .color(p.muted),
         row![browse_btn, input, btn].spacing(8).align_y(Vertical::Center),
-        text(super::copy::ADD_PLAYLIST_VISIBILITY_TIP)
-            .size(11)
-            .color(p.dim),
-        drop_zone,
     ]
     .spacing(14);
+
+    if is_local_md {
+        let cur = state.connect_source_of_truth;
+        let seg = |mode: crate::config::SourceOfTruth, label: &'static str| {
+            let active = cur == mode;
+            button(
+                container(text(label).size(11.5))
+                    .width(Length::Fill)
+                    .center_x(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([6, 8])
+            .on_press(Message::SetConnectSourceOfTruth(mode))
+            .style(move |_, s| style::segment_button(p, active, matches!(s, button::Status::Hovered)))
+        };
+        let hint = match cur {
+            crate::config::SourceOfTruth::Both => super::copy::ADD_MD_SOURCE_BOTH,
+            crate::config::SourceOfTruth::Remote => super::copy::ADD_MD_SOURCE_REMOTE,
+            crate::config::SourceOfTruth::Local => super::copy::ADD_MD_SOURCE_LOCAL,
+        };
+        card_col = card_col.push(
+            column![
+                text("Source of truth").size(12).color(p.text),
+                container(
+                    row![
+                        seg(crate::config::SourceOfTruth::Both, "Both (Pull & Push)"),
+                        seg(crate::config::SourceOfTruth::Remote, "Remote (Read-only)"),
+                        seg(crate::config::SourceOfTruth::Local, "Local (Push only)"),
+                    ]
+                    .spacing(3),
+                )
+                .width(Length::Fill)
+                .padding(3)
+                .style(move |_| style::search_box(p)),
+                text(hint).size(11).color(p.dim),
+            ]
+            .spacing(6),
+        );
+    }
+
+    card_col = card_col
+        .push(
+            text(super::copy::ADD_PLAYLIST_VISIBILITY_TIP)
+                .size(11)
+                .color(p.dim),
+        )
+        .push(drop_zone);
 
     if let Some(err) = &state.connect_error {
         card_col = card_col.push(text(err).size(12).color(p.red_text));

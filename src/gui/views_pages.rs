@@ -1790,7 +1790,9 @@ pub(super) fn view_playlist_settings_panel<'a>(
     pl: &'a super::LoadedPlaylist,
 ) -> Element<'a, Message> {
     let cfg_pl = state.cfg.playlists.get(state.active_pl);
-    let read_only = cfg_pl.is_some_and(|c| c.read_only);
+    let source_of_truth = cfg_pl
+        .map(|c| c.source_of_truth)
+        .unwrap_or(crate::config::SourceOfTruth::Both);
     let has_custom_dl = cfg_pl.is_some_and(|c| !c.downloads_dir.trim().is_empty());
     let has_custom_md = cfg_pl.is_some_and(|c| !c.md_file.trim().is_empty());
     let md_display = pl.md_path.display().to_string();
@@ -1815,11 +1817,17 @@ pub(super) fn view_playlist_settings_panel<'a>(
         "Sync & Push",
         column![setting_dropdown_row(
             p,
-            "Read-only mode",
-            super::copy::PL_READ_ONLY_DESC,
-            &["Disabled", "Enabled"],
-            Some(if read_only { "Enabled" } else { "Disabled" }),
-            |chosen| Message::TogglePlaylistReadOnly(chosen == "Enabled"),
+            "Source of truth",
+            super::copy::PL_SOURCE_OF_TRUTH_DESC,
+            &[
+                "Both (Pull & Push)",
+                "Remote (Read-only)",
+                "Local (Push only)",
+            ],
+            Some(source_of_truth.label()),
+            |chosen| {
+                Message::SetPlaylistSourceOfTruth(crate::config::SourceOfTruth::from_label(chosen))
+            },
         )]
         .spacing(8),
     ));
