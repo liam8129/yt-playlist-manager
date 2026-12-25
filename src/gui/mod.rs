@@ -19,7 +19,6 @@ mod views_pages;
 mod views_tracks;
 mod workers;
 
-use actions::*;
 use console::*;
 pub use state::*;
 use workers::*;
@@ -487,6 +486,8 @@ fn boot(
             || saved.raw_scroll_y > 0.0
             || saved.settings_scroll_y > 0.0,
         raw_match_idx: 0,
+        raw_match_count: 0,
+        raw_active_match_line: None,
         push_diff_match_idx: 0,
         connect_url: String::new(),
         connect_source_of_truth: config::SourceOfTruth::Both,
@@ -571,7 +572,8 @@ fn boot(
 
 #[cfg(test)]
 mod tests {
-    use super::{clamped_widths_for, clean_failure_reason, console_line_kinds, LogLine, style};
+    use super::actions::{clamped_widths_for, clean_failure_reason};
+    use super::{console_line_kinds, LogLine, style};
 
     #[test]
     fn expands_multiline_logs_for_highlighter_alignment() {

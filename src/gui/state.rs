@@ -409,6 +409,8 @@ pub struct AppState {
     pub boot_saved_section: Option<usize>,
     pub pending_scroll_restore: bool,
     pub raw_match_idx: usize,
+    pub raw_match_count: usize,
+    pub raw_active_match_line: Option<usize>,
     pub push_diff_match_idx: usize,
     pub connect_url: String,
     pub connect_source_of_truth: config::SourceOfTruth,

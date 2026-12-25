@@ -182,6 +182,37 @@ pub fn collect_raw_matches(content: &text_editor::Content, query: &str) -> Vec<(
     out
 }
 
+pub(super) fn clear_editor_selection(content: &mut text_editor::Content) {
+    let cursor = content.cursor();
+    if cursor.selection.is_some() {
+        content.move_to(text_editor::Cursor {
+            position: cursor.position,
+            selection: None,
+        });
+    }
+}
+
+pub(super) fn refresh_raw_match_cache(state: &mut AppState) {
+    if state.page != NavPage::PlaylistDetail
+        || state.mode != ViewMode::Raw
+        || state.query.trim().is_empty()
+    {
+        state.raw_match_count = 0;
+        state.raw_active_match_line = None;
+        return;
+    }
+    let matches = collect_raw_matches(&state.raw_editor, &state.query);
+    state.raw_match_count = matches.len();
+    state.raw_active_match_line = if matches.is_empty() {
+        state.raw_match_idx = 0;
+        None
+    } else {
+        let idx = state.raw_match_idx.min(matches.len() - 1);
+        state.raw_match_idx = idx;
+        Some(matches[idx].0)
+    };
+}
+
 pub(super) fn sync_push_diff_editor(state: &mut AppState) {
     let text = state
         .push_modal
@@ -209,6 +240,7 @@ pub(super) fn jump_editor_match(
     let matches = collect_raw_matches(content, query);
     if matches.is_empty() {
         *match_idx = 0;
+        clear_editor_selection(content);
         return Task::none();
     }
     let len = matches.len() as isize;
@@ -231,13 +263,15 @@ pub(super) fn jump_editor_match(
 }
 
 pub(super) fn jump_raw_match(state: &mut AppState, step: isize) -> Task<Message> {
-    jump_editor_match(
+    let task = jump_editor_match(
         &mut state.raw_editor,
         &state.raw_scroll_id,
         &mut state.raw_match_idx,
         &state.query,
         step,
-    )
+    );
+    refresh_raw_match_cache(state);
+    task
 }
 
 pub(super) fn jump_push_diff_match(state: &mut AppState, step: isize) -> Task<Message> {
@@ -742,6 +776,7 @@ pub(super) fn sync_raw_editor_from_active(state: &mut AppState) {
     state.raw_editor = text_editor::Content::with_text(raw);
     state.raw_history.reset(raw);
     state.raw_dirty = false;
+    refresh_raw_match_cache(state);
 }
 
 pub(super) fn sync_raw_editor_if_visible(state: &mut AppState) {
@@ -751,5 +786,7 @@ pub(super) fn sync_raw_editor_if_visible(state: &mut AppState) {
         state.raw_editor = text_editor::Content::new();
         state.raw_history.reset("");
         state.raw_dirty = false;
+        state.raw_match_count = 0;
+        state.raw_active_match_line = None;
     }
 }

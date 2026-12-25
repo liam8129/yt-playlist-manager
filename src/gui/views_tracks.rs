@@ -2124,12 +2124,7 @@ fn line_numbered_scroll<'a>(
 fn view_raw_editor(state: &AppState, p: style::Palette) -> Element<'_, Message> {
     let mono = state.mono_font;
     let line_count = state.raw_editor.line_count().max(1);
-    let active_match_line = (!state.query.trim().is_empty())
-        .then(|| {
-            let matches = super::collect_raw_matches(&state.raw_editor, &state.query);
-            (!matches.is_empty()).then(|| matches[state.raw_match_idx.min(matches.len() - 1)].0)
-        })
-        .flatten();
+    let active_match_line = state.raw_active_match_line;
 
     let mut num_col = Column::new().spacing(0).padding(Padding {
         top: CODE_VPAD,
@@ -2171,7 +2166,6 @@ fn view_raw_editor(state: &AppState, p: style::Palette) -> Element<'_, Message> 
         .line_height(text::LineHeight::Absolute(Pixels(CODE_LINE_H)))
         .wrapping(text::Wrapping::None)
         .height(Length::Shrink)
-        .min_height(460.0)
         .padding(Padding {
             top: CODE_VPAD,
             right: 12.0,
