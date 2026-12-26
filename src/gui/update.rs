@@ -76,7 +76,6 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::SetPlaylistSourceOfTruth(..)
         | Message::OpenPath(..)
         | Message::OpenConfigFile
-        | Message::OpenToolPath(..)
         | Message::OpenSectionM3u8(..)
         | Message::ToggleSections
         | Message::ToggleTools
@@ -92,6 +91,13 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         Message::EditInterval(..)
         | Message::EditDownloadsDir(..)
         | Message::EditPlaylistsDir(..)
+        | Message::ApplyDownloadsDir
+        | Message::ApplyPlaylistsDir
+        | Message::ResetGlobalDir(..)
+        | Message::ConfirmMigratePaths
+        | Message::CancelMigratePaths
+        | Message::PickGlobalPath(..)
+        | Message::GlobalPathPicked(..)
         | Message::EditYtdlp(..)
         | Message::EditFfmpeg(..)
         | Message::EditJsRuntime(..)

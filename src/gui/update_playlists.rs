@@ -118,6 +118,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
         }
         Message::CloseDeletePlaylistModal => {
             state.delete_playlist_modal = None;
+            state.migrate_paths_modal = None;
             Task::none()
         }
         Message::ToggleDeleteExternalMd(val) => {
@@ -517,6 +518,18 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             )
         }
         Message::CancelInteractive => {
+            if let Some(modal) = state.migrate_paths_modal.take() {
+                match modal.kind {
+                    crate::sync::MigrateKind::Downloads => {
+                        state.settings.downloads_dir = modal.old_dir;
+                    }
+                    crate::sync::MigrateKind::Playlists => {
+                        state.settings.playlists_dir = modal.old_dir;
+                    }
+                    crate::sync::MigrateKind::PlaylistDownloads(_) => {}
+                }
+                return Task::none();
+            }
             state.context_menu = None;
             state.playlist_context_menu = None;
             state.delete_playlist_modal = None;
@@ -719,7 +732,11 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             Task::none()
         }
         Message::SaveRawIfRaw => {
-            if state.page == NavPage::PlaylistDetail && state.mode == ViewMode::Raw && !state.busy {
+            if state.page == NavPage::PlaylistDetail
+                && state.mode == ViewMode::Raw
+                && state.raw_dirty
+                && !state.busy
+            {
                 save_raw_md(state)
             } else {
                 Task::none()

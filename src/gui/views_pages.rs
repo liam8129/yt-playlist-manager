@@ -1,7 +1,7 @@
 //! Push diff preview page and Settings page.
 
 use super::style;
-use super::{AppState, ColorTarget, Message, NavPage, SettingsTab};
+use super::{AppState, ColorTarget, GlobalPathTarget, Message, NavPage, SettingsTab};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     Column, Row, button, canvas, column, container, image, mouse_area, pick_list, row, rule,
@@ -285,33 +285,46 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         .spacing(8),
     );
 
+    let dl_cur = crate::config::resolve_path(&state.home, &state.cfg.downloads_dir)
+        .display()
+        .to_string();
+    let pl_cur = crate::config::resolve_path(&state.home, &state.cfg.playlists_dir)
+        .display()
+        .to_string();
+    let dl_dirty = state.migrate_paths_modal.is_none()
+        && !s.downloads_dir.trim().is_empty()
+        && s.downloads_dir.trim() != dl_cur;
+    let pl_dirty = state.migrate_paths_modal.is_none()
+        && !s.playlists_dir.trim().is_empty()
+        && s.playlists_dir.trim() != pl_cur;
+    let dl_custom = state.cfg.downloads_dir != std::path::Path::new("downloads");
+    let pl_custom = state.cfg.playlists_dir != std::path::Path::new("playlists");
+
     let paths_card = settings_section_card(
         p,
         "Paths & Tools",
         column![
-            setting_row(
+            setting_dir_row(
                 p,
                 "Downloads folder",
                 super::copy::DOWNLOADS_DIR_DESC,
-                "",
                 &s.downloads_dir,
-                Some((
-                    &state.icons.folder,
-                    Message::OpenPath(std::path::PathBuf::from(s.downloads_dir.trim())),
-                )),
+                &state.icons.folder,
+                Message::PickGlobalPath(GlobalPathTarget::Downloads),
                 Message::EditDownloadsDir,
+                dl_dirty.then_some(Message::ApplyDownloadsDir),
+                dl_custom.then_some(Message::ResetGlobalDir(crate::sync::MigrateKind::Downloads)),
             ),
-            setting_row(
+            setting_dir_row(
                 p,
                 "Playlists .md folder",
                 super::copy::PLAYLISTS_DIR_DESC,
-                "",
                 &s.playlists_dir,
-                Some((
-                    &state.icons.folder,
-                    Message::OpenPath(std::path::PathBuf::from(s.playlists_dir.trim())),
-                )),
+                &state.icons.folder,
+                Message::PickGlobalPath(GlobalPathTarget::Playlists),
                 Message::EditPlaylistsDir,
+                pl_dirty.then_some(Message::ApplyPlaylistsDir),
+                pl_custom.then_some(Message::ResetGlobalDir(crate::sync::MigrateKind::Playlists)),
             ),
             setting_row(
                 p,
@@ -321,7 +334,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                 &s.ytdlp_path,
                 Some((
                     &state.icons.folder,
-                    Message::OpenToolPath(s.ytdlp_path.clone()),
+                    Message::PickGlobalPath(GlobalPathTarget::Ytdlp),
                 )),
                 Message::EditYtdlp,
             ),
@@ -333,7 +346,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                 &s.ffmpeg_path,
                 Some((
                     &state.icons.folder,
-                    Message::OpenToolPath(s.ffmpeg_path.clone()),
+                    Message::PickGlobalPath(GlobalPathTarget::Ffmpeg),
                 )),
                 Message::EditFfmpeg,
             ),
@@ -345,7 +358,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                 &s.js_runtime_path,
                 Some((
                     &state.icons.folder,
-                    Message::OpenToolPath(s.js_runtime_path.clone()),
+                    Message::PickGlobalPath(GlobalPathTarget::JsRuntime),
                 )),
                 Message::EditJsRuntime,
             ),
@@ -1135,6 +1148,70 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+fn setting_dir_row<'a>(
+    p: style::Palette,
+    label: &'a str,
+    description: &'a str,
+    val: &'a str,
+    icon: &'a svg::Handle,
+    open_msg: Message,
+    on_change: impl Fn(String) -> Message + 'a,
+    apply_msg: Option<Message>,
+    reset_msg: Option<Message>,
+) -> Element<'a, Message> {
+    let icon_btn = button(super::tint_svg(icon, 15.0, p.text))
+        .width(34)
+        .padding([7, 9])
+        .on_press(open_msg)
+        .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered)));
+    let mut input = text_input("", val)
+        .on_input(on_change)
+        .padding([6, 10])
+        .size(13)
+        .width(Length::Fill)
+        .style(move |_, s| style::search_input(p, s));
+    if let Some(msg) = &apply_msg {
+        input = input.on_submit(msg.clone());
+    }
+    let mut input_row = row![
+        text(label).size(13).color(p.text).width(190),
+        icon_btn,
+        input,
+    ]
+    .spacing(10)
+    .align_y(Vertical::Center);
+    if let Some(msg) = apply_msg {
+        input_row = input_row.push(
+            button(text("Apply").size(12).color(p.primary_text))
+                .padding([6, 12])
+                .on_press(msg)
+                .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
+        );
+    }
+    if let Some(msg) = reset_msg {
+        input_row = input_row.push(
+            button(text("Reset").size(11.5).color(p.muted))
+                .padding([5, 10])
+                .on_press(msg)
+                .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+        );
+    }
+    container(
+        column![
+            input_row,
+            row![
+                space().width(244),
+                text(description).size(11).color(p.dim),
+            ],
+        ]
+        .spacing(4),
+    )
+    .width(Length::Fill)
+    .padding([12, 16])
+    .style(move |_| style::panel(p, p.tray_bg, 9.0))
+    .into()
 }
 
 fn setting_row<'a>(

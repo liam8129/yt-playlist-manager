@@ -57,8 +57,9 @@ pub fn view_window(state: &AppState, win_id: window::Id) -> Element<'_, Message>
         // Keep menus and drag ghosts at window root so cursor coordinates match 1:1.
         // Wrap empty slots in `container` so `Stack::push` never drops `is_void()` elements and shifts sibling indices.
         let no_slot = || -> Element<'_, Message> { container(space()).width(0).height(0).into() };
-        let has_modal =
-            state.add_song_modal.is_some() || state.delete_playlist_modal.is_some();
+        let has_modal = state.add_song_modal.is_some()
+            || state.delete_playlist_modal.is_some()
+            || state.migrate_paths_modal.is_some();
 
         let drag_slot: Element<'_, Message> = if !has_modal {
             if let Some(drag) = state.drag_track.as_ref().filter(|d| d.active) {
@@ -144,27 +145,20 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     // Wrap empty slots in `container` so `Stack::push` never drops `is_void()` elements and resets console scroll state.
     let no_slot = || -> Element<'_, Message> { container(space()).width(0).height(0).into() };
 
-    let full_modal =
-        state.add_song_modal.is_some() || state.delete_playlist_modal.is_some();
+    let full_modal = state.add_song_modal.is_some()
+        || state.delete_playlist_modal.is_some()
+        || state.migrate_paths_modal.is_some();
+    let other_modal = state.add_song_modal.is_some() || state.delete_playlist_modal.is_some();
     let pl_settings_pl = (state.page == NavPage::PlaylistDetail
         && state.is_active_pl_settings_open()
-        && !full_modal)
+        && !other_modal)
         .then(|| state.playlists.get(state.active_pl))
         .flatten();
     let (_, sections_w) = state.clamped_pane_widths();
     let songs_left = sections_w + 6.0;
 
-    let backdrop_slot: Element<'_, Message> = if full_modal {
-        mouse_area(
-            container(space())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(move |_| style::modal_backdrop(p)),
-        )
-        .on_press(Message::CancelInteractive)
-        .into()
-    } else if pl_settings_pl.is_some() {
-        container(
+    let pl_settings_slot: Element<'_, Message> = if let Some(pl) = pl_settings_pl {
+        let pl_bg = container(
             mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
                 .on_press(Message::CancelInteractive),
         )
@@ -175,13 +169,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             right: 0.0,
             bottom: docked_h,
             left: songs_left,
-        })
-        .into()
-    } else {
-        no_slot()
-    };
-
-    let modal_slot: Element<'_, Message> = if let Some(pl) = pl_settings_pl {
+        });
         let card = mouse_area(
             container(views_pages::view_playlist_settings_panel(state, p, pl))
                 .width(Length::Fill)
@@ -210,7 +198,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .on_press(Message::Ignore)
         .on_right_press(Message::Ignore)
         .on_scroll(|_| Message::Ignore);
-        container(card)
+        let pl_card = container(card)
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(Padding {
@@ -218,25 +206,59 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 right: 28.0,
                 bottom: docked_h + 24.0,
                 left: songs_left + 28.0,
-            })
-            .into()
-    } else if full_modal {
+            });
+        stack![pl_bg, pl_card].into()
+    } else {
+        no_slot()
+    };
+
+    let backdrop_slot: Element<'_, Message> = if full_modal {
+        let on_dismiss = if state.migrate_paths_modal.is_some() {
+            Message::CancelMigratePaths
+        } else {
+            Message::CancelInteractive
+        };
+        mouse_area(
+            container(space())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| style::modal_backdrop(p)),
+        )
+        .on_press(on_dismiss)
+        .into()
+    } else {
+        no_slot()
+    };
+
+    let modal_slot: Element<'_, Message> = if full_modal {
         let modal_card_el: Element<'_, Message> = if let Some(modal) = &state.add_song_modal {
             views_tracks::view_add_song_modal(state, modal)
         } else if let Some(modal) = &state.delete_playlist_modal {
             view_delete_playlist_modal(state, p, modal)
+        } else if let Some(modal) = &state.migrate_paths_modal {
+            view_migrate_paths_modal(p, modal)
         } else {
             no_slot()
         };
-        container(modal_card_el)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(Padding {
+        let modal_pad = if state.migrate_paths_modal.is_some() && pl_settings_pl.is_some() {
+            Padding {
+                top: 24.0,
+                right: 28.0,
+                bottom: docked_h + 24.0,
+                left: songs_left + 28.0,
+            }
+        } else {
+            Padding {
                 top: 0.0,
                 right: 0.0,
                 bottom: docked_h,
                 left: 0.0,
-            })
+            }
+        };
+        container(modal_card_el)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(modal_pad)
             .center_x(Length::Fill)
             .center_y(Length::Fill)
             .into()
@@ -290,6 +312,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
     let work_layers: Vec<Element<'_, Message>> = vec![
         base_work,
+        pl_settings_slot,
         backdrop_slot,
         modal_slot,
         console_slot,
@@ -720,6 +743,83 @@ fn view_playlist_context_menu<'a>(
         .on_press(Message::ClosePlaylistContextMenu)
         .on_right_press(Message::ClosePlaylistContextMenu);
     stack![backdrop, positioned].into()
+}
+
+fn view_migrate_paths_modal<'a>(
+    p: style::Palette,
+    modal: &'a super::MigratePathsModal,
+) -> Element<'a, Message> {
+    let (title, desc, note) = match modal.kind {
+        crate::sync::MigrateKind::Downloads => (
+            "Move Downloads?",
+            format!(
+                "Found {} existing playlist folder(s) using the previous global location. Move them to the new folder?",
+                modal.item_count
+            ),
+            Some("Playlists with custom per-playlist paths are not moved."),
+        ),
+        crate::sync::MigrateKind::Playlists => (
+            "Move Playlist Files?",
+            format!(
+                "Found {} existing .md file(s) using the previous global location. Move them to the new folder?",
+                modal.item_count
+            ),
+            Some("Playlists with custom per-playlist paths are not moved."),
+        ),
+        crate::sync::MigrateKind::PlaylistDownloads(_) => (
+            "Move Downloads?",
+            "Move this playlist's existing downloads folder to the new location?".to_string(),
+            None,
+        ),
+    };
+    let mut content = column![
+        text(title)
+            .size(18)
+            .font(style::bold_font())
+            .color(p.text),
+        text(desc).size(12.5).color(p.text),
+        column![
+            text(format!("• From: {}", modal.old_dir))
+                .size(12)
+                .color(p.muted),
+            text(format!("• To: {}", modal.new_dir_display))
+                .size(12)
+                .color(p.muted),
+        ]
+        .spacing(4),
+    ]
+    .spacing(12);
+
+    if let Some(note) = note {
+        content = content.push(text(note).size(11.5).color(p.dim));
+    }
+
+    if let Some(err) = &modal.error {
+        content = content.push(text(err).size(12).color(p.red_text));
+    }
+
+    content = content.push(
+        row![
+            space::horizontal(),
+            button(text("Cancel").size(12).color(p.muted))
+                .padding([7, 12])
+                .on_press(Message::CancelMigratePaths)
+                .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+            button(text("Move").size(12).color(p.primary_text))
+                .padding([7, 16])
+                .on_press(Message::ConfirmMigratePaths)
+                .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
+        ]
+        .spacing(8),
+    );
+
+    opaque(
+        container(content)
+            .width(480)
+            .padding(20)
+            .style(move |_| style::modal_card(p)),
+    )
+    .into()
 }
 
 fn view_delete_playlist_modal<'a>(

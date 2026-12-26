@@ -20,7 +20,7 @@ pub const ADD_MD_SOURCE_REMOTE: &str =
 pub const ADD_MD_SOURCE_LOCAL: &str =
     "Keeps this .md file untouched on connect (downloads missing audio only); push edits when ready.";
 pub const PL_DOWNLOADS_DIR_DESC: &str =
-    "Custom downloads folder for this playlist. Leave default to follow Global Settings.";
+    "Folder for this playlist's audio and .m3u8 files. Picking a folder moves the playlist folder inside it.";
 pub const PL_MD_FILE_DESC: &str =
     "Custom .md file location for this playlist. Leave default to follow Global Settings.";
 pub const YTDLP_PATH_DESC: &str = "Fetches playlist metadata and audio.";

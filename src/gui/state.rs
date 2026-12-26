@@ -145,6 +145,25 @@ pub struct PlaylistContextMenu {
     pub y: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobalPathTarget {
+    Downloads,
+    Playlists,
+    Ytdlp,
+    Ffmpeg,
+    JsRuntime,
+}
+
+#[derive(Debug, Clone)]
+pub struct MigratePathsModal {
+    pub kind: crate::sync::MigrateKind,
+    pub old_dir: String,
+    pub new_dir_raw: PathBuf,
+    pub new_dir_display: String,
+    pub item_count: usize,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct DeletePlaylistModal {
     pub playlist_idx: usize,
@@ -377,6 +396,7 @@ pub struct AppState {
     pub context_menu: Option<TrackContextMenu>,
     pub playlist_context_menu: Option<PlaylistContextMenu>,
     pub delete_playlist_modal: Option<DeletePlaylistModal>,
+    pub migrate_paths_modal: Option<MigratePathsModal>,
     pub drag_playlist: Option<DragPlaylist>,
     pub drag_playlist_target: Option<usize>,
     pub moving_track: Option<MovingTrack>,
@@ -588,7 +608,6 @@ pub enum Message {
     SetConnectSourceOfTruth(config::SourceOfTruth),
     OpenPath(PathBuf),
     OpenConfigFile,
-    OpenToolPath(String),
     OpenSectionM3u8(String),
     ToggleSections,
     ToggleTools,
@@ -602,6 +621,13 @@ pub enum Message {
     EditInterval(String),
     EditDownloadsDir(String),
     EditPlaylistsDir(String),
+    ApplyDownloadsDir,
+    ApplyPlaylistsDir,
+    ResetGlobalDir(crate::sync::MigrateKind),
+    ConfirmMigratePaths,
+    CancelMigratePaths,
+    PickGlobalPath(GlobalPathTarget),
+    GlobalPathPicked(GlobalPathTarget, Option<PathBuf>),
     EditYtdlp(String),
     EditFfmpeg(String),
     EditJsRuntime(String),

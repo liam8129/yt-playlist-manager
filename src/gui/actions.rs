@@ -698,14 +698,6 @@ pub(super) fn persist_settings(state: &mut AppState, reload_dirs: bool) -> Task<
             state.next_sync_at = Instant::now() + Duration::from_secs(clamped * 60);
         }
     }
-    if !state.settings.downloads_dir.trim().is_empty() {
-        state.cfg.downloads_dir =
-            normalize_setting_dir(&state.home, &state.settings.downloads_dir, "downloads");
-    }
-    if !state.settings.playlists_dir.trim().is_empty() {
-        state.cfg.playlists_dir =
-            normalize_setting_dir(&state.home, &state.settings.playlists_dir, "playlists");
-    }
     state.cfg.ytdlp_path = normalize_tool_setting(&state.home, &state.settings.ytdlp_path, "yt-dlp");
     state.cfg.ffmpeg_path =
         normalize_tool_setting(&state.home, &state.settings.ffmpeg_path, "ffmpeg");
