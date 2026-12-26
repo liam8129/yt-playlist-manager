@@ -303,17 +303,69 @@ pub(super) fn spawn_cached_thumbs_decode(state: &mut AppState) -> Task<Message> 
     )
 }
 
-/// Decodes and crops 4:3 letterbox bars while keeping native sharpness (up to 240x135).
+/// Detects YouTube 4:3 letterbox bars (`y < 12.5%` and `y > 87.5%`) using mean luma
+/// inside the top/bottom bands (skipping the 6px JPEG seam) so pillarboxed 4:3 covers stay uncropped.
+fn has_letterbox_bars(img: &::image::DynamicImage) -> bool {
+    let rgb = img.to_rgb8();
+    let (w, h) = (rgb.width(), rgb.height());
+    let bar = (h / 8).saturating_sub(6);
+    if w < 16 || bar < 4 {
+        return false;
+    }
+    let strip_mean = |y_start: u32, y_end: u32| -> f32 {
+        let mut sum = 0u64;
+        let mut count = 0u64;
+        for y in (y_start..y_end).step_by(2) {
+            for x in (0..w).step_by(4) {
+                let px = rgb.get_pixel(x, y);
+                sum += px[0] as u64 + px[1] as u64 + px[2] as u64;
+                count += 3;
+            }
+        }
+        if count == 0 {
+            255.0
+        } else {
+            sum as f32 / count as f32
+        }
+    };
+    let top = strip_mean(0, bar);
+    let bot = strip_mean(h - bar, h);
+    let mid = strip_mean(h / 4, (h * 3) / 4);
+    top < 8.0 && bot < 8.0 && mid > 12.0
+}
+
+/// Decodes track thumbnails to exact 16:9 (`240x135`):
+/// crops 4:3 letterbox bars when present, or pads uncropped 4:3 covers with black bars
+/// so `ContentFit::Cover` never chops off heads/text or leaves rounding slivers on 16:9 cards.
 pub(super) fn decode_track_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    const TARGET_W: u32 = 240;
+    const TARGET_H: u32 = 135;
+
     let mut img = ::image::load_from_memory(bytes).ok()?;
     let (w, h) = (img.width(), img.height());
     if w >= 4 && h >= 4 && w * 3 == h * 4 {
-        let crop_h = (h * 3) / 4;
-        let y = (h - crop_h) / 2;
-        img = img.crop_imm(0, y, w, crop_h);
+        if has_letterbox_bars(&img) {
+            let crop_h = (h * 3) / 4;
+            let y = (h - crop_h) / 2;
+            img = img.crop_imm(0, y, w, crop_h);
+        } else {
+            let scaled = img
+                .resize(TARGET_W, TARGET_H, ::image::imageops::FilterType::CatmullRom)
+                .to_rgba8();
+            let (sw, sh) = (scaled.width(), scaled.height());
+            let mut canvas = ::image::RgbaImage::from_pixel(
+                TARGET_W,
+                TARGET_H,
+                ::image::Rgba([0, 0, 0, 255]),
+            );
+            let x_off = i64::from(TARGET_W.saturating_sub(sw) / 2);
+            let y_off = i64::from(TARGET_H.saturating_sub(sh) / 2);
+            ::image::imageops::overlay(&mut canvas, &scaled, x_off, y_off);
+            return Some((TARGET_W, TARGET_H, canvas.into_raw()));
+        }
     }
-    if img.width() > 240 || img.height() > 135 {
-        img = img.resize(240, 135, ::image::imageops::FilterType::CatmullRom);
+    if img.width() > TARGET_W || img.height() > TARGET_H {
+        img = img.resize(TARGET_W, TARGET_H, ::image::imageops::FilterType::CatmullRom);
     }
     let rgba = img.to_rgba8();
     Some((rgba.width(), rgba.height(), rgba.into_raw()))

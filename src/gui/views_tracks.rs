@@ -1674,7 +1674,7 @@ fn grid_layout_metrics(state: &AppState, show_reason: bool) -> (usize, f32, f32,
     };
     let slot_reserve = 14.0 * (cols.saturating_sub(1) as f32);
     let card_w = ((avail_w - slot_reserve) / cols as f32).max(110.0);
-    let thumb_h = ((card_w - 12.0) * 9.0 / 16.0).clamp(84.0, 148.0);
+    let thumb_h = ((card_w - 12.0) * 9.0 / 16.0).max(84.0);
     let reason_h = if show_reason { 31.0 } else { 0.0 };
     let grid_row_stride = thumb_h + 84.0 + reason_h;
     (cols, card_w, thumb_h, grid_row_stride)
