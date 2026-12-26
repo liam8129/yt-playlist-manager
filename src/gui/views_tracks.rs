@@ -172,17 +172,39 @@ fn view_sections_pane<'a>(
     let title_size = (title_w / est_units).clamp(13.0, 24.0);
 
     // Fixed title slot height so smaller/larger scaled names never shift rows below it.
-    let title_box = container(
-        text(&pl.name)
-            .size(title_size)
-            .font(style::bold_font())
-            .color(p.text)
-            .wrapping(text::Wrapping::None),
-    )
-    .width(Length::Fill)
-    .height(32)
-    .align_y(Vertical::Bottom)
-    .clip(true);
+    let playlist_url = if !pl.url.trim().is_empty() {
+        pl.url.trim()
+    } else {
+        pl.doc.url.trim()
+    };
+    let title_label = text(&pl.name)
+        .size(title_size)
+        .font(style::bold_font())
+        .wrapping(text::Wrapping::None);
+    let title_el: Element<'_, Message> = if playlist_url.is_empty() {
+        title_label.color(p.text).into()
+    } else {
+        let target_url = crate::sync::normalize_playlist_url(playlist_url);
+        button(title_label)
+            .padding(0)
+            .on_press(Message::OpenUrl(target_url))
+            .style(move |_, s| button::Style {
+                background: None,
+                border: iced::Border::default(),
+                text_color: if matches!(s, button::Status::Hovered) {
+                    p.muted
+                } else {
+                    p.text
+                },
+                ..Default::default()
+            })
+            .into()
+    };
+    let title_box = container(title_el)
+        .width(Length::Fill)
+        .height(32)
+        .align_y(Vertical::Bottom)
+        .clip(true);
 
     let title_col = container(
         column![title_box, meta_row]
