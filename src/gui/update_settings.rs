@@ -521,7 +521,7 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             persist_settings(state, false)
         }
         Message::EditConcurrency(n) => {
-            state.settings.download_concurrency = n.clamp(1, 4);
+            state.settings.download_concurrency = n.max(1);
             persist_settings(state, false)
         }
         Message::InstallRequiredDeps => {

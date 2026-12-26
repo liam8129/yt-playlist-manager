@@ -1,6 +1,10 @@
 //! Centralized GUI texts
 
 // Settings: Sync & Downloads
+pub const DOWNLOAD_THREADS_DESC: &str =
+    "Parallel yt-dlp workers during sync (1 = lowest usage, 4 = fast default).";
+pub const DOWNLOAD_THREADS_HIGH_WARNING: &str =
+    "Warning: Using more than 4 threads can cause issues (rate limits, failed downloads, or high RAM usage).";
 pub const ARCHIVE_TRACKS_DESC: &str =
     "Archive tracks that have been privated or deleted.";
 pub const COOKIE_BROWSER_DESC: &str =
@@ -64,4 +68,4 @@ pub const ADD_PLAYLIST_DROP_ACTIVE: &str = "Drop .md playlist file to load";
 
 // Console help
 pub const CONSOLE_HELP: &str =
-    "Commands: help, check, sync, update, pause, resume, clear, open [data|downloads|playlists]";
+    "Commands: help, check, sync, reload, update, pause, resume, clear, open [data|downloads|playlists]";

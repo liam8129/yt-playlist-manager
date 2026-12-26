@@ -111,7 +111,7 @@ fn default_archive_missing() -> bool {
     true
 }
 fn default_download_concurrency() -> usize {
-    2
+    4
 }
 
 /// Uses `YPM_HOME` if set, otherwise `~/.ypm`.

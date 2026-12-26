@@ -775,7 +775,7 @@ impl SettingsForm {
             bg_color: gui.bg_color.clone(),
             surface_color: gui.surface_color.clone(),
             accent_color: gui.accent_color.clone(),
-            download_concurrency: cfg.download_concurrency.clamp(1, 4),
+            download_concurrency: cfg.download_concurrency.max(1),
         }
     }
 }

@@ -709,7 +709,7 @@ pub(super) fn persist_settings(state: &mut AppState, reload_dirs: bool) -> Task<
     };
     state.cfg.cookies_from_browser = state.settings.cookies_browser.trim().to_string();
     state.cfg.archive_missing = state.settings.archive_missing;
-    state.cfg.download_concurrency = state.settings.download_concurrency.clamp(1, 4);
+    state.cfg.download_concurrency = state.settings.download_concurrency.max(1);
 
     state.gui_cfg.light_mode = state.settings.light_mode;
     state.gui_cfg.show_pane_borders = state.settings.show_pane_borders;

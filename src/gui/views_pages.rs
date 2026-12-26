@@ -233,32 +233,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                     Message::EditInterval(mins.to_string())
                 },
             ),
-            setting_dropdown_row(
-                p,
-                "Download threads",
-                "Parallel yt-dlp workers during sync (1 = lowest CPU/RAM/network, 2 = balanced default, 3-4 = faster downloads but higher YouTube rate-limit risk).",
-                &[
-                    "1 (Low Usage)",
-                    "2 (Balanced - Default)",
-                    "3 (Fast)",
-                    "4 (Max Speed)",
-                ],
-                Some(match s.download_concurrency {
-                    1 => "1 (Low Usage)",
-                    3 => "3 (Fast)",
-                    4 => "4 (Max Speed)",
-                    _ => "2 (Balanced - Default)",
-                }),
-                |chosen| {
-                    let mapped = match chosen {
-                        "1 (Low Usage)" => 1,
-                        "3 (Fast)" => 3,
-                        "4 (Max Speed)" => 4,
-                        _ => 2,
-                    };
-                    Message::EditConcurrency(mapped)
-                },
-            ),
+            setting_threads_row(p, s.download_concurrency),
             setting_dropdown_row(
                 p,
                 "Archive tracks",
@@ -1262,6 +1237,64 @@ fn setting_row<'a>(
             row![space().width(244), desc_col],
         ]
         .spacing(4),
+    )
+    .width(Length::Fill)
+    .padding([12, 16])
+    .style(move |_| style::panel(p, p.tray_bg, 9.0))
+    .into()
+}
+
+fn setting_threads_row<'a>(p: style::Palette, concurrency: usize) -> Element<'a, Message> {
+    let mut options = vec![
+        "1 (Low Usage)".to_string(),
+        "2 (Balanced)".to_string(),
+        "3 (Fast)".to_string(),
+        "4 (Default)".to_string(),
+    ];
+    let selected = match concurrency {
+        1 => "1 (Low Usage)".to_string(),
+        2 => "2 (Balanced)".to_string(),
+        3 => "3 (Fast)".to_string(),
+        4 => "4 (Default)".to_string(),
+        n => {
+            let custom = format!("{n} (Custom)");
+            options.push(custom.clone());
+            custom
+        }
+    };
+    let input_row = row![
+        text("Download threads").size(13).color(p.text).width(190),
+        space().width(34),
+        pick_list(options, Some(selected), |chosen| {
+            let n = chosen
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(4);
+            Message::EditConcurrency(n)
+        })
+        .padding([6, 10])
+        .text_size(13)
+        .width(Length::Fill)
+        .style(move |_, s| style::dropdown_style(p, s))
+        .menu_style(move |_| style::dropdown_menu_style(p)),
+    ]
+    .spacing(10)
+    .align_y(Vertical::Center);
+
+    let mut desc_col = column![text(super::copy::DOWNLOAD_THREADS_DESC).size(11).color(p.dim)]
+        .spacing(4);
+    if concurrency > 4 {
+        desc_col = desc_col.push(
+            text(super::copy::DOWNLOAD_THREADS_HIGH_WARNING)
+                .size(11.5)
+                .color(p.red_text),
+        );
+    }
+
+    container(
+        column![input_row, row![space().width(244), desc_col]]
+            .spacing(4),
     )
     .width(Length::Fill)
     .padding([12, 16])

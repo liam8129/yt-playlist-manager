@@ -273,6 +273,7 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
                 start_sync_task(state, target)
             }
         }
+        "reload" => reload_config_and_state(state),
         "update" => start_ytdlp_update(state),
         "pause" => {
             if state.daemon_running {
@@ -315,6 +316,60 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
 
 fn sandbox_home(real_home: &Path) -> PathBuf {
     real_home.with_file_name(".ypm-dev-sandbox")
+}
+
+fn reload_config_and_state(state: &mut AppState) -> Task<Message> {
+    let cfg = match config::load_or_create(&state.home) {
+        Ok(c) => c,
+        Err(err) => {
+            return push_err(
+                state,
+                format!("Failed reloading config.toml (keeping current config): {err}"),
+            );
+        }
+    };
+    let prev_active_name = state.playlists.get(state.active_pl).map(|p| p.name.clone());
+    state.cfg = cfg;
+    state.gui_cfg = persist::load_gui_config(&state.home);
+    state.selected_preset = state.gui_cfg.active_preset.clone();
+    state.settings = SettingsForm::from_config(&state.home, &state.cfg, &state.gui_cfg);
+    reload_all(state);
+    if let Some(name) = prev_active_name {
+        if let Some(idx) = state.playlists.iter().position(|p| p.name == name) {
+            state.active_pl = idx;
+        } else {
+            state.active_pl = state.active_pl.min(state.playlists.len().saturating_sub(1));
+            if state.playlists.is_empty() && state.page == NavPage::PlaylistDetail {
+                state.page = NavPage::PlaylistsHome;
+            }
+        }
+    }
+    state.active_section = state.active_section.filter(|&idx| {
+        state
+            .playlists
+            .get(state.active_pl)
+            .is_some_and(|p| idx < p.doc.sections.len())
+    });
+    sync_raw_editor_if_visible(state);
+    refresh_tool_state(state);
+    let thumb_task = spawn_cached_thumbs_decode(state);
+
+    let msg = if state.busy && state.daemon_running {
+        state.pending_sync = Some(None);
+        if let Some(cancel) = &state.sync_cancel {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        push_highlight(
+            state,
+            "Reloaded config & playlists; restarting active sync with new settings...",
+        )
+    } else {
+        push_highlight(
+            state,
+            format!("Reloaded config & playlists ({} playlist(s)).", state.playlists.len()),
+        )
+    };
+    Task::batch([thumb_task, msg])
 }
 
 fn switch_profile(state: &mut AppState, target_home: PathBuf, is_sandbox: bool) -> Task<Message> {

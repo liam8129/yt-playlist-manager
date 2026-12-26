@@ -1306,7 +1306,7 @@ fn download_missing_tracks(
         network_lost: bool,
     }
 
-    let worker_count = concurrency.clamp(1, 4).min(queue.len());
+    let worker_count = concurrency.max(1).min(queue.len());
     let shared = Mutex::new(SharedState {
         queue,
         manifest,
