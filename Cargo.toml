@@ -2,7 +2,7 @@
 name = "yt-playlist-manager"
 version = "0.1.0"
 edition = "2024"
-description = "Lightweight Rust daemon and desktop app that syncs, downloads, and organizes your YouTube playlists."
+description = "Lightweight Rust daemon and desktop app that syncs, downloads, and organizes your YT playlists."
 
 [[bin]]
 name = "ypm"
