@@ -34,8 +34,8 @@ pub struct Config {
 #[derive(Debug, Default, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum SourceOfTruth {
-    #[default]
     Both,
+    #[default]
     Remote,
     Local,
 }
@@ -45,15 +45,15 @@ impl SourceOfTruth {
         match self {
             Self::Both => "Both (Pull & Push)",
             Self::Remote => "Remote (Read-only)",
-            Self::Local => "Local (Push only)",
+            Self::Local => "Local (Push-only)",
         }
     }
 
     pub fn from_label(label: &str) -> Self {
         match label {
-            "Remote (Read-only)" => Self::Remote,
-            "Local (Push only)" => Self::Local,
-            _ => Self::Both,
+            "Both (Pull & Push)" => Self::Both,
+            "Local (Push-only)" => Self::Local,
+            _ => Self::Remote,
         }
     }
 }

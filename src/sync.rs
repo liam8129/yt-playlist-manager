@@ -189,7 +189,7 @@ pub fn register_existing_md(
             url,
             md_file: md_file_setting,
             downloads_dir: String::new(),
-            source_of_truth: config::SourceOfTruth::Both,
+            source_of_truth: config::SourceOfTruth::Remote,
             number_files: false,
         };
         cfg.playlists.push(entry.clone());
@@ -249,7 +249,7 @@ pub fn discover_folder_playlists(home: &Path, cfg: &mut Config) -> Vec<String> {
             url: url.clone(),
             md_file,
             downloads_dir: String::new(),
-            source_of_truth: config::SourceOfTruth::Both,
+            source_of_truth: config::SourceOfTruth::Remote,
             number_files: false,
         });
         known_urls.insert(url);
@@ -665,7 +665,7 @@ pub fn connect_url_only(
             url,
             md_file: String::new(),
             downloads_dir: String::new(),
-            source_of_truth: config::SourceOfTruth::Both,
+            source_of_truth: config::SourceOfTruth::Remote,
             number_files: false,
         };
         cfg.playlists.push(entry.clone());
@@ -736,7 +736,7 @@ pub fn connect_with_logs(
         url,
         md_file: String::new(),
         downloads_dir: String::new(),
-        source_of_truth: config::SourceOfTruth::Both,
+        source_of_truth: config::SourceOfTruth::Remote,
         number_files: false,
     };
     cfg.playlists.push(entry.clone());

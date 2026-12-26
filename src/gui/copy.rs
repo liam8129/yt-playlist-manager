@@ -11,8 +11,11 @@ pub const DOWNLOADS_DIR_DESC: &str =
     "Default folder for audio files and .m3u8 playlists. Playlists with a custom downloads folder ignore this.";
 pub const PLAYLISTS_DIR_DESC: &str =
     "Default folder for Markdown playlist files. Playlists with a custom .md path ignore this.";
-pub const PL_SOURCE_OF_TRUTH_DESC: &str =
-    "Choose whether ypm pulls and pushes (Both), only pulls (Remote), or only pushes local edits (Local).";
+pub const PL_SOURCE_OF_TRUTH_DESC: &str = "\
+Choose how this playlist syncs with YouTube.
+Both: Pulls remote changes and lets you push local edits to the online playlist.
+Remote: Downloads the latest tracks without pushing anything back - good for keeping local additions, deletions, or organization separate.
+Local: Ignores online changes to keep the YouTube playlist in strict sync with your local copy.";
 pub const ADD_MD_SOURCE_BOTH: &str =
     "Syncs remote changes into this .md file now and allows pushing local edits back.";
 pub const ADD_MD_SOURCE_REMOTE: &str =

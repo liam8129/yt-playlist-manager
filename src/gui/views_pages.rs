@@ -1198,13 +1198,16 @@ fn setting_dir_row<'a>(
                 .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
         );
     }
+    let desc_col = description
+        .lines()
+        .fold(column![].spacing(3), |col, line| {
+            col.push(text(line).size(11).color(p.dim))
+        });
+
     container(
         column![
             input_row,
-            row![
-                space().width(244),
-                text(description).size(11).color(p.dim),
-            ],
+            row![space().width(244), desc_col],
         ]
         .spacing(4),
     )
@@ -1247,13 +1250,16 @@ fn setting_row<'a>(
     .spacing(10)
     .align_y(Vertical::Center);
 
+    let desc_col = description
+        .lines()
+        .fold(column![].spacing(3), |col, line| {
+            col.push(text(line).size(11).color(p.dim))
+        });
+
     container(
         column![
             input_row,
-            row![
-                space().width(244),
-                text(description).size(11).color(p.dim),
-            ],
+            row![space().width(244), desc_col],
         ]
         .spacing(4),
     )
@@ -1284,13 +1290,16 @@ fn setting_dropdown_row<'a, T: ToString + PartialEq + Clone + 'a>(
     .spacing(10)
     .align_y(Vertical::Center);
 
+    let desc_col = description
+        .lines()
+        .fold(column![].spacing(3), |col, line| {
+            col.push(text(line).size(11).color(p.dim))
+        });
+
     container(
         column![
             input_row,
-            row![
-                space().width(244),
-                text(description).size(11).color(p.dim),
-            ],
+            row![space().width(244), desc_col],
         ]
         .spacing(4),
     )
@@ -1348,13 +1357,16 @@ fn setting_color_row<'a>(
     .spacing(10)
     .align_y(Vertical::Center);
 
+    let desc_col = description
+        .lines()
+        .fold(column![].spacing(3), |col, line| {
+            col.push(text(line).size(11).color(p.dim))
+        });
+
     container(
         column![
             input_row,
-            row![
-                space().width(244),
-                text(description).size(11).color(p.dim),
-            ],
+            row![space().width(244), desc_col],
         ]
         .spacing(4),
     )
@@ -1869,7 +1881,7 @@ pub(super) fn view_playlist_settings_panel<'a>(
     let cfg_pl = state.cfg.playlists.get(state.active_pl);
     let source_of_truth = cfg_pl
         .map(|c| c.source_of_truth)
-        .unwrap_or(crate::config::SourceOfTruth::Both);
+        .unwrap_or(crate::config::SourceOfTruth::Remote);
     let has_custom_dl = cfg_pl.is_some_and(|c| !c.downloads_dir.trim().is_empty());
     let has_custom_md = cfg_pl.is_some_and(|c| !c.md_file.trim().is_empty());
     let md_display = pl.md_path.display().to_string();
@@ -1899,7 +1911,7 @@ pub(super) fn view_playlist_settings_panel<'a>(
             &[
                 "Both (Pull & Push)",
                 "Remote (Read-only)",
-                "Local (Push only)",
+                "Local (Push-only)",
             ],
             Some(source_of_truth.label()),
             |chosen| {

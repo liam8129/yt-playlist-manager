@@ -805,7 +805,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                             return push_err(state, format!("Failed saving config.toml: {err}"));
                         }
                         state.connect_url.clear();
-                        state.connect_source_of_truth = config::SourceOfTruth::Both;
+                        state.connect_source_of_truth = config::SourceOfTruth::Remote;
                         reload_all(state);
                         let target_url = sync::normalize_playlist_url(&pl.url);
                         let target_idx = state
