@@ -200,6 +200,7 @@ pub struct LoadedPlaylist {
     pub raw_md: String,
     pub durations: HashMap<String, Option<u64>>,
     pub uploaders: HashMap<String, String>,
+    pub archived_ids: HashSet<String>,
     pub unavailable_ids: HashSet<String>,
     pub cached_titles: HashMap<String, String>,
     pub failed_reasons: HashMap<String, String>,

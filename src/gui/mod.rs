@@ -698,6 +698,7 @@ mod tests {
             raw_md: String::new(),
             durations: Default::default(),
             uploaders: Default::default(),
+            archived_ids: Default::default(),
             unavailable_ids: Default::default(),
             cached_titles: Default::default(),
             failed_reasons: Default::default(),

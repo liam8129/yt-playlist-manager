@@ -930,13 +930,19 @@ fn prepare_remote_sync(
         }
     }
 
+    let prev_archived: HashSet<String> = track_cache
+        .tracks
+        .iter()
+        .filter(|t| t.archived)
+        .map(|t| t.id.clone())
+        .collect();
     let prev_remote_ids = track_cache.active_remote_ids();
-    let prev_remote_set: std::collections::HashSet<&str> = prev_remote_ids
+    let prev_remote_set: HashSet<&str> = prev_remote_ids
         .iter()
         .map(String::as_str)
         .collect();
     let prev_base = (!prev_remote_set.is_empty()).then_some(&prev_remote_set);
-    let diff = markdown::apply_remote_sync(&mut doc, &remote.tracks, prev_base, cfg.archive_missing);
+    let mut diff = markdown::apply_remote_sync(&mut doc, &remote.tracks, prev_base, cfg.archive_missing);
 
     track_cache.playlist_id = remote.id;
     track_cache.title = remote.title;
@@ -946,6 +952,26 @@ fn prepare_remote_sync(
         track_cache.remote_count = remote.remote_count;
     }
     cache::upsert_remote_tracks(&mut track_cache, &remote.tracks);
+    // Keep brand-new unpushed local additions unarchived until pushed upstream.
+    if let Some(base) = prev_base {
+        for t in doc.all_tracks() {
+            if !base.contains(t.id.as_str()) && !prev_archived.contains(&t.id)
+                && let Some(entry) = track_cache.find_mut(&t.id)
+            {
+                entry.archived = false;
+            }
+        }
+    }
+    if cfg.archive_missing {
+        diff.archived = doc
+            .all_tracks()
+            .into_iter()
+            .filter(|t| {
+                !prev_archived.contains(&t.id)
+                    && track_cache.find(&t.id).is_some_and(|c| c.archived)
+            })
+            .count();
+    }
     for (id, dur) in remote.durations {
         if let Some(entry) = track_cache.find_mut(&id) {
             entry.duration = dur;
@@ -1171,7 +1197,8 @@ fn build_download_queue(
     let mut used_stems: HashSet<String> = existing_playlist_stems(playlist_dl_dir);
 
     for (idx, track) in doc.all_tracks().into_iter().enumerate() {
-        if track.archived || skip_ids.contains(&track.id) || !seen.insert(track.id.clone()) {
+        let is_archived = track_cache.find(&track.id).is_some_and(|c| c.archived);
+        if is_archived || skip_ids.contains(&track.id) || !seen.insert(track.id.clone()) {
             continue;
         }
         if is_unavailable_title(&track.title)
@@ -1227,7 +1254,7 @@ fn download_missing_tracks(
     let mut skip_ids = HashSet::new();
 
     for track in doc.all_tracks() {
-        if track.archived {
+        if track_cache.find(&track.id).is_some_and(|c| c.archived) {
             continue;
         }
         if let Some(rel) = manifest.tracks.get(&track.id) {

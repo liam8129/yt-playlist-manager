@@ -12,7 +12,6 @@ pub enum MdToken {
     Text,
     Url,
     Pipe,
-    Archived,
 }
 
 impl MdToken {
@@ -24,7 +23,6 @@ impl MdToken {
                 MdToken::Text => Some(Color::from_rgb8(24, 26, 31)),
                 MdToken::Url => Some(Color::from_rgb8(0, 106, 177)),
                 MdToken::Pipe => Some(Color::from_rgb8(110, 118, 129)),
-                MdToken::Archived => Some(Color::from_rgb8(154, 103, 0)),
             }
         } else {
             match self {
@@ -33,7 +31,6 @@ impl MdToken {
                 MdToken::Text => Some(Color::from_rgb8(212, 212, 212)),
                 MdToken::Url => Some(Color::from_rgb8(118, 178, 232)),
                 MdToken::Pipe => Some(Color::from_rgb8(130, 134, 142)),
-                MdToken::Archived => Some(Color::from_rgb8(220, 220, 170)),
             }
         };
         Format {
@@ -124,14 +121,6 @@ impl Highlighter for MarkdownHighlighter {
             pos = abs_pipe + 1;
         }
 
-        if let Some(arch_rel) = line[pos..].find("`ARCHIVED`") {
-            let abs_arch = pos + arch_rel;
-            if pos < abs_arch {
-                self.spans.push((pos..abs_arch, MdToken::Text));
-            }
-            self.spans.push((abs_arch..abs_arch + 10, MdToken::Archived));
-            pos = abs_arch + 10;
-        }
         if pos < line.len() {
             self.spans.push((pos..line.len(), MdToken::Text));
         }

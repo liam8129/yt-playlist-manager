@@ -160,10 +160,15 @@ pub fn preview_from_snapshot(
     snapshot: &[crate::cache::CachedTrack],
     doc: &markdown::PlaylistDoc,
 ) -> PushPreview {
+    let archived_ids: HashSet<&str> = snapshot
+        .iter()
+        .filter(|item| item.archived)
+        .map(|item| item.id.as_str())
+        .collect();
     let active_tracks: Vec<&markdown::Track> = doc
         .all_tracks()
         .into_iter()
-        .filter(|t| !t.archived)
+        .filter(|t| !archived_ids.contains(t.id.as_str()))
         .collect();
     let target_vids: Vec<String> = active_tracks.iter().map(|t| t.id.clone()).collect();
     let target_titles: HashMap<String, String> = active_tracks
@@ -259,12 +264,19 @@ fn prepare_context(
     let raw_md = fs::read_to_string(&md_path)
         .map_err(|e| format!("Failed reading {}: {e}", md_path.display()))?;
     let doc = markdown::parse(&raw_md, &pl.name, &pl.url);
+    let tc = crate::cache::load_track_cache(home, &pl.name);
+    let archived_ids: HashSet<&str> = tc
+        .tracks
+        .iter()
+        .filter(|t| t.archived)
+        .map(|t| t.id.as_str())
+        .collect();
 
-    // skip ARCHIVED entries so locally preserved unavailable tracks aren't re-added remotely
+    // Skip archived entries from cache so locally preserved unavailable tracks aren't re-added remotely.
     let active_tracks: Vec<&markdown::Track> = doc
         .all_tracks()
         .into_iter()
-        .filter(|t| !t.archived)
+        .filter(|t| !archived_ids.contains(t.id.as_str()))
         .collect();
     if active_tracks.is_empty() {
         return Err(format!(
