@@ -245,6 +245,7 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
     let mut parts = trimmed.split_whitespace();
     let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
     let arg = parts.next().map(|s| s.to_ascii_lowercase());
+    let arg2 = parts.next().map(|s| s.to_ascii_lowercase());
 
     let res_task = match cmd.as_str() {
         "help" | "?" => push_log(state, super::copy::CONSOLE_HELP),
@@ -303,7 +304,7 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
             push_log(state, format!("Opened {}", target.display()))
         }
         // Hidden developer helper (intentionally omitted from `help`).
-        "/dev" => run_dev_command(state, arg.as_deref()),
+        "/dev" => run_dev_command(state, arg.as_deref(), arg2.as_deref()),
         _ => push_err(
             state,
             format!("Unknown command '{cmd}'. Type 'help' for available commands."),
@@ -346,10 +347,28 @@ fn switch_profile(state: &mut AppState, target_home: PathBuf, is_sandbox: bool) 
     )
 }
 
-fn run_dev_command(state: &mut AppState, sub: Option<&str>) -> Task<Message> {
+fn run_dev_command(state: &mut AppState, sub: Option<&str>, param: Option<&str>) -> Task<Message> {
     let sb = sandbox_home(&state.real_home);
     match sub {
         Some("sandbox") => {
+            if param == Some("reset") {
+                if state.busy || state.updating_ytdlp || state.push_executing {
+                    return push_err(state, "Wait for active tasks to finish before resetting sandbox.");
+                }
+                let back = if state.dev_sandbox {
+                    switch_profile(state, state.real_home.clone(), false)
+                } else {
+                    Task::none()
+                };
+                let msg = match fs::remove_dir_all(&sb) {
+                    Ok(()) => push_highlight(state, format!("Deleted dev sandbox ({})", sb.display())),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        push_log(state, "Dev sandbox does not exist.")
+                    }
+                    Err(e) => push_err(state, format!("Failed deleting sandbox: {e}")),
+                };
+                return Task::batch([back, msg]);
+            }
             if state.busy || state.updating_ytdlp || state.push_executing {
                 return push_err(state, "Wait for active tasks to finish before switching profile.");
             }
@@ -359,23 +378,37 @@ fn run_dev_command(state: &mut AppState, sub: Option<&str>) -> Task<Message> {
                 switch_profile(state, sb, true)
             }
         }
-        Some("reset") => {
-            if state.busy || state.updating_ytdlp || state.push_executing {
-                return push_err(state, "Wait for active tasks to finish before resetting sandbox.");
+        Some("thumb-refresh") => {
+            if state.page != NavPage::PlaylistDetail {
+                return push_log(state, "Open a playlist first to refresh its thumbnails.");
             }
-            let back = if state.dev_sandbox {
-                switch_profile(state, state.real_home.clone(), false)
-            } else {
-                Task::none()
+            let Some(pl) = state.playlists.get(state.active_pl) else {
+                return push_log(state, "No active playlist selected.");
             };
-            let msg = match fs::remove_dir_all(&sb) {
-                Ok(()) => push_highlight(state, format!("Deleted dev sandbox ({})", sb.display())),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    push_log(state, "Dev sandbox does not exist.")
+            let pl_name = pl.name.clone();
+            let ids: Vec<String> = pl
+                .doc
+                .all_tracks()
+                .into_iter()
+                .map(|t| t.id.clone())
+                .collect();
+            let thumbs_dir = state.home.join("cache").join("thumbs");
+            let mut removed = 0usize;
+            for id in &ids {
+                let path = thumbs_dir.join(format!("{}.jpg", config::sanitize_name(id)));
+                if fs::remove_file(&path).is_ok() {
+                    removed += 1;
                 }
-                Err(e) => push_err(state, format!("Failed deleting sandbox: {e}")),
-            };
-            Task::batch([back, msg])
+                state.track_thumbs.remove(id);
+                state.attempted_thumbs.remove(id);
+                state.attempted_disk_thumbs.remove(id);
+            }
+            let t = spawn_media_backfill(state);
+            let m = push_highlight(
+                state,
+                format!("Cleared {removed} cached thumbnail(s) for '{pl_name}'; re-fetching..."),
+            );
+            Task::batch([t, m])
         }
         Some("innertube") => {
             state.dev_break_innertube = !state.dev_break_innertube;
@@ -391,9 +424,9 @@ fn run_dev_command(state: &mut AppState, sub: Option<&str>) -> Task<Message> {
             }
         }
         _ => {
-            let l1 = push_log(state, "/dev sandbox   - toggle clean test user (hides PATH tools)");
-            let l2 = push_log(state, "/dev reset     - delete ~/.ypm-dev-sandbox");
-            let l3 = push_log(state, "/dev innertube - toggle fake Push failure");
+            let l1 = push_log(state, "/dev sandbox [reset] - toggle test user (or delete ~/.ypm-dev-sandbox)");
+            let l2 = push_log(state, "/dev thumb-refresh   - re-fetch thumbnails for active playlist");
+            let l3 = push_log(state, "/dev innertube       - toggle fake Push failure");
             Task::batch([l1, l2, l3])
         }
     }

@@ -2280,7 +2280,7 @@ pub fn fetch_single_track_info(
     ))
 }
 
-/// Downloads a 16:9 `mqdefault.jpg` (falling back to `default.jpg`) into `<home>/cache/thumbs/<id>.jpg`.
+/// Downloads a 16:9 thumbnail (`maxresdefault` -> `hqdefault` -> `mqdefault` -> `default`) into `<home>/cache/thumbs/<id>.jpg`.
 pub fn ensure_track_thumb(home: &Path, video_id: &str) -> Option<Vec<u8>> {
     let thumbs_dir = home.join("cache").join("thumbs");
     let path = thumbs_dir.join(format!("{}.jpg", sanitize_name(video_id)));
@@ -2288,7 +2288,7 @@ pub fn ensure_track_thumb(home: &Path, video_id: &str) -> Option<Vec<u8>> {
         return fs::read(&path).ok();
     }
     let _ = fs::create_dir_all(&thumbs_dir);
-    for variant in ["mqdefault.jpg", "default.jpg"] {
+    for variant in ["maxresdefault.jpg", "hqdefault.jpg", "mqdefault.jpg", "default.jpg"] {
         let url = format!("https://i.ytimg.com/vi/{video_id}/{variant}");
         if download_image_to(&url, &path) {
             return fs::read(&path).ok();
@@ -2397,10 +2397,18 @@ fn download_image_to(url: &str, dest: &Path) -> bool {
     if let Some(parent) = dest.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    tools::hidden_command(tools::curl_bin())
-        .args(["-sSL", "--max-time", "12", "-o", &dest.to_string_lossy(), url])
+    let ok = tools::hidden_command(tools::curl_bin())
+        .args(["-sSLf", "--max-time", "12", "-o", &dest.to_string_lossy(), url])
         .output()
-        .is_ok_and(|o| o.status.success() && dest.is_file() && fs::metadata(dest).map(|m| m.len() > 100).unwrap_or(false))
+        .is_ok_and(|o| {
+            o.status.success()
+                && dest.is_file()
+                && fs::metadata(dest).map(|m| m.len() > 100).unwrap_or(false)
+        });
+    if !ok {
+        let _ = fs::remove_file(dest);
+    }
+    ok
 }
 
 fn pick_playlist_thumb_url(thumbs: Option<&Value>) -> String {
