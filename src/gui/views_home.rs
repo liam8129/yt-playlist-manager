@@ -425,7 +425,7 @@ pub fn view_add_playlist_page(state: &AppState) -> Element<'_, Message> {
                     row![
                         seg(crate::config::SourceOfTruth::Both, "Both (Pull & Push)"),
                         seg(crate::config::SourceOfTruth::Remote, "Remote (Read-only)"),
-                        seg(crate::config::SourceOfTruth::Local, "Local (Push only)"),
+                        seg(crate::config::SourceOfTruth::Local, "Local (Push-only)"),
                     ]
                     .spacing(3),
                 )
