@@ -473,7 +473,7 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
             for (id, w, h, rgba) in items {
                 state.track_thumbs.insert(id, image::Handle::from_rgba(w, h, rgba));
             }
-            if more && state.page == NavPage::PlaylistDetail && state.active_pl == pl_idx {
+            if state.page == NavPage::PlaylistDetail && (more || state.active_pl != pl_idx) {
                 spawn_cached_thumbs_decode(state)
             } else {
                 Task::none()

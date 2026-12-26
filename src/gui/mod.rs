@@ -276,7 +276,7 @@ fn boot(
     started_at: Instant,
     focus_requested: Arc<AtomicBool>,
 ) -> (AppState, Task<Message>) {
-    let logo_handle = image::Handle::from_bytes(include_bytes!("../../assets/ypm-logo.png").to_vec());
+    let logo_handle = image::Handle::from_bytes(include_bytes!("../../assets/logos/ypm-logo.png").to_vec());
     let icons = Icons::load();
     let saved = persist::load(&home);
     let gui_cfg = persist::load_gui_config(&home);
