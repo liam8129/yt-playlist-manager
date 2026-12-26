@@ -159,6 +159,12 @@ pub(super) fn load_workspace_data(
             .filter(|v| !v.uploader.trim().is_empty())
             .map(|v| (v.id.clone(), v.uploader.clone()))
             .collect();
+        let archived_ids: HashSet<String> = tc
+            .tracks
+            .iter()
+            .filter(|v| v.archived)
+            .map(|v| v.id.clone())
+            .collect();
         let mut unavailable_ids: HashSet<String> = tc
             .tracks
             .iter()
@@ -202,6 +208,7 @@ pub(super) fn load_workspace_data(
             raw_md,
             durations,
             uploaders,
+            archived_ids,
             unavailable_ids,
             cached_titles,
             failed_reasons,

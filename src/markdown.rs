@@ -39,7 +39,6 @@ pub struct Track {
     pub id: String,
     pub title: String,
     pub uploader: String,
-    pub archived: bool,
 }
 
 /// Minimal track info returned by a remote playlist fetch before syncing `.md`.
@@ -138,7 +137,8 @@ pub fn serialize(doc: &PlaylistDoc) -> String {
 }
 
 /// Reconciles `doc` against live `remote` using optional `prev_remote_ids` as base.
-/// Unpushed local additions (`!prev_remote_ids`) stay unarchived; unpushed local deletions (`prev_remote_ids`) are not re-added.
+/// Unpushed local additions (`!prev_remote_ids`) stay intact; unpushed local deletions (`prev_remote_ids`) are not re-added.
+/// When `archive_missing` is true, missing remote tracks remain in `.md` (archived status lives in `track_cache`).
 /// New tracks go straight under root if there are no sections yet, or into `## Uncategorized`.
 pub fn apply_remote_sync(
     doc: &mut PlaylistDoc,
@@ -149,21 +149,21 @@ pub fn apply_remote_sync(
     let mut diff = SyncDiff::default();
     let remote_ids: HashSet<&str> = remote.iter().map(|t| t.id.as_str()).collect();
 
-    diff.archived += reconcile_track_list(
-        &mut doc.root_tracks,
-        &remote_ids,
-        prev_remote_ids,
-        archive_missing,
-        &mut diff.removed,
-    );
-    for sec in &mut doc.sections {
-        diff.archived += reconcile_track_list(
-            &mut sec.tracks,
+    if !archive_missing {
+        reconcile_track_list(
+            &mut doc.root_tracks,
             &remote_ids,
             prev_remote_ids,
-            archive_missing,
             &mut diff.removed,
         );
+        for sec in &mut doc.sections {
+            reconcile_track_list(
+                &mut sec.tracks,
+                &remote_ids,
+                prev_remote_ids,
+                &mut diff.removed,
+            );
+        }
     }
 
     let mut existing_ids: HashSet<String> = doc.root_tracks.iter().map(|t| t.id.clone()).collect();
@@ -184,7 +184,6 @@ pub fn apply_remote_sync(
             id: t.id.clone(),
             title: t.title.clone(),
             uploader: t.uploader.clone(),
-            archived: false,
         })
         .collect();
 
@@ -217,32 +216,14 @@ fn reconcile_track_list(
     list: &mut Vec<Track>,
     remote_ids: &HashSet<&str>,
     prev_remote_ids: Option<&HashSet<&str>>,
-    archive_missing: bool,
     removed_count: &mut usize,
-) -> usize {
-    let mut archived_now = 0;
+) {
     let is_local_addition = |id: &str| {
         prev_remote_ids.is_some_and(|prev| !prev.contains(id))
     };
-
-    if archive_missing {
-        for t in list.iter_mut() {
-            if !remote_ids.contains(t.id.as_str()) {
-                if !is_local_addition(&t.id) && !t.archived {
-                    t.archived = true;
-                    archived_now += 1;
-                }
-            } else {
-                // clear ARCHIVED if a previously unavailable video returns
-                t.archived = false;
-            }
-        }
-    } else {
-        let before = list.len();
-        list.retain(|t| remote_ids.contains(t.id.as_str()) || is_local_addition(&t.id));
-        *removed_count += before - list.len();
-    }
-    archived_now
+    let before = list.len();
+    list.retain(|t| remote_ids.contains(t.id.as_str()) || is_local_addition(&t.id));
+    *removed_count += before - list.len();
 }
 
 /// Returns `<playlist_dl_dir>/sections/<Title>.m3u8` for `"Root"` or `<Section>.m3u8` otherwise.
@@ -386,17 +367,15 @@ fn parse_track_line(line: &str) -> Option<Track> {
     let id = extract_video_id(url)?;
 
     let mut tail = after_link[end_paren + 1..].trim();
-    let archived = tail.contains("`ARCHIVED`");
     if let Some(stripped) = tail.strip_prefix('|') {
         tail = stripped.trim();
     }
-    let uploader = tail.replace("`ARCHIVED`", "").trim().to_string();
+    let uploader = tail.to_string();
 
     Some(Track {
         id,
         title,
         uploader,
-        archived,
     })
 }
 
@@ -404,9 +383,6 @@ fn format_track_line(track: &Track) -> String {
     let mut line = format!("* [{}](https://youtu.be/{})", track.title, track.id);
     if !track.uploader.is_empty() {
         line.push_str(&format!(" | {}", track.uploader));
-    }
-    if track.archived {
-        line.push_str(" `ARCHIVED`");
     }
     line
 }
@@ -526,13 +502,13 @@ mod tests {
     use std::env;
 
     #[test]
-    fn parses_nested_sections_archived_and_roundtrips() {
+    fn parses_nested_sections_and_roundtrips() {
         let input = "\
 # [Sample Mix](https://example.com/playlist?list=TEST_01)
 * [Root Track](https://youtu.be/test_vid_001) | Artist One
 
 ## Genre A
-* [Track [Remix]](https://youtu.be/test_vid_002) | Artist Two `ARCHIVED`
+* [Track [Remix]](https://youtu.be/test_vid_002) | Artist Two
 
 ### Subgenre A1
 * [Nested Track](https://youtu.be/test_vid_003) | Artist Three
@@ -542,13 +518,12 @@ mod tests {
         assert_eq!(doc.root_tracks.len(), 1);
         assert_eq!(doc.sections.len(), 2);
         assert_eq!(doc.sections[0].tracks[0].title, "Track [Remix]");
-        assert!(doc.sections[0].tracks[0].archived);
         assert_eq!(doc.sections[1].level, 3);
         assert_eq!(serialize(&doc), input);
     }
 
     #[test]
-    fn sync_adds_to_uncategorized_when_sections_exist_and_archives_missing() {
+    fn sync_adds_to_uncategorized_when_sections_exist_and_keeps_missing_when_archiving() {
         let input = "\
 # [Sample Mix](https://example.com/playlist?list=TEST_01)
 
@@ -575,11 +550,11 @@ mod tests {
             diff,
             SyncDiff {
                 added: 1,
-                archived: 1,
+                archived: 0,
                 removed: 0
             }
         );
-        assert!(doc.sections[0].tracks[1].archived);
+        assert_eq!(doc.sections[0].tracks[1].id, "test_vid_002");
         assert_eq!(doc.sections[1].title, "Uncategorized");
         assert_eq!(doc.sections[1].tracks[0].id, "test_vid_003");
     }
@@ -660,7 +635,6 @@ mod tests {
                 id: "test_vid_002".to_string(),
                 title: "Second".to_string(),
                 uploader: "Artist".to_string(),
-                archived: false,
             },
         );
         assert_eq!(doc.sections[0].tracks[1].id, "test_vid_002");
@@ -704,7 +678,6 @@ mod tests {
         let diff = apply_remote_sync(&mut doc, &remote, Some(&base), true);
         assert_eq!(diff.archived, 0);
         assert_eq!(diff.added, 1);
-        assert!(!doc.sections[0].tracks[1].archived);
         let ids: Vec<String> = doc.all_tracks().into_iter().map(|t| t.id.clone()).collect();
         assert!(ids.contains(&"v_local".to_string()));
         assert!(ids.contains(&"v_remote".to_string()));

@@ -1105,7 +1105,7 @@ fn display_track_title<'a>(
 }
 
 fn is_track_unavailable(pl: &super::LoadedPlaylist, t: &crate::markdown::Track) -> bool {
-    t.archived
+    pl.archived_ids.contains(&t.id)
         || pl.unavailable_ids.contains(&t.id)
         || crate::sync::is_unavailable_title(&t.title)
 }

@@ -608,7 +608,6 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                         id: remote_track.id.clone(),
                         title: remote_track.title.clone(),
                         uploader: remote_track.uploader.clone(),
-                        archived: false,
                     };
                     markdown::insert_track_at(&mut pl.doc, sec_idx, item_idx, track);
                     let serialized = markdown::serialize(&pl.doc);
@@ -635,6 +634,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                     entry.duration = dur;
                     entry.archived = false;
                     entry.unavailable = false;
+                    pl.archived_ids.remove(&remote_track.id);
                     if let Some(cnt) = tc.remote_count.as_mut() {
                         *cnt += 1;
                     }
