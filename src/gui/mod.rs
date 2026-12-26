@@ -445,6 +445,7 @@ fn boot(
         context_menu: None,
         playlist_context_menu: None,
         delete_playlist_modal: None,
+        migrate_paths_modal: None,
         drag_playlist: None,
         drag_playlist_target: None,
         moving_track: None,

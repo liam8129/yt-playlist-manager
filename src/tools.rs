@@ -268,6 +268,7 @@ mod win_dialog {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn GetAsyncKeyState(v_key: i32) -> i16;
+        fn GetForegroundWindow() -> isize;
     }
 
     pub fn is_left_mouse_down() -> bool {
@@ -280,71 +281,153 @@ mod win_dialog {
         fn GetOpenFileNameW(lpofn: *mut OpenFileNameW) -> i32;
     }
 
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
     #[link(name = "ole32")]
     unsafe extern "system" {
         fn CoInitializeEx(pv_reserved: *mut core::ffi::c_void, dw_co_init: u32) -> i32;
         fn CoUninitialize();
         fn CoTaskMemFree(pv: *mut core::ffi::c_void);
+        fn CoCreateInstance(
+            rclsid: *const Guid,
+            p_unk_outer: *mut core::ffi::c_void,
+            dw_cls_context: u32,
+            riid: *const Guid,
+            ppv: *mut *mut core::ffi::c_void,
+        ) -> i32;
     }
 
     #[repr(C)]
-    struct BrowseInfoW {
-        hwnd_owner: isize,
-        pidl_root: *const core::ffi::c_void,
-        psz_display_name: *mut u16,
-        lpsz_title: *const u16,
-        ul_flags: u32,
-        lpfn: usize,
-        l_param: isize,
-        i_image: i32,
+    struct IUnknownVtbl {
+        _query_interface: usize,
+        _add_ref: usize,
+        release: unsafe extern "system" fn(*mut core::ffi::c_void) -> u32,
     }
 
-    #[link(name = "shell32")]
-    unsafe extern "system" {
-        fn SHBrowseForFolderW(lpbi: *mut BrowseInfoW) -> *mut core::ffi::c_void;
-        fn SHGetPathFromIDListW(pidl: *const core::ffi::c_void, psz_path: *mut u16) -> i32;
+    #[repr(C)]
+    struct IShellItemVtbl {
+        base: IUnknownVtbl,
+        _bind_to_handler: usize,
+        _get_parent: usize,
+        get_display_name: unsafe extern "system" fn(
+            *mut core::ffi::c_void,
+            u32,
+            *mut *mut u16,
+        ) -> i32,
     }
 
-    const BIF_RETURNONLYFSDIRS: u32 = 0x0001;
-    const BIF_NEWDIALOGSTYLE: u32 = 0x0040;
+    #[repr(C)]
+    struct IFileOpenDialogVtbl {
+        base: IUnknownVtbl,
+        show: unsafe extern "system" fn(*mut core::ffi::c_void, isize) -> i32,
+        _set_file_types: usize,
+        _set_file_type_index: usize,
+        _get_file_type_index: usize,
+        _advise: usize,
+        _unadvise: usize,
+        set_options: unsafe extern "system" fn(*mut core::ffi::c_void, u32) -> i32,
+        get_options: unsafe extern "system" fn(*mut core::ffi::c_void, *mut u32) -> i32,
+        _set_default_folder: usize,
+        _set_folder: usize,
+        _get_folder: usize,
+        _get_current_selection: usize,
+        _set_file_name: usize,
+        _get_file_name: usize,
+        set_title: unsafe extern "system" fn(*mut core::ffi::c_void, *const u16) -> i32,
+        _set_ok_button_label: usize,
+        _set_file_name_label: usize,
+        get_result: unsafe extern "system" fn(
+            *mut core::ffi::c_void,
+            *mut *mut core::ffi::c_void,
+        ) -> i32,
+    }
 
-    pub fn pick_folder(title: &str) -> Option<PathBuf> {
-        let title_w = to_wide_nul(OsStr::new(title));
-        let mut display_buf = vec![0u16; 260];
-        let mut path_buf = vec![0u16; 4096];
+    const CLSID_FILE_OPEN_DIALOG: Guid = Guid {
+        data1: 0xDC1C_5A9C,
+        data2: 0xE88A,
+        data3: 0x4DDE,
+        data4: [0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7],
+    };
+    const IID_IFILE_OPEN_DIALOG: Guid = Guid {
+        data1: 0xD57C_7288,
+        data2: 0xD4AD,
+        data3: 0x4768,
+        data4: [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60],
+    };
+    const CLSCTX_INPROC_SERVER: u32 = 0x1;
+    const FOS_NOCHANGEDIR: u32 = 0x0000_0008;
+    const FOS_PICKFOLDERS: u32 = 0x0000_0020;
+    const FOS_FORCEFILESYSTEM: u32 = 0x0000_0040;
+    const SIGDN_FILESYSPATH: u32 = 0x8005_8000;
 
-        // Safety: pointers reference live Rust buffers for the duration of the Win32 call,
-        // and any returned PIDL is freed via `CoTaskMemFree`.
-        unsafe {
-            let hr = CoInitializeEx(core::ptr::null_mut(), COINIT_APARTMENTTHREADED);
-            let mut bi = BrowseInfoW {
-                hwnd_owner: 0,
-                pidl_root: core::ptr::null(),
-                psz_display_name: display_buf.as_mut_ptr(),
-                lpsz_title: title_w.as_ptr(),
-                ul_flags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
-                lpfn: 0,
-                l_param: 0,
-                i_image: 0,
-            };
-            let pidl = SHBrowseForFolderW(&mut bi);
-            let ok = !pidl.is_null() && SHGetPathFromIDListW(pidl, path_buf.as_mut_ptr()) != 0;
-            if !pidl.is_null() {
-                CoTaskMemFree(pidl);
-            }
-            if hr >= 0 {
-                CoUninitialize();
-            }
-            if !ok {
-                return None;
-            }
+    unsafe fn wide_ptr_to_path(ptr: *const u16) -> Option<PathBuf> {
+        if ptr.is_null() {
+            return None;
         }
-
-        let len = path_buf.iter().position(|&c| c == 0).unwrap_or(path_buf.len());
+        let mut len = 0usize;
+        while unsafe { *ptr.add(len) } != 0 {
+            len += 1;
+        }
         if len == 0 {
             return None;
         }
-        Some(PathBuf::from(OsString::from_wide(&path_buf[..len])))
+        let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
+        Some(PathBuf::from(OsString::from_wide(slice)))
+    }
+
+    /// Opens the modern Windows `IFileOpenDialog` in folder mode, owned by the active `ypm` window.
+    pub fn pick_folder(title: &str) -> Option<PathBuf> {
+        let title_w = to_wide_nul(OsStr::new(title));
+
+        // Safety: COM vtable layouts match Windows `shobjidl_core.h`; every acquired interface
+        // and `CoTaskMem` string is released before returning.
+        unsafe {
+            let owner = GetForegroundWindow();
+            let hr_co = CoInitializeEx(core::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+            let mut dialog: *mut core::ffi::c_void = core::ptr::null_mut();
+            let hr_create = CoCreateInstance(
+                &CLSID_FILE_OPEN_DIALOG,
+                core::ptr::null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_IFILE_OPEN_DIALOG,
+                &mut dialog,
+            );
+            let mut picked = None;
+            if hr_create >= 0 && !dialog.is_null() {
+                let vtbl = &*(*(dialog as *const *const IFileOpenDialogVtbl));
+                let mut opts: u32 = 0;
+                let _ = (vtbl.get_options)(dialog, &mut opts);
+                let _ = (vtbl.set_options)(
+                    dialog,
+                    opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR,
+                );
+                let _ = (vtbl.set_title)(dialog, title_w.as_ptr());
+                if (vtbl.show)(dialog, owner) >= 0 {
+                    let mut item: *mut core::ffi::c_void = core::ptr::null_mut();
+                    if (vtbl.get_result)(dialog, &mut item) >= 0 && !item.is_null() {
+                        let item_vtbl = &*(*(item as *const *const IShellItemVtbl));
+                        let mut name_ptr: *mut u16 = core::ptr::null_mut();
+                        if (item_vtbl.get_display_name)(item, SIGDN_FILESYSPATH, &mut name_ptr) >= 0
+                        {
+                            picked = wide_ptr_to_path(name_ptr);
+                            CoTaskMemFree(name_ptr as *mut core::ffi::c_void);
+                        }
+                        (item_vtbl.base.release)(item);
+                    }
+                }
+                (vtbl.base.release)(dialog);
+            }
+            if hr_co >= 0 {
+                CoUninitialize();
+            }
+            picked
+        }
     }
 
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
@@ -358,10 +441,8 @@ mod win_dialog {
         s.encode_wide().chain(std::iter::once(0)).collect()
     }
 
-    pub fn pick_markdown(initial_dir: Option<&Path>, title: &str) -> Option<PathBuf> {
-        let filter: Vec<u16> = "Markdown files (*.md)\0*.md\0All files (*.*)\0*.*\0\0"
-            .encode_utf16()
-            .collect();
+    pub fn pick_file(initial_dir: Option<&Path>, title: &str, filter_str: &str) -> Option<PathBuf> {
+        let filter: Vec<u16> = filter_str.encode_utf16().collect();
         let title_w = to_wide_nul(OsStr::new(title));
         let init_w = initial_dir
             .filter(|p| p.is_dir())
@@ -370,10 +451,11 @@ mod win_dialog {
 
         // Safety: all pointers point into live Rust slices/vecs for the duration of `GetOpenFileNameW`.
         unsafe {
+            let owner = GetForegroundWindow();
             let hr = CoInitializeEx(core::ptr::null_mut(), COINIT_APARTMENTTHREADED);
             let mut ofn = OpenFileNameW {
                 l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
-                hwnd_owner: 0,
+                hwnd_owner: owner,
                 h_instance: 0,
                 lpstr_filter: filter.as_ptr(),
                 lpstr_custom_filter: core::ptr::null_mut(),
@@ -421,7 +503,11 @@ mod win_dialog {
 pub fn pick_markdown_file(initial_dir: Option<&Path>, title: &str) -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        return win_dialog::pick_markdown(initial_dir, title);
+        return win_dialog::pick_file(
+            initial_dir,
+            title,
+            "Markdown files (*.md)\0*.md\0All files (*.*)\0*.*\0\0",
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -444,6 +530,54 @@ pub fn pick_markdown_file(initial_dir: Option<&Path>, title: &str) -> Option<Pat
     {
         let out = Command::new("zenity")
             .args(["--file-selection", "--title", title, "--file-filter=*.md"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return (!chosen.is_empty()).then(|| PathBuf::from(chosen));
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (initial_dir, title);
+        None
+    }
+}
+
+/// Opens a native file dialog so the user can pick a tool executable.
+pub fn pick_executable_file(initial_dir: Option<&Path>, title: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        return win_dialog::pick_file(
+            initial_dir,
+            title,
+            "Executables (*.exe;*.cmd;*.bat)\0*.exe;*.cmd;*.bat\0All files (*.*)\0*.*\0\0",
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("osascript")
+            .arg("-e")
+            .arg(format!(
+                "POSIX path of (choose file with prompt \"{}\")",
+                title.replace('"', "\\\"")
+            ))
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return (!chosen.is_empty()).then(|| PathBuf::from(chosen));
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let out = Command::new("zenity")
+            .args(["--file-selection", "--title", title])
             .output()
             .ok()?;
         if !out.status.success() {

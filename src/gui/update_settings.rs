@@ -21,21 +21,162 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
         }
         Message::EditDownloadsDir(v) => {
             state.settings.downloads_dir = v;
-            let reload = config::resolve_path(
-                &state.home,
-                &normalize_setting_dir(&state.home, &state.settings.downloads_dir, "downloads"),
-            )
-            .is_dir();
-            persist_settings(state, reload)
+            Task::none()
         }
         Message::EditPlaylistsDir(v) => {
             state.settings.playlists_dir = v;
-            let reload = config::resolve_path(
+            Task::none()
+        }
+        Message::ApplyDownloadsDir => {
+            request_global_dir_change(state, crate::sync::MigrateKind::Downloads)
+        }
+        Message::ApplyPlaylistsDir => {
+            request_global_dir_change(state, crate::sync::MigrateKind::Playlists)
+        }
+        Message::ResetGlobalDir(kind) => {
+            let default_name = match kind {
+                crate::sync::MigrateKind::Downloads => "downloads",
+                crate::sync::MigrateKind::Playlists => "playlists",
+                crate::sync::MigrateKind::PlaylistDownloads(_) => return Task::none(),
+            };
+            let default_abs = state.home.join(default_name).display().to_string();
+            match kind {
+                crate::sync::MigrateKind::Downloads => state.settings.downloads_dir = default_abs,
+                crate::sync::MigrateKind::Playlists => state.settings.playlists_dir = default_abs,
+                crate::sync::MigrateKind::PlaylistDownloads(_) => return Task::none(),
+            }
+            request_global_dir_change(state, kind)
+        }
+        Message::ConfirmMigratePaths => {
+            let Some(mut modal) = state.migrate_paths_modal.take() else {
+                return Task::none();
+            };
+            if state.busy {
+                let err = "Wait for current background job before moving folders.".to_string();
+                modal.error = Some(err.clone());
+                state.migrate_paths_modal = Some(modal);
+                return push_log(state, err);
+            }
+            match crate::sync::migrate_global_dir(
                 &state.home,
-                &normalize_setting_dir(&state.home, &state.settings.playlists_dir, "playlists"),
+                &mut state.cfg,
+                modal.kind,
+                modal.new_dir_raw.clone(),
+                true,
+            ) {
+                Ok(msg) => {
+                    match modal.kind {
+                        crate::sync::MigrateKind::Downloads => {
+                            state.settings.downloads_dir =
+                                config::resolve_path(&state.home, &state.cfg.downloads_dir)
+                                    .display()
+                                    .to_string();
+                        }
+                        crate::sync::MigrateKind::Playlists => {
+                            state.settings.playlists_dir =
+                                config::resolve_path(&state.home, &state.cfg.playlists_dir)
+                                    .display()
+                                    .to_string();
+                        }
+                        crate::sync::MigrateKind::PlaylistDownloads(_) => {}
+                    }
+                    reload_all(state);
+                    sync_raw_editor_if_visible(state);
+                    push_highlight(state, msg)
+                }
+                Err(err) => {
+                    modal.error = Some(err.clone());
+                    state.migrate_paths_modal = Some(modal);
+                    push_err(state, format!("Failed updating folder: {err}"))
+                }
+            }
+        }
+        Message::CancelMigratePaths => {
+            if let Some(modal) = state.migrate_paths_modal.take() {
+                match modal.kind {
+                    crate::sync::MigrateKind::Downloads => {
+                        state.settings.downloads_dir = modal.old_dir;
+                    }
+                    crate::sync::MigrateKind::Playlists => {
+                        state.settings.playlists_dir = modal.old_dir;
+                    }
+                    crate::sync::MigrateKind::PlaylistDownloads(_) => {}
+                }
+            }
+            Task::none()
+        }
+        Message::PickGlobalPath(target) => {
+            if state.picking_file {
+                return Task::none();
+            }
+            state.picking_file = true;
+            let init_dir = match target {
+                GlobalPathTarget::Ytdlp => {
+                    std::path::PathBuf::from(state.settings.ytdlp_path.trim())
+                        .parent()
+                        .map(|p| p.to_path_buf())
+                }
+                GlobalPathTarget::Ffmpeg => {
+                    std::path::PathBuf::from(state.settings.ffmpeg_path.trim())
+                        .parent()
+                        .map(|p| p.to_path_buf())
+                }
+                GlobalPathTarget::JsRuntime => {
+                    std::path::PathBuf::from(state.settings.js_runtime_path.trim())
+                        .parent()
+                        .map(|p| p.to_path_buf())
+                }
+                _ => None,
+            };
+            let title = match target {
+                GlobalPathTarget::Downloads => "Choose global downloads folder",
+                GlobalPathTarget::Playlists => "Choose global playlists .md folder",
+                GlobalPathTarget::Ytdlp => "Choose yt-dlp executable",
+                GlobalPathTarget::Ffmpeg => "Choose ffmpeg executable",
+                GlobalPathTarget::JsRuntime => "Choose JS runtime executable",
+            };
+            bg_task(
+                move || match target {
+                    GlobalPathTarget::Downloads | GlobalPathTarget::Playlists => {
+                        tools::pick_folder(title)
+                    }
+                    GlobalPathTarget::Ytdlp
+                    | GlobalPathTarget::Ffmpeg
+                    | GlobalPathTarget::JsRuntime => {
+                        tools::pick_executable_file(init_dir.as_deref(), title)
+                    }
+                },
+                move |picked| Message::GlobalPathPicked(target, picked),
             )
-            .is_dir();
-            persist_settings(state, reload)
+        }
+        Message::GlobalPathPicked(target, maybe_path) => {
+            state.picking_file = false;
+            let Some(chosen) = maybe_path else {
+                return Task::none();
+            };
+            let text = chosen.display().to_string();
+            match target {
+                GlobalPathTarget::Downloads => {
+                    state.settings.downloads_dir = text;
+                    request_global_dir_change(state, crate::sync::MigrateKind::Downloads)
+                }
+                GlobalPathTarget::Playlists => {
+                    state.settings.playlists_dir = text;
+                    request_global_dir_change(state, crate::sync::MigrateKind::Playlists)
+                }
+                GlobalPathTarget::Ytdlp => {
+                    state.settings.ytdlp_path = text;
+                    persist_settings(state, false)
+                }
+                GlobalPathTarget::Ffmpeg => {
+                    state.settings.ffmpeg_path = text;
+                    persist_settings(state, false)
+                }
+                GlobalPathTarget::JsRuntime => {
+                    state.settings.js_runtime_path = text;
+                    persist_settings(state, false)
+                }
+            }
         }
         Message::EditYtdlp(v) => {
             state.settings.ytdlp_path = v;
@@ -639,4 +780,75 @@ pub(super) fn apply_preset_history(state: &mut AppState, redo: bool) -> Task<Mes
         "Undid color preset change"
     };
     Task::batch([save_task, push_highlight(state, msg.to_string())])
+}
+
+fn request_global_dir_change(
+    state: &mut AppState,
+    kind: crate::sync::MigrateKind,
+) -> Task<Message> {
+    let (raw_str, fallback, old_cfg_dir) = match kind {
+        crate::sync::MigrateKind::Downloads => (
+            state.settings.downloads_dir.trim(),
+            "downloads",
+            &state.cfg.downloads_dir,
+        ),
+        crate::sync::MigrateKind::Playlists => (
+            state.settings.playlists_dir.trim(),
+            "playlists",
+            &state.cfg.playlists_dir,
+        ),
+        crate::sync::MigrateKind::PlaylistDownloads(_) => return Task::none(),
+    };
+    if raw_str.is_empty() {
+        return Task::none();
+    }
+    let new_dir_raw = normalize_setting_dir(&state.home, raw_str, fallback);
+    let old_abs = config::resolve_path(&state.home, old_cfg_dir);
+    let new_abs = config::resolve_path(&state.home, &new_dir_raw);
+    let old_canon = std::fs::canonicalize(&old_abs).unwrap_or_else(|_| old_abs.clone());
+    let new_canon = std::fs::canonicalize(&new_abs).unwrap_or_else(|_| new_abs.clone());
+    if old_canon == new_canon {
+        return Task::none();
+    }
+    let items = crate::sync::list_migratable_items(&state.home, &state.cfg, kind, &new_dir_raw);
+    if !items.is_empty() {
+        let error = crate::sync::migration_conflict_error(&items);
+        let log_err = error.clone();
+        state.migrate_paths_modal = Some(MigratePathsModal {
+            kind,
+            old_dir: old_abs.display().to_string(),
+            new_dir_raw,
+            new_dir_display: new_abs.display().to_string(),
+            item_count: items.len(),
+            error,
+        });
+        return if let Some(err) = log_err {
+            push_err(state, format!("Failed updating folder: {err}"))
+        } else {
+            Task::none()
+        };
+    }
+    if state.busy {
+        return push_log(
+            state,
+            "Wait for current background job before changing folders.",
+        );
+    }
+    match crate::sync::migrate_global_dir(&state.home, &mut state.cfg, kind, new_dir_raw, false) {
+        Ok(msg) => {
+            match kind {
+                crate::sync::MigrateKind::Downloads => {
+                    state.settings.downloads_dir = new_abs.display().to_string();
+                }
+                crate::sync::MigrateKind::Playlists => {
+                    state.settings.playlists_dir = new_abs.display().to_string();
+                }
+                crate::sync::MigrateKind::PlaylistDownloads(_) => {}
+            }
+            reload_all(state);
+            sync_raw_editor_if_visible(state);
+            push_highlight(state, msg)
+        }
+        Err(err) => push_err(state, format!("Failed updating folder: {err}")),
+    }
 }
