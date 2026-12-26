@@ -287,8 +287,11 @@ pub(super) fn spawn_cached_thumbs_decode(state: &mut AppState) -> Task<Message> 
                     .join("cache")
                     .join("thumbs")
                     .join(format!("{}.jpg", sanitize_name(&id)));
-                if let Ok(bytes) = fs::read(path) {
-                    if let Some((w, h, rgba)) = decode_track_rgba(&bytes) {
+                if let Ok(bytes) = fs::read(&path) {
+                    if let Some((w, h, rgba, needs_shrink)) = decode_track_rgba_ext(&bytes) {
+                        if needs_shrink {
+                            save_normalized_thumb_jpg(&path, w, h, &rgba);
+                        }
                         decoded.push((id, w, h, rgba));
                     }
                 }
@@ -334,15 +337,41 @@ fn has_letterbox_bars(img: &::image::DynamicImage) -> bool {
     top < 8.0 && bot < 8.0 && mid > 12.0
 }
 
+fn save_normalized_thumb_jpg(path: &Path, w: u32, h: u32, rgba: &[u8]) {
+    let Some(img) = ::image::RgbaImage::from_raw(w, h, rgba.to_vec()) else {
+        return;
+    };
+    let rgb = ::image::DynamicImage::ImageRgba8(img).to_rgb8();
+    let mut buf = Vec::with_capacity(8 * 1024);
+    let mut enc = ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 88);
+    if enc
+        .encode(rgb.as_raw(), w, h, ::image::ExtendedColorType::Rgb8)
+        .is_ok()
+        && buf.len() > 100
+    {
+        let _ = fs::write(path, buf);
+    }
+}
+
 /// Decodes track thumbnails to exact 16:9 (`240x135`):
 /// crops 4:3 letterbox bars when present, or pads uncropped 4:3 covers with black bars
 /// so `ContentFit::Cover` never chops off heads/text or leaves rounding slivers on 16:9 cards.
 pub(super) fn decode_track_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    decode_track_rgba_ext(bytes).map(|(w, h, rgba, _)| (w, h, rgba))
+}
+
+fn decode_track_rgba_ext(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>, bool)> {
     const TARGET_W: u32 = 240;
     const TARGET_H: u32 = 135;
 
     let mut img = ::image::load_from_memory(bytes).ok()?;
     let (w, h) = (img.width(), img.height());
+    // Fast path: already normalized on disk, skip resize and bar detection completely.
+    if w == TARGET_W && h == TARGET_H {
+        let rgba = img.to_rgba8();
+        return Some((TARGET_W, TARGET_H, rgba.into_raw(), false));
+    }
+    let needs_shrink = w > TARGET_W || h > TARGET_H || (w >= 4 && h >= 4 && w * 3 == h * 4);
     if w >= 4 && h >= 4 && w * 3 == h * 4 {
         if has_letterbox_bars(&img) {
             let crop_h = (h * 3) / 4;
@@ -350,7 +379,7 @@ pub(super) fn decode_track_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             img = img.crop_imm(0, y, w, crop_h);
         } else {
             let scaled = img
-                .resize(TARGET_W, TARGET_H, ::image::imageops::FilterType::CatmullRom)
+                .resize(TARGET_W, TARGET_H, ::image::imageops::FilterType::Triangle)
                 .to_rgba8();
             let (sw, sh) = (scaled.width(), scaled.height());
             let mut canvas = ::image::RgbaImage::from_pixel(
@@ -361,14 +390,14 @@ pub(super) fn decode_track_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             let x_off = i64::from(TARGET_W.saturating_sub(sw) / 2);
             let y_off = i64::from(TARGET_H.saturating_sub(sh) / 2);
             ::image::imageops::overlay(&mut canvas, &scaled, x_off, y_off);
-            return Some((TARGET_W, TARGET_H, canvas.into_raw()));
+            return Some((TARGET_W, TARGET_H, canvas.into_raw(), true));
         }
     }
     if img.width() > TARGET_W || img.height() > TARGET_H {
-        img = img.resize(TARGET_W, TARGET_H, ::image::imageops::FilterType::CatmullRom);
+        img = img.resize(TARGET_W, TARGET_H, ::image::imageops::FilterType::Triangle);
     }
     let rgba = img.to_rgba8();
-    Some((rgba.width(), rgba.height(), rgba.into_raw()))
+    Some((rgba.width(), rgba.height(), rgba.into_raw(), needs_shrink))
 }
 
 /// Decodes a cached avatar into a center-cropped square with an anti-aliased circle alpha mask
@@ -529,6 +558,13 @@ pub(super) fn spawn_missing_thumbs(state: &mut AppState) -> Task<Message> {
             let mut loaded = Vec::new();
             for id in missing_ids {
                 if let Some(bytes) = sync::ensure_track_thumb(&home, &id) {
+                    if let Some((w, h, rgba, true)) = decode_track_rgba_ext(&bytes) {
+                        let path = home
+                            .join("cache")
+                            .join("thumbs")
+                            .join(format!("{}.jpg", sanitize_name(&id)));
+                        save_normalized_thumb_jpg(&path, w, h, &rgba);
+                    }
                     loaded.push((id, bytes));
                 }
             }
