@@ -111,7 +111,8 @@ fn spawn_detached_ypm(home: &Path, args: &[&str], env_key: &str) -> Result<u32, 
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
     }
-    let exe = std::env::current_exe().map_err(|e| format!("Failed locating ypm binary: {e}"))?;
+    let exe = tools::find_app_binary("ypm")
+        .ok_or_else(|| "Could not locate `ypm` binary next to this executable or on PATH.".to_string())?;
     let log_out = OpenOptions::new()
         .create(true)
         .append(true)

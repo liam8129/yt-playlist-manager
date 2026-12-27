@@ -266,15 +266,25 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
         }
         Command::Reload => reload_config_and_state(state),
         Command::Pause => {
-            if state.daemon_running {
-                update(state, Message::ToggleDaemon)
+            if !state.daemon_alive {
+                push_log(
+                    state,
+                    "Background daemon is not running. Click Daemon to start it.",
+                )
+            } else if state.daemon_running {
+                update(state, Message::DaemonAction(super::state::DaemonAction::Pause))
             } else {
                 push_log(state, "Already paused.")
             }
         }
         Command::Resume => {
-            if !state.daemon_running {
-                update(state, Message::ToggleDaemon)
+            if !state.daemon_alive {
+                push_log(
+                    state,
+                    "Background daemon is not running. Click Daemon to start it.",
+                )
+            } else if !state.daemon_running {
+                update(state, Message::DaemonAction(super::state::DaemonAction::Resume))
             } else {
                 push_log(state, "Already running.")
             }

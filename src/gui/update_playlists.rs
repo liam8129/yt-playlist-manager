@@ -532,6 +532,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             }
             state.context_menu = None;
             state.playlist_context_menu = None;
+            state.daemon_menu = None;
             state.delete_playlist_modal = None;
             state.drag_playlist = None;
             state.drag_playlist_target = None;

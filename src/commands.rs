@@ -41,7 +41,24 @@ pub fn run(
             "Reload applies inside the GUI (CLI reads config.toml fresh on each command)."
                 .to_string(),
         ]),
-        Command::Gui => Err("Launch the GUI directly with `ypm gui`.".to_string()),
+        Command::Gui => {
+            let exe = tools::find_app_binary("ypm-gui").ok_or_else(|| {
+                "Could not locate `ypm-gui` next to `ypm` or on PATH.".to_string()
+            })?;
+            let mut proc = std::process::Command::new(&exe);
+            proc.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+                proc.creation_flags(0x0000_0008 | 0x0000_0200);
+            }
+            proc.spawn()
+                .map_err(|e| format!("Failed launching {}: {e}", exe.display()))?;
+            Ok(vec!["Launched ypm-gui.".to_string()])
+        }
         Command::Console { .. } => Err("Launch the console directly with `ypm console`.".to_string()),
         Command::Daemon => {
             if std::env::var_os("YPM_DAEMON_DETACHED").is_some() {

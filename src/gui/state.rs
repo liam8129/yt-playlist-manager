@@ -138,6 +138,14 @@ pub struct DragTrack {
     pub active: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonAction {
+    Start,
+    Pause,
+    Resume,
+    Stop,
+}
+
 #[derive(Debug, Clone)]
 pub struct PlaylistContextMenu {
     pub playlist_idx: usize,
@@ -214,6 +222,7 @@ pub struct BootPayload {
     pub playlists: Vec<LoadedPlaylist>,
     pub downloaded_ids: HashSet<String>,
     pub report: tools::ToolReport,
+    pub daemon_status: Option<crate::daemon::DaemonStatus>,
 }
 
 impl LoadedPlaylist {
@@ -294,6 +303,7 @@ pub struct Icons {
     pub save: svg::Handle,
     pub update: svg::Handle,
     pub edit: svg::Handle,
+    pub bolt: svg::Handle,
 }
 
 impl Icons {
@@ -353,6 +363,7 @@ impl Icons {
             save: svg::Handle::from_memory(include_bytes!("../../assets/icons/save-icon.svg").as_slice()),
             update: svg::Handle::from_memory(include_bytes!("../../assets/icons/update-icon.svg").as_slice()),
             edit: svg::Handle::from_memory(include_bytes!("../../assets/icons/edit-icon.svg").as_slice()),
+            bolt: svg::Handle::from_memory(include_bytes!("../../assets/icons/bolt-icon.svg").as_slice()),
         }
     }
 }
@@ -396,6 +407,7 @@ pub struct AppState {
     pub push_modal: Option<PushModal>,
     pub context_menu: Option<TrackContextMenu>,
     pub playlist_context_menu: Option<PlaylistContextMenu>,
+    pub daemon_menu: Option<(f32, f32)>,
     pub delete_playlist_modal: Option<DeletePlaylistModal>,
     pub migrate_paths_modal: Option<MigratePathsModal>,
     pub drag_playlist: Option<DragPlaylist>,
@@ -466,7 +478,10 @@ pub struct AppState {
     pub file_drag_hovered: bool,
     pub updating_ytdlp: bool,
     pub pending_sync: Option<Option<String>>,
+    pub daemon_alive: bool,
+    pub daemon_starting: bool,
     pub daemon_running: bool,
+    pub last_daemon_check_at: Instant,
     pub next_sync_at: Instant,
     pub next_ytdlp_check_at: Instant,
     pub live_log_rx: Option<Receiver<sync::SyncEvent>>,
@@ -594,7 +609,12 @@ pub enum Message {
     RunSync,
     SyncFinished(Result<Vec<String>, String>),
     YtdlpUpdateFinished(Result<String, String>),
-    ToggleDaemon,
+    OpenDaemonMenu,
+    CloseDaemonMenu,
+    DaemonAction(DaemonAction),
+    DaemonStarted(Result<String, String>),
+    DaemonStopped(Result<bool, String>),
+    DaemonStatusChecked(Option<crate::daemon::DaemonStatus>),
     Tick,
     AiOrganizeNotice,
     PickPlaylistFile,

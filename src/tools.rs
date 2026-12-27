@@ -187,6 +187,22 @@ pub fn reveal_in_explorer(path: &Path) {
     }
 }
 
+/// Locates a sibling `ypm` / `ypm-gui` binary next to the current executable, or on `PATH`.
+pub fn find_app_binary(name: &str) -> Option<PathBuf> {
+    let bin_name = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+        let candidate = dir.join(&bin_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    find_in_path(&bin_name)
+}
+
 /// Opens the user's system terminal app running the interactive `ypm console` tailing `log_path`.
 pub fn open_external_terminal(log_path: &Path) {
     if let Some(parent) = log_path.parent() {
@@ -195,7 +211,7 @@ pub fn open_external_terminal(log_path: &Path) {
     if !log_path.is_file() {
         let _ = std::fs::write(log_path, "");
     }
-    let exe = std::env::current_exe().ok();
+    let exe = find_app_binary("ypm");
 
     #[cfg(target_os = "windows")]
     {

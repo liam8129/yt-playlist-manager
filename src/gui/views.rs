@@ -78,6 +78,8 @@ pub fn view_window(state: &AppState, win_id: window::Id) -> Element<'_, Message>
                 views_tracks::view_track_context_menu(state, menu)
             } else if let Some(menu) = &state.playlist_context_menu {
                 view_playlist_context_menu(state, p, menu)
+            } else if let Some(pos) = state.daemon_menu {
+                view_daemon_menu(state, p, pos)
             } else {
                 no_slot()
             }
@@ -422,21 +424,26 @@ fn view_rail(state: &AppState, p: style::Palette, win_id: window::Id) -> Element
         p,
     )]
     .spacing(3);
-    let daemon_icon = if state.daemon_running {
+    let daemon_icon = if !state.daemon_alive {
+        &state.icons.bolt
+    } else if state.daemon_running {
         &state.icons.pause
     } else {
         &state.icons.play
     };
+    let daemon_btn: Element<'_, Message> = mouse_area(rail_icon_btn(
+        daemon_icon,
+        p.text,
+        if !state.daemon_alive { 14.0 } else { 12.0 },
+        "Daemon",
+        Message::OpenDaemonMenu,
+        state.daemon_menu.is_some(),
+        p,
+    ))
+    .on_right_press(Message::OpenDaemonMenu)
+    .into();
     let nav_bottom = column![
-        rail_icon_btn(
-            daemon_icon,
-            p.text,
-            12.0,
-            "Daemon",
-            Message::ToggleDaemon,
-            false,
-            p,
-        ),
+        daemon_btn,
         rail_icon_btn(
             &state.icons.console,
             p.text,
@@ -699,6 +706,112 @@ fn view_rail(state: &AppState, p: style::Palette, win_id: window::Id) -> Element
         .height(Length::Fill)
         .style(move |_| style::pane_bg(bg))
         .into()
+}
+
+fn daemon_menu_item<'a>(
+    icon: &'a iced::widget::svg::Handle,
+    icon_size: f32,
+    label: &'a str,
+    enabled: bool,
+    active_color: Color,
+    msg: Message,
+    p: style::Palette,
+) -> Element<'a, Message> {
+    let fg = if enabled { active_color } else { p.dim };
+    button(
+        row![
+            container(super::tint_svg(icon, icon_size, fg))
+                .center_x(14)
+                .center_y(14),
+            text(label).size(12.5).color(fg),
+        ]
+        .spacing(8)
+        .align_y(Vertical::Center),
+    )
+    .width(Length::Fill)
+    .padding([6, 10])
+    .on_press_maybe(enabled.then_some(msg))
+    .style(move |_, s| {
+        if enabled {
+            style::soft_button(p, matches!(s, button::Status::Hovered))
+        } else {
+            style::soft_button(p, false)
+        }
+    })
+    .into()
+}
+
+fn view_daemon_menu<'a>(
+    state: &'a AppState,
+    p: style::Palette,
+    (raw_x, raw_y): (f32, f32),
+) -> Element<'a, Message> {
+    let menu_w = 152.0;
+    let menu_h = 148.0;
+    let x = raw_x.clamp(8.0, (state.window_width - menu_w - 12.0).max(8.0));
+    let y = raw_y.clamp(8.0, (state.window_height - menu_h - 12.0).max(8.0));
+
+    let can_start = !state.daemon_alive && !state.daemon_starting;
+    let can_pause = state.daemon_alive && state.daemon_running;
+    let can_resume = state.daemon_alive && !state.daemon_running;
+    let can_stop = state.daemon_alive;
+
+    let items = column![
+        daemon_menu_item(
+            &state.icons.bolt,
+            13.0,
+            "Start",
+            can_start,
+            p.text,
+            Message::DaemonAction(super::DaemonAction::Start),
+            p,
+        ),
+        daemon_menu_item(
+            &state.icons.pause,
+            11.0,
+            "Pause",
+            can_pause,
+            p.text,
+            Message::DaemonAction(super::DaemonAction::Pause),
+            p,
+        ),
+        daemon_menu_item(
+            &state.icons.play,
+            11.0,
+            "Resume",
+            can_resume,
+            p.text,
+            Message::DaemonAction(super::DaemonAction::Resume),
+            p,
+        ),
+        daemon_menu_item(
+            &state.icons.x,
+            11.0,
+            "Stop",
+            can_stop,
+            p.red_text,
+            Message::DaemonAction(super::DaemonAction::Stop),
+            p,
+        ),
+    ]
+    .spacing(3);
+
+    let card = opaque(
+        container(items)
+            .width(menu_w)
+            .padding(6)
+            .style(move |_| style::context_menu_card(p)),
+    );
+    let positioned = container(card).padding(Padding {
+        top: y,
+        left: x,
+        right: 0.0,
+        bottom: 0.0,
+    });
+    let backdrop = mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
+        .on_press(Message::CloseDaemonMenu)
+        .on_right_press(Message::CloseDaemonMenu);
+    stack![backdrop, positioned].into()
 }
 
 fn view_playlist_context_menu<'a>(
@@ -1331,6 +1444,12 @@ fn console_inner(
 ) -> Element<'_, Message> {
     let dot_color = if !state.missing_tools.is_empty() || !state.online {
         p.red_text
+    } else if !state.daemon_alive {
+        if state.daemon_starting {
+            p.yellow_text
+        } else {
+            p.dim
+        }
     } else if state.daemon_running {
         p.green_text
     } else {
@@ -1353,6 +1472,12 @@ fn console_inner(
         format!("Missing {}", state.missing_tools.join(", "))
     } else if !state.online {
         "Offline (waiting for internet)".to_string()
+    } else if !state.daemon_alive {
+        if state.daemon_starting {
+            "Daemon Starting...".to_string()
+        } else {
+            "Daemon Stopped".to_string()
+        }
     } else if !state.daemon_running {
         if state.busy {
             "Pausing...".to_string()

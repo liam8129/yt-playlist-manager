@@ -312,11 +312,6 @@ fn boot(
     let interval_mins = cfg
         .sync_interval_minutes
         .max(config::MIN_SYNC_INTERVAL_MINUTES);
-    let daemon_log = LogLine {
-        text: format!("Background daemon started (sync interval: {interval_mins}m)"),
-        kind: style::LogKind::Highlight,
-        track_id: None,
-    };
 
     let win_w = saved.window_width.clamp(760.0, 3840.0);
     let win_h = saved.window_height.clamp(460.0, 2160.0);
@@ -333,7 +328,7 @@ fn boot(
         decorations: false,
         ..Default::default()
     });
-    let init_logs = vec![daemon_log];
+    let init_logs = Vec::new();
     let style_main = open_main.then(move |_| {
         Task::batch([
             window::raw_id::<u64>(main_id).map(Message::ApplyWindowStyle),
@@ -347,13 +342,18 @@ fn boot(
     let load_work = bg_task(
         move || {
             let discovered = sync::discover_folder_playlists(&boot_home, &mut boot_cfg);
-            let ((playlists, downloaded_ids), report) = std::thread::scope(|s| {
-                let tools_handle = s.spawn(|| tools::inspect_tools(&boot_home, &boot_cfg));
+            let ((playlists, downloaded_ids), (report, daemon_status)) = std::thread::scope(|s| {
+                let tools_handle = s.spawn(|| {
+                    (
+                        tools::inspect_tools(&boot_home, &boot_cfg),
+                        daemon::status(&boot_home),
+                    )
+                });
                 let ws = load_workspace_data(&boot_home, &boot_cfg);
-                let report = tools_handle
+                let td = tools_handle
                     .join()
-                    .unwrap_or_else(|_| tools::inspect_tools(&boot_home, &boot_cfg));
-                (ws, report)
+                    .unwrap_or_else(|_| (tools::inspect_tools(&boot_home, &boot_cfg), None));
+                (ws, td)
             });
             BootPayload {
                 cfg_playlists: boot_cfg.playlists,
@@ -361,6 +361,7 @@ fn boot(
                 playlists,
                 downloaded_ids,
                 report,
+                daemon_status,
             }
         },
         Message::BootReady,
@@ -444,6 +445,7 @@ fn boot(
         push_modal: None,
         context_menu: None,
         playlist_context_menu: None,
+        daemon_menu: None,
         delete_playlist_modal: None,
         migrate_paths_modal: None,
         drag_playlist: None,
@@ -504,7 +506,10 @@ fn boot(
         file_drag_hovered: false,
         updating_ytdlp: false,
         pending_sync: None,
+        daemon_alive: false,
+        daemon_starting: false,
         daemon_running: start_daemon_running,
+        last_daemon_check_at: Instant::now(),
         live_log_rx: None,
         push_log_rx: None,
         deps_log_rx: None,

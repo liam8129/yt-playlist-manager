@@ -8,7 +8,6 @@ use crate::config::{self, Config, sanitize_name};
 use crate::markdown;
 use crate::push;
 use crate::sync;
-use crate::tools;
 use iced::widget::image;
 use iced::{Font, Task};
 use std::collections::{HashMap, HashSet};
@@ -17,23 +16,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::sync::Arc;
-use std::time::Instant;
-
-pub(super) fn start_ytdlp_update(state: &mut AppState) -> Task<Message> {
-    if state.tool_report.ytdlp.is_none() || state.busy || state.updating_ytdlp {
-        return Task::none();
-    }
-    state.updating_ytdlp = true;
-    state.next_ytdlp_check_at = Instant::now() + tools::YTDLP_UPDATE_INTERVAL;
-    let scroll = push_log(state, "Checking for yt-dlp updates...");
-    let home = state.home.clone();
-    let cfg = state.cfg.clone();
-    let work = bg_task(
-        move || tools::update_ytdlp(&home, &cfg),
-        Message::YtdlpUpdateFinished,
-    );
-    Task::batch([scroll, work])
-}
 
 pub(super) fn start_sync_task(state: &mut AppState, target: Option<String>) -> Task<Message> {
     if state.updating_ytdlp {

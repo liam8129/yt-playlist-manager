@@ -86,36 +86,97 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                 log_task
             }
         }
-        Message::ToggleDaemon => {
+        Message::OpenDaemonMenu => {
             state.moving_track = None;
-            state.daemon_running = !state.daemon_running;
-            let _ = daemon::set_paused(&state.home, !state.daemon_running);
-            if state.daemon_running {
-                let mins = state
-                    .cfg
-                    .sync_interval_minutes
-                    .max(config::MIN_SYNC_INTERVAL_MINUTES);
-                state.next_sync_at = Instant::now() + Duration::from_secs(mins * 60);
-                let msg = push_highlight(state, "Background daemon resumed");
-                if !state.busy && !state.updating_ytdlp && !state.cfg.playlists.is_empty() {
-                    Task::batch([msg, start_sync_task(state, None)])
-                } else {
-                    if !state.cfg.playlists.is_empty() {
-                        state.pending_sync = Some(None);
+            state.context_menu = None;
+            state.playlist_context_menu = None;
+            state.daemon_menu = Some(state.cursor_pos);
+            Task::none()
+        }
+        Message::CloseDaemonMenu => {
+            state.daemon_menu = None;
+            Task::none()
+        }
+        Message::DaemonAction(action) => {
+            state.daemon_menu = None;
+            state.moving_track = None;
+            match action {
+                DaemonAction::Start => {
+                    if state.daemon_alive || state.daemon_starting {
+                        return Task::none();
                     }
-                    msg
+                    state.daemon_starting = true;
+                    let home = state.home.clone();
+                    let log = push_log(state, "Starting background daemon...");
+                    let spawn = bg_task(move || daemon::spawn_detached(&home), Message::DaemonStarted);
+                    Task::batch([log, spawn])
                 }
-            } else {
-                state.pending_sync = None;
-                if let Some(cancel) = &state.sync_cancel {
-                    cancel.store(true, Ordering::Relaxed);
+                DaemonAction::Pause => {
+                    if !state.daemon_alive || !state.daemon_running {
+                        return Task::none();
+                    }
+                    state.daemon_running = false;
+                    state.pending_sync = None;
+                    let _ = daemon::set_paused(&state.home, true);
+                    if let Some(cancel) = &state.sync_cancel {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                    if state.busy {
+                        push_log(state, "Pausing active download and background daemon...")
+                    } else {
+                        push_log(state, "Background daemon paused")
+                    }
                 }
-                if state.busy {
-                    push_log(state, "Pausing active download and background daemon...")
-                } else {
-                    push_log(state, "Background daemon paused")
+                DaemonAction::Resume => {
+                    if !state.daemon_alive || state.daemon_running {
+                        return Task::none();
+                    }
+                    state.daemon_running = true;
+                    let _ = daemon::set_paused(&state.home, false);
+                    let _ = daemon::trigger_sync(&state.home);
+                    push_highlight(state, "Background daemon resumed")
+                }
+                DaemonAction::Stop => {
+                    if !state.daemon_alive {
+                        return Task::none();
+                    }
+                    let home = state.home.clone();
+                    let log = push_log(state, "Stopping background daemon...");
+                    let stop_task = bg_task(move || daemon::stop(&home), Message::DaemonStopped);
+                    Task::batch([log, stop_task])
                 }
             }
+        }
+        Message::DaemonStarted(res) => {
+            state.daemon_starting = false;
+            match res {
+                Ok(msg) => {
+                    if let Some(st) = daemon::status(&state.home) {
+                        state.daemon_alive = true;
+                        state.daemon_running = !st.paused;
+                    }
+                    push_highlight(state, msg)
+                }
+                Err(err) => push_err(state, err),
+            }
+        }
+        Message::DaemonStopped(res) => match res {
+            Ok(true) => {
+                state.daemon_alive = false;
+                push_highlight(state, "Background daemon stopped.")
+            }
+            Ok(false) => {
+                state.daemon_alive = false;
+                push_log(state, "Daemon is not running.")
+            }
+            Err(err) => push_err(state, err),
+        },
+        Message::DaemonStatusChecked(st) => {
+            state.daemon_alive = st.is_some();
+            if let Some(s) = st {
+                state.daemon_running = !s.paused;
+            }
+            Task::none()
         }
         Message::Tick => {
             refresh_active_file_missing(state);
@@ -146,18 +207,16 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                 state.checking_net = true;
                 task = Task::batch([task, bg_task(sync::has_internet, Message::NetStatusChecked)]);
             }
-            if !state.boot_loading
-                && state.daemon_running
-                && state.online
-                && !state.busy
-                && !state.updating_ytdlp
-                && !state.installing_deps
-                && state.missing_tools.is_empty()
-            {
-                if now >= state.next_ytdlp_check_at {
-                    task = Task::batch([task, start_ytdlp_update(state)]);
-                } else if !state.cfg.playlists.is_empty() && now >= state.next_sync_at {
-                    task = Task::batch([task, start_sync_task(state, None)]);
+            if !state.boot_loading && now.duration_since(state.last_daemon_check_at) >= Duration::from_secs(3) {
+                state.last_daemon_check_at = now;
+                if daemon::port_file_path(&state.home).is_file() {
+                    let home = state.home.clone();
+                    task = Task::batch([
+                        task,
+                        bg_task(move || daemon::status(&home), Message::DaemonStatusChecked),
+                    ]);
+                } else {
+                    state.daemon_alive = false;
                 }
             }
             task

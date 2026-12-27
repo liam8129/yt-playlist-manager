@@ -454,13 +454,33 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
                 state.pending_scroll_restore = false;
                 logs.push(restore_scroll_tasks(state));
             }
+            state.daemon_alive = payload.daemon_status.is_some();
+            if let Some(st) = &payload.daemon_status {
+                state.daemon_running = !st.paused;
+            }
+            let interval_mins = state
+                .cfg
+                .sync_interval_minutes
+                .max(config::MIN_SYNC_INTERVAL_MINUTES);
+            let daemon_line = match &payload.daemon_status {
+                Some(st) if st.paused => push_log(
+                    state,
+                    format!("Background daemon is paused (pid {})", st.pid),
+                ),
+                Some(st) => push_highlight(
+                    state,
+                    format!("Background daemon running (pid {}, interval: {interval_mins}m)", st.pid),
+                ),
+                None => push_log(
+                    state,
+                    "Background daemon is not running (click the bolt icon to start it).",
+                ),
+            };
+            logs.push(daemon_line);
             logs.push(spawn_cached_thumbs_decode(state));
             logs.push(spawn_missing_covers(state));
             if state.page == NavPage::PlaylistDetail {
                 logs.push(spawn_missing_thumbs(state));
-            }
-            if state.daemon_running && state.tool_report.ytdlp.is_some() {
-                logs.push(start_ytdlp_update(state));
             }
             Task::batch(logs)
         }

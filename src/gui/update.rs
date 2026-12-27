@@ -62,7 +62,12 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         Message::RunSync
         | Message::SyncFinished(..)
         | Message::YtdlpUpdateFinished(..)
-        | Message::ToggleDaemon
+        | Message::OpenDaemonMenu
+        | Message::CloseDaemonMenu
+        | Message::DaemonAction(..)
+        | Message::DaemonStarted(..)
+        | Message::DaemonStopped(..)
+        | Message::DaemonStatusChecked(..)
         | Message::Tick
         | Message::AiOrganizeNotice
         | Message::PickPlaylistFile

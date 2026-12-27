@@ -1,21 +1,9 @@
-//! Thin binary entry point that routes CLI commands to `commands`, `console_cli`, or `gui`.
+//! Thin headless CLI entry point for `ypm` (never links `iced` or `image`).
 
-mod cache;
-mod cli;
-mod commands;
-mod config;
-mod console_cli;
-mod daemon;
-mod gui;
-mod markdown;
-mod push;
-mod sync;
-mod tools;
-
-use cli::Command;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process;
+use yt_playlist_manager::{cli, cli::Command, commands, config, console_cli};
 
 fn main() {
     let command = match cli::parse() {
@@ -41,7 +29,6 @@ fn main() {
     };
 
     let result = match command {
-        Command::Gui => gui::run(&home, &mut cfg),
         Command::Console { log_path } => console_cli::run(&home, log_path.map(PathBuf::from)),
         Command::Clear => {
             let mut out = io::stdout();
