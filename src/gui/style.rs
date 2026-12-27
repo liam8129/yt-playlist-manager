@@ -575,6 +575,23 @@ pub fn context_menu_card(p: Palette) -> container::Style {
     }
 }
 
+pub fn tooltip_box(p: Palette) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(p.tray_bg)),
+        border: Border {
+            radius: Radius::from(6.0),
+            width: 1.0,
+            color: p.border_strong,
+        },
+        shadow: Shadow {
+            color: p.shadow_color,
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 8.0,
+        },
+        ..Default::default()
+    }
+}
+
 pub fn search_box(p: Palette) -> container::Style {
     container::Style {
         background: Some(Background::Color(subtle_control_bg(p))),

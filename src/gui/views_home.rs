@@ -214,7 +214,7 @@ fn view_home_playlist_card<'a>(
         .spacing(4);
 
     let owner_clean = pl.owner_name.trim();
-    if !owner_clean.is_empty() {
+    if state.gui_cfg.show_playlist_owner && !owner_clean.is_empty() {
         let mut owner_row = Row::new().spacing(6).align_y(Vertical::Center);
         if let Some(av) = &pl.avatar_handle {
             owner_row = owner_row.push(

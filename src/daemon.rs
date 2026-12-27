@@ -10,10 +10,10 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const PAUSE_POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -22,6 +22,7 @@ const PAUSE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 pub struct DaemonStatus {
     pub pid: u32,
     pub paused: bool,
+    pub next_sync_epoch: Option<u64>,
 }
 
 pub fn paused_flag_path(home: &Path) -> PathBuf {
@@ -80,7 +81,15 @@ pub fn status(home: &Path) -> Option<DaemonStatus> {
     }
     let pid = parts.next()?.parse::<u32>().ok()?;
     let paused = parts.next()? == "paused";
-    Some(DaemonStatus { pid, paused })
+    let next_sync_epoch = parts
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&n| n > 0);
+    Some(DaemonStatus {
+        pid,
+        paused,
+        next_sync_epoch,
+    })
 }
 
 /// Requests a clean shutdown of the background daemon. Returns `Ok(false)` if none is running.
@@ -229,6 +238,7 @@ fn start_control_listener(
     stop_flag: Arc<AtomicBool>,
     sync_cancel: Arc<AtomicBool>,
     wake_flag: Arc<AtomicBool>,
+    next_sync_epoch: Arc<AtomicU64>,
 ) -> Option<PathBuf> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
     let port = listener.local_addr().ok()?.port();
@@ -258,7 +268,8 @@ fn start_control_listener(
                     } else {
                         "active"
                     };
-                    let _ = stream.write_all(format!("OK {pid} {state}\n").as_bytes());
+                    let next = next_sync_epoch.load(Ordering::Relaxed);
+                    let _ = stream.write_all(format!("OK {pid} {state} {next}\n").as_bytes());
                 }
                 "STOP" => {
                     stop_flag.store(true, Ordering::Relaxed);
@@ -288,11 +299,13 @@ pub fn run(home: &Path, foreground: bool) -> Result<(), String> {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let sync_cancel = Arc::new(AtomicBool::new(false));
     let wake_flag = Arc::new(AtomicBool::new(false));
+    let next_sync_epoch = Arc::new(AtomicU64::new(0));
     let port_file = start_control_listener(
         home,
         Arc::clone(&stop_flag),
         Arc::clone(&sync_cancel),
         Arc::clone(&wake_flag),
+        Arc::clone(&next_sync_epoch),
     );
 
     log_daemon(
@@ -305,6 +318,7 @@ pub fn run(home: &Path, foreground: bool) -> Result<(), String> {
 
     while !stop_flag.load(Ordering::Relaxed) {
         if is_paused(home) {
+            next_sync_epoch.store(0, Ordering::Relaxed);
             if !was_paused {
                 log_daemon(&log_path, foreground, "Daemon paused; waiting...");
                 was_paused = true;
@@ -319,6 +333,7 @@ pub fn run(home: &Path, foreground: bool) -> Result<(), String> {
         }
         wake_flag.store(false, Ordering::Relaxed);
         sync_cancel.store(false, Ordering::Relaxed);
+        next_sync_epoch.store(0, Ordering::Relaxed);
 
         let mut cfg = match config::load_or_create(home) {
             Ok(c) => c,
@@ -372,7 +387,13 @@ pub fn run(home: &Path, foreground: bool) -> Result<(), String> {
         let minutes = cfg
             .sync_interval_minutes
             .max(crate::config::MIN_SYNC_INTERVAL_MINUTES);
-        let sleep_until = Instant::now() + Duration::from_secs(minutes * 60);
+        let wait_secs = minutes * 60;
+        let now_epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        next_sync_epoch.store(now_epoch + wait_secs, Ordering::Relaxed);
+        let sleep_until = Instant::now() + Duration::from_secs(wait_secs);
         while Instant::now() < sleep_until {
             if stop_flag.load(Ordering::Relaxed) || wake_flag.load(Ordering::Relaxed) || is_paused(home)
             {
@@ -415,11 +436,13 @@ mod tests {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let sync_cancel = Arc::new(AtomicBool::new(false));
         let wake_flag = Arc::new(AtomicBool::new(false));
+        let next_sync_epoch = Arc::new(AtomicU64::new(1_766_804_752));
         let pf = start_control_listener(
             &home,
             Arc::clone(&stop_flag),
             Arc::clone(&sync_cancel),
             Arc::clone(&wake_flag),
+            Arc::clone(&next_sync_epoch),
         )
         .expect("bind listener");
 
@@ -428,6 +451,7 @@ mod tests {
         let st = status(&home).expect("parsed status");
         assert_eq!(st.pid, std::process::id());
         assert!(!st.paused);
+        assert_eq!(st.next_sync_epoch, Some(1_766_804_752));
 
         assert!(trigger_sync(&home));
         assert!(wake_flag.load(Ordering::Relaxed));

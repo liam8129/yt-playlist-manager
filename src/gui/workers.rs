@@ -26,10 +26,8 @@ pub(super) fn start_sync_task(state: &mut AppState, target: Option<String>) -> T
         return Task::none();
     }
     state.busy = true;
-    let scroll = push_log(
-        state,
-        format!("Syncing {}...", target.as_deref().unwrap_or("all playlists")),
-    );
+    let label = target.clone().unwrap_or_else(|| "all playlists".to_string());
+    let scroll = push_log(state, format!("Syncing {label}..."));
     let (tx, rx) = mpsc::channel();
     state.live_log_rx = Some(rx);
     let cancel = Arc::new(AtomicBool::new(false));

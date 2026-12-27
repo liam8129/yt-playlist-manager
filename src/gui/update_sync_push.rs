@@ -43,12 +43,7 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                 Ok(_) => {
                     reload_all(state);
                     sync_raw_editor_if_visible(state);
-                    let finish_note = if state.daemon_running {
-                        format!("Sync finished - next automatic sync in {mins}m")
-                    } else {
-                        "Sync finished - automatic sync paused".to_string()
-                    };
-                    let summary_log = push_highlight(state, finish_note);
+                    let summary_log = push_highlight(state, "Manual sync finished");
                     Task::batch([
                         drain,
                         summary_log,
@@ -154,6 +149,7 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                     if let Some(st) = daemon::status(&state.home) {
                         state.daemon_alive = true;
                         state.daemon_running = !st.paused;
+                        state.daemon_next_sync_epoch = st.next_sync_epoch;
                     }
                     push_highlight(state, msg)
                 }
@@ -163,16 +159,19 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
         Message::DaemonStopped(res) => match res {
             Ok(true) => {
                 state.daemon_alive = false;
+                state.daemon_next_sync_epoch = None;
                 push_highlight(state, "Background daemon stopped.")
             }
             Ok(false) => {
                 state.daemon_alive = false;
+                state.daemon_next_sync_epoch = None;
                 push_log(state, "Daemon is not running.")
             }
             Err(err) => push_err(state, err),
         },
         Message::DaemonStatusChecked(st) => {
             state.daemon_alive = st.is_some();
+            state.daemon_next_sync_epoch = st.as_ref().and_then(|s| s.next_sync_epoch);
             if let Some(s) = st {
                 state.daemon_running = !s.paused;
             }
@@ -217,6 +216,7 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                     ]);
                 } else {
                     state.daemon_alive = false;
+                    state.daemon_next_sync_epoch = None;
                 }
             }
             task

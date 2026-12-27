@@ -117,6 +117,8 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::ToggleArchiveMissing(..)
         | Message::ToggleLightMode(..)
         | Message::TogglePaneBorders(..)
+        | Message::ToggleStatusCircles(..)
+        | Message::TogglePlaylistOwner(..)
         | Message::EditConsoleMode(..)
         | Message::EditBgColor(..)
         | Message::EditSurfaceColor(..)
@@ -152,10 +154,11 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::Ignore => update_settings::handle_settings(state, msg),
         Message::OpenConsoleSidebar
         | Message::DockConsoleWindow
+        | Message::MaximizeConsoleToWindow
+        | Message::CloseDockedConsole
         | Message::CopyText(..)
         | Message::ConsoleScrolled(..)
         | Message::FocusConsoleInput
-        | Message::ClearLogs
         | Message::StartDrag(..)
         | Message::CursorMoved(..)
         | Message::WindowResized(..)

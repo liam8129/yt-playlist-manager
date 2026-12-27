@@ -5,9 +5,36 @@ use super::{AppState, ColorTarget, GlobalPathTarget, Message, NavPage, SettingsT
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     Column, Row, button, canvas, column, container, image, mouse_area, pick_list, row, rule,
-    scrollable, slider, space, stack, svg, text, text_input,
+    scrollable, slider, space, stack, svg, text, text_input, tooltip,
 };
 use iced::{ContentFit, Element, Length, Padding};
+
+fn icon_tip<'a>(
+    el: Element<'a, Message>,
+    label: &'a str,
+    p: style::Palette,
+    anchor_right: bool,
+) -> Element<'a, Message> {
+    let tip_box = container(text(label).size(11.5).color(p.text))
+        .padding([4, 8])
+        .style(move |_| style::tooltip_box(p));
+    let tip_el: Element<'a, Message> = if anchor_right {
+        // Extra left padding shifts a centered `Position::Top` box so its left edge meets the icon's right edge.
+        container(tip_box)
+            .padding(Padding {
+                left: 88.0,
+                ..Padding::ZERO
+            })
+            .into()
+    } else {
+        tip_box.into()
+    };
+    tooltip(el, tip_el, tooltip::Position::Top)
+        .gap(1.0)
+        .padding(0.0)
+        .delay(std::time::Duration::from_millis(250))
+        .into()
+}
 
 pub fn view_push_page(state: &AppState) -> Element<'_, Message> {
     let p = state.palette();
@@ -238,9 +265,13 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                 p,
                 "Archive tracks",
                 super::copy::ARCHIVE_TRACKS_DESC,
-                &["True", "False"],
-                Some(if s.archive_missing { "True" } else { "False" }),
-                |chosen| Message::ToggleArchiveMissing(chosen == "True"),
+                &["Enabled", "Disabled"],
+                Some(if s.archive_missing {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                }),
+                |chosen| Message::ToggleArchiveMissing(chosen == "Enabled"),
             ),
             setting_dropdown_row(
                 p,
@@ -577,10 +608,16 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                 }
             });
         let update_open = state.preset_update_open && can_update;
-        let update_btn = button(super::tint_svg(
-            &state.icons.update,
-            15.0,
-            if can_update { p.text } else { p.dim },
+        let update_btn = button(icon_tip(
+            super::tint_svg(
+                &state.icons.update,
+                15.0,
+                if can_update { p.text } else { p.dim },
+            )
+            .into(),
+            "Update preset",
+            p,
+            true,
         ))
         .width(34)
         .padding([7, 9])
@@ -683,26 +720,55 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                     .into()
                 };
                 let edit_btn = if is_editing {
-                    button(super::tint_svg(&state.icons.checkmark, 13.0, p.green_text))
-                        .padding([6, 7])
-                        .on_press(Message::CommitRenamePreset)
-                        .style(move |_, st| {
-                            let hovered = matches!(st, button::Status::Hovered);
-                            button::Style {
-                                background: hovered
-                                    .then_some(iced::Background::Color(style::neutral_hover(p))),
-                                border: iced::Border {
-                                    radius: iced::border::Radius::from(5.0),
+                    icon_tip(
+                        button(super::tint_svg(&state.icons.checkmark, 13.0, p.green_text))
+                            .padding([6, 7])
+                            .on_press(Message::CommitRenamePreset)
+                            .style(move |_, st| {
+                                let hovered = matches!(st, button::Status::Hovered);
+                                button::Style {
+                                    background: hovered
+                                        .then_some(iced::Background::Color(style::neutral_hover(p))),
+                                    border: iced::Border {
+                                        radius: iced::border::Radius::from(5.0),
+                                        ..Default::default()
+                                    },
                                     ..Default::default()
-                                },
-                                ..Default::default()
-                            }
-                        })
+                                }
+                            })
+                            .into(),
+                        "Save name",
+                        p,
+                        false,
+                    )
                 } else {
                     let name_for_edit = preset.name.clone();
-                    button(super::tint_svg(&state.icons.edit, 13.0, p.muted))
+                    icon_tip(
+                        button(super::tint_svg(&state.icons.edit, 13.0, p.muted))
+                            .padding([6, 7])
+                            .on_press(Message::StartRenamePreset(name_for_edit))
+                            .style(move |_, st| {
+                                let hovered = matches!(st, button::Status::Hovered);
+                                button::Style {
+                                    background: hovered
+                                        .then_some(iced::Background::Color(style::neutral_hover(p))),
+                                    border: iced::Border {
+                                        radius: iced::border::Radius::from(5.0),
+                                        ..Default::default()
+                                    },
+                                    ..Default::default()
+                                }
+                            })
+                            .into(),
+                        "Rename preset",
+                        p,
+                        false,
+                    )
+                };
+                let del_btn = icon_tip(
+                    button(super::tint_svg(&state.icons.trash, 13.0, p.red_text))
                         .padding([6, 7])
-                        .on_press(Message::StartRenamePreset(name_for_edit))
+                        .on_press(Message::DeleteThemePreset(name_for_delete))
                         .style(move |_, st| {
                             let hovered = matches!(st, button::Status::Hovered);
                             button::Style {
@@ -715,22 +781,11 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                                 ..Default::default()
                             }
                         })
-                };
-                let del_btn = button(super::tint_svg(&state.icons.trash, 13.0, p.red_text))
-                    .padding([6, 7])
-                    .on_press(Message::DeleteThemePreset(name_for_delete))
-                    .style(move |_, st| {
-                        let hovered = matches!(st, button::Status::Hovered);
-                        button::Style {
-                            background: hovered
-                                .then_some(iced::Background::Color(style::neutral_hover(p))),
-                            border: iced::Border {
-                                radius: iced::border::Radius::from(5.0),
-                                ..Default::default()
-                            },
-                            ..Default::default()
-                        }
-                    });
+                        .into(),
+                    "Delete preset",
+                    p,
+                    false,
+                );
                 list_col = list_col.push(
                     row![main_part, edit_btn, del_btn]
                         .spacing(2)
@@ -832,10 +887,16 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         );
     }
     let can_save = !state.preset_name_input.trim().is_empty();
-    let save_btn = button(super::tint_svg(
-        &state.icons.save,
-        15.0,
-        if can_save { p.text } else { p.dim },
+    let save_btn = button(icon_tip(
+        super::tint_svg(
+            &state.icons.save,
+            15.0,
+            if can_save { p.text } else { p.dim },
+        )
+        .into(),
+        "Save preset",
+        p,
+        true,
     ))
     .width(34)
     .padding([7, 9])
@@ -913,13 +974,37 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         p,
         "Pane borders",
         super::copy::PANE_BORDERS_DESC,
-        &["Disabled", "Enabled"],
+        &["Enabled", "Disabled"],
         Some(if s.show_pane_borders {
             "Enabled"
         } else {
             "Disabled"
         }),
         |chosen| Message::TogglePaneBorders(chosen == "Enabled"),
+    ));
+    pers_items = pers_items.push(setting_dropdown_row(
+        p,
+        "Status circles",
+        super::copy::STATUS_CIRCLES_DESC,
+        &["Enabled", "Disabled"],
+        Some(if s.show_status_circles {
+            "Enabled"
+        } else {
+            "Disabled"
+        }),
+        |chosen| Message::ToggleStatusCircles(chosen == "Enabled"),
+    ));
+    pers_items = pers_items.push(setting_dropdown_row(
+        p,
+        "Playlist accounts",
+        super::copy::PLAYLIST_OWNER_DESC,
+        &["Enabled", "Disabled"],
+        Some(if s.show_playlist_owner {
+            "Enabled"
+        } else {
+            "Disabled"
+        }),
+        |chosen| Message::TogglePlaylistOwner(chosen == "Enabled"),
     ));
     pers_items = pers_items.push(setting_dropdown_row(
         p,

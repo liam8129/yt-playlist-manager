@@ -150,6 +150,9 @@ pub fn parse_line(input: &str) -> Result<Command, String> {
     if tokens.len() == 1 {
         return Err("Empty command.".to_string());
     }
+    if tokens.get(1).is_some_and(|t| t == "ypm") {
+        tokens.remove(1);
+    }
     parse_args(&tokens)
 }
 
@@ -694,6 +697,8 @@ mod tests {
         assert_eq!(parse_line("clear").unwrap(), Command::Clear);
         assert_eq!(parse_line("reload").unwrap(), Command::Reload);
         assert_eq!(parse_line("quit").unwrap(), Command::Exit);
+        assert_eq!(parse_line("ypm").unwrap(), Command::Help(None));
+        assert_eq!(parse_line("ypm list").unwrap(), Command::List);
         assert_eq!(
             parse_line("/dev refresh-images \"Sample Mix\"").unwrap(),
             Command::Dev {

@@ -125,7 +125,7 @@ pub fn run(home: &Path, override_log: Option<PathBuf>) -> Result<(), String> {
         let stdin = io::stdin();
         for line in stdin.lock().lines().map_while(Result::ok) {
             let trimmed = line.trim().to_string();
-            if !trimmed.is_empty() && !handle_command(home, &term, &trimmed) {
+            if !trimmed.is_empty() && !handle_command(home, &term, &trimmed, !has_override_log) {
                 break;
             }
         }
@@ -231,7 +231,7 @@ pub fn run(home: &Path, override_log: Option<PathBuf>) -> Result<(), String> {
                         if history.last().is_none_or(|h| h != &cmd) {
                             history.push(cmd.clone());
                         }
-                        if !handle_command(home, &term, &cmd) {
+                        if !handle_command(home, &term, &cmd, !has_override_log) {
                             break;
                         }
                     }
@@ -321,7 +321,7 @@ fn emit_out(term: &Mutex<TermState>, msg: impl AsRef<str>) {
     }
 }
 
-fn handle_command(home: &Path, term: &Mutex<TermState>, raw: &str) -> bool {
+fn handle_command(home: &Path, term: &Mutex<TermState>, raw: &str, tailing_daemon: bool) -> bool {
     let cmd = match cli::parse_line(raw) {
         Ok(c) => c,
         Err(err) => {
@@ -339,6 +339,7 @@ fn handle_command(home: &Path, term: &Mutex<TermState>, raw: &str) -> bool {
         }
         Command::Console { .. } => emit_out(term, "Already inside ypm console."),
         other => {
+            let is_stop = matches!(other, Command::Stop);
             let Ok(mut cfg) = config::load_or_create(home) else {
                 emit_out(term, "error: Failed loading config.toml.");
                 return true;
@@ -346,6 +347,10 @@ fn handle_command(home: &Path, term: &Mutex<TermState>, raw: &str) -> bool {
             match commands::run(home, &mut cfg, other, false, cli::use_color()) {
                 Ok(lines) => {
                     for line in lines {
+                        // The live daemon.log tailer already prints "ypm daemon stopped." on exit.
+                        if is_stop && tailing_daemon && line == "Daemon stopped." {
+                            continue;
+                        }
                         emit_out(term, line);
                     }
                 }

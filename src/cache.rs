@@ -256,8 +256,123 @@ pub fn append_history(home: &Path, line: impl AsRef<str>) {
     }
 }
 
+/// Formats a future Unix epoch using the OS 12h/24h clock format (UTC 24h fallback off Windows).
+pub fn format_local_time(target_epoch: u64) -> String {
+    let now_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let delta = target_epoch.saturating_sub(now_epoch);
+    let now_tod = local_seconds_of_day(now_epoch);
+    format_tod_clock((now_tod + delta) % 86_400, uses_24h_clock())
+}
+
+#[cfg(target_os = "windows")]
+fn uses_24h_clock() -> bool {
+    const LOCALE_SSHORTTIME: u32 = 0x0000_0079;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLocaleInfoEx(
+            locale_name: *const u16,
+            lctype: u32,
+            data: *mut u16,
+            cch_data: i32,
+        ) -> i32;
+    }
+    let mut buf = [0u16; 80];
+    // Safe: null `locale_name` selects `LOCALE_NAME_USER_DEFAULT`; `buf` holds `buf.len()` UTF-16 units.
+    let len = unsafe {
+        GetLocaleInfoEx(
+            std::ptr::null(),
+            LOCALE_SSHORTTIME,
+            buf.as_mut_ptr(),
+            buf.len() as i32,
+        )
+    };
+    if len <= 1 {
+        return true;
+    }
+    let pattern = String::from_utf16_lossy(&buf[..(len as usize).saturating_sub(1)]);
+    pattern_uses_24h(&pattern)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn uses_24h_clock() -> bool {
+    true
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn pattern_uses_24h(pattern: &str) -> bool {
+    let mut in_quote = false;
+    for ch in pattern.chars() {
+        if ch == '\'' {
+            in_quote = !in_quote;
+            continue;
+        }
+        if !in_quote && ch == 'H' {
+            return true;
+        }
+        if !in_quote && ch == 'h' {
+            return false;
+        }
+    }
+    true
+}
+
+fn format_tod_clock(tod_secs: u64, use_24h: bool) -> String {
+    let h24 = (tod_secs / 3_600) % 24;
+    let min = (tod_secs % 3_600) / 60;
+    if use_24h {
+        format!("{h24:02}:{min:02}")
+    } else {
+        let suffix = if h24 < 12 { "AM" } else { "PM" };
+        let h12 = match h24 % 12 {
+            0 => 12,
+            n => n,
+        };
+        format!("{h12}:{min:02} {suffix}")
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn local_seconds_of_day(_now_epoch: u64) -> u64 {
+    #[repr(C)]
+    struct SystemTimeWin {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLocalTime(lp: *mut SystemTimeWin);
+    }
+    let mut st = SystemTimeWin {
+        year: 0,
+        month: 0,
+        day_of_week: 0,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        milliseconds: 0,
+    };
+    // Safe: `st` is valid writable stack storage outliving the call.
+    unsafe { GetLocalTime(&mut st) };
+    (st.hour as u64) * 3_600 + (st.minute as u64) * 60 + (st.second as u64)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn local_seconds_of_day(now_epoch: u64) -> u64 {
+    now_epoch % 86_400
+}
+
 /// Formats Unix epoch seconds as `YYYY-MM-DD HH:MM:SSZ` using Howard Hinnant's civil date math.
-fn format_utc_timestamp(epoch_secs: u64) -> String {
+pub fn format_utc_timestamp(epoch_secs: u64) -> String {
     let days = (epoch_secs / 86_400) as i64;
     let rem = epoch_secs % 86_400;
     let hour = rem / 3_600;
@@ -399,6 +514,14 @@ mod tests {
         );
         assert_eq!(format_utc_timestamp(0), "1970-01-01 00:00:00Z");
         assert_eq!(format_utc_timestamp(1_766_804_752), "2025-12-27 03:05:52Z");
+        assert_eq!(format_tod_clock(0, true), "00:00");
+        assert_eq!(format_tod_clock(0, false), "12:00 AM");
+        assert_eq!(format_tod_clock(12 * 3_600 + 30 * 60, false), "12:30 PM");
+        assert_eq!(format_tod_clock(17 * 3_600 + 4 * 60, true), "17:04");
+        assert_eq!(format_tod_clock(17 * 3_600 + 4 * 60, false), "5:04 PM");
+        assert!(pattern_uses_24h("HH:mm"));
+        assert!(!pattern_uses_24h("h:mm tt"));
+        assert!(!pattern_uses_24h("'H' h:mm"));
 
         append_history(&home, "First operation");
         append_history(&home, "Second operation");

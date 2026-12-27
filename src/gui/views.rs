@@ -9,7 +9,7 @@ use iced::border::Radius;
 use iced::mouse;
 use iced::widget::{
     Column, button, column, container, image, mouse_area, opaque, row, rule, scrollable, space,
-    stack, text, text_input,
+    stack, text, text_input, tooltip,
 };
 use iced::{Background, Border, Color, ContentFit, Element, Length, Padding, window};
 
@@ -1122,6 +1122,62 @@ fn wrap_borderless_frame<'a>(
         .into()
 }
 
+fn docked_console_buttons<'a>(state: &'a AppState, p: style::Palette) -> Element<'a, Message> {
+    let max_icon = container(space()).width(9).height(9).style(move |_| container::Style {
+        border: Border {
+            color: p.muted,
+            width: 1.0,
+            radius: Radius::from(1.0),
+        },
+        ..Default::default()
+    });
+    let max_btn = button(
+        container(max_icon)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(34)
+    .height(30)
+    .padding(0)
+    .on_press(Message::MaximizeConsoleToWindow)
+    .style(move |_, s| {
+        let hovered = matches!(s, button::Status::Hovered);
+        button::Style {
+            background: Some(Background::Color(if hovered {
+                style::neutral_hover(p)
+            } else {
+                Color::TRANSPARENT
+            })),
+            ..Default::default()
+        }
+    });
+    let close_btn = button(
+        container(super::tint_svg(&state.icons.x, 9.0, p.muted))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(34)
+    .height(30)
+    .padding(0)
+    .on_press(Message::CloseDockedConsole)
+    .style(move |_, s| {
+        let hovered = matches!(s, button::Status::Hovered);
+        button::Style {
+            background: Some(Background::Color(if hovered {
+                p.maroon_highlight
+            } else {
+                Color::TRANSPARENT
+            })),
+            ..Default::default()
+        }
+    });
+    row![max_btn, close_btn].spacing(0).into()
+}
+
 fn window_caption_buttons<'a>(
     state: &'a AppState,
     p: style::Palette,
@@ -1468,7 +1524,7 @@ fn console_inner(
             ..Default::default()
         });
 
-    let daemon_state = if !state.missing_tools.is_empty() {
+    let dot_tip = if !state.missing_tools.is_empty() {
         format!("Missing {}", state.missing_tools.join(", "))
     } else if !state.online {
         "Offline (waiting for internet)".to_string()
@@ -1479,29 +1535,50 @@ fn console_inner(
             "Daemon Stopped".to_string()
         }
     } else if !state.daemon_running {
-        if state.busy {
-            "Pausing...".to_string()
-        } else {
-            "Daemon Paused".to_string()
-        }
+        "Daemon Paused".to_string()
     } else if state.updating_ytdlp {
         "Updating yt-dlp".to_string()
-    } else if state.busy {
-        "Working".to_string()
     } else {
         "Daemon Running".to_string()
     };
-    let sub_text = format!(
-        "{daemon_state} | {} downloaded file(s) in {}",
-        state.downloaded_ids.len(),
-        state.home.display()
-    );
+    let dot_with_tip = tooltip(
+        container(dot).padding(2),
+        container(text(dot_tip.clone()).size(11.5).color(p.text))
+            .padding([4, 8])
+            .style(move |_| style::tooltip_box(p)),
+        tooltip::Position::Top,
+    )
+    .gap(2.0)
+    .padding(0.0)
+    .delay(std::time::Duration::from_millis(150));
+
+    let primary_sub = if !state.missing_tools.is_empty() || !state.online {
+        dot_tip
+    } else if !state.daemon_alive {
+        if state.daemon_starting {
+            "Starting...".to_string()
+        } else {
+            "Daemon stopped".to_string()
+        }
+    } else if !state.daemon_running {
+        "Daemon paused".to_string()
+    } else if let Some(epoch) = state.daemon_next_sync_epoch {
+        format!(
+            "Next scheduled sync at {}",
+            crate::cache::format_local_time(epoch)
+        )
+    } else {
+        "Syncing...".to_string()
+    };
 
     let title_area = row![
-        dot,
+        dot_with_tip,
         column![
             text("Console").size(12.5).color(p.text),
-            text(sub_text).size(11).color(p.muted),
+            text(primary_sub)
+                .size(11)
+                .color(p.muted)
+                .wrapping(text::Wrapping::None),
         ]
         .spacing(1),
         space::horizontal(),
@@ -1521,15 +1598,9 @@ fn console_inner(
             .into()
     };
 
-    let mut header_row = row![
-        drag_title,
-        button(text("Clear").size(11).color(p.muted))
-            .padding([4, 10])
-            .on_press(Message::ClearLogs)
-            .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
-    ]
-    .spacing(8)
-    .align_y(Vertical::Center);
+    let mut header_row = row![drag_title]
+        .spacing(8)
+        .align_y(Vertical::Center);
 
     if let Some(id) = win_id {
         header_row = header_row
@@ -1540,23 +1611,16 @@ fn console_inner(
                     .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
             )
             .push(window_caption_buttons(state, p, id, p.main_bg, 32.0));
+    } else {
+        header_row = header_row.push(docked_console_buttons(state, p));
     }
 
     let is_window = win_id.is_some();
-    let header_pad = if is_window {
-        Padding {
-            top: 4.0,
-            right: 4.0,
-            bottom: 4.0,
-            left: 14.0,
-        }
-    } else {
-        Padding {
-            top: 8.0,
-            right: 14.0,
-            bottom: 8.0,
-            left: 14.0,
-        }
+    let header_pad = Padding {
+        top: 4.0,
+        right: 4.0,
+        bottom: 4.0,
+        left: 14.0,
     };
     let header = container(header_row)
         .width(Length::Fill)

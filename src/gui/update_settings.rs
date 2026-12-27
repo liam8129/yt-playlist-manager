@@ -282,6 +282,14 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             state.show_pane_borders = v;
             persist_settings(state, false)
         }
+        Message::ToggleStatusCircles(v) => {
+            state.settings.show_status_circles = v;
+            persist_settings(state, false)
+        }
+        Message::TogglePlaylistOwner(v) => {
+            state.settings.show_playlist_owner = v;
+            persist_settings(state, false)
+        }
         Message::EditConsoleMode(mode) => {
             let mut close_win = Task::none();
             state.settings.console_mode = mode.clone();

@@ -509,6 +509,7 @@ fn boot(
         daemon_alive: false,
         daemon_starting: false,
         daemon_running: start_daemon_running,
+        daemon_next_sync_epoch: None,
         last_daemon_check_at: Instant::now(),
         live_log_rx: None,
         push_log_rx: None,

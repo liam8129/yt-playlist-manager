@@ -40,19 +40,28 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
             }
         }
         Message::DockConsoleWindow => dock_console_window(state),
+        Message::MaximizeConsoleToWindow => {
+            state.console_open = false;
+            state.console_maximized = true;
+            state.gui_state_dirty = true;
+            let open = open_console_window(state);
+            let max_task = match state.console_window {
+                Some(id) => window::maximize(id, true),
+                None => Task::none(),
+            };
+            Task::batch([open, max_task])
+        }
+        Message::CloseDockedConsole => {
+            state.console_open = false;
+            state.gui_state_dirty = true;
+            Task::none()
+        }
         Message::CopyText(text) => iced::clipboard::write(text),
         Message::ConsoleScrolled(at_bottom) => {
             state.console_at_bottom = at_bottom;
             Task::none()
         }
         Message::FocusConsoleInput => operation::focus(state.console_input_id.clone()),
-        Message::ClearLogs => {
-            state.moving_track = None;
-            state.logs.clear();
-            state.console_rev = state.console_rev.wrapping_add(1);
-            reset_console_log_file(state);
-            Task::none()
-        }
         Message::StartDrag(pane) => {
             state.dragging = Some(pane);
             state.console_drag_anchor = state.cursor_pos;
@@ -455,6 +464,10 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
                 logs.push(restore_scroll_tasks(state));
             }
             state.daemon_alive = payload.daemon_status.is_some();
+            state.daemon_next_sync_epoch = payload
+                .daemon_status
+                .as_ref()
+                .and_then(|s| s.next_sync_epoch);
             if let Some(st) = &payload.daemon_status {
                 state.daemon_running = !st.paused;
             }
@@ -473,7 +486,7 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
                 ),
                 None => push_log(
                     state,
-                    "Background daemon is not running (click the bolt icon to start it).",
+                    "Background daemon is not running.",
                 ),
             };
             logs.push(daemon_line);

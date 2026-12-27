@@ -129,7 +129,7 @@ fn view_sections_pane<'a>(
         .align_y(Vertical::Center);
 
     let owner_clean = pl.owner_name.trim();
-    if !owner_clean.is_empty() {
+    if state.gui_cfg.show_playlist_owner && !owner_clean.is_empty() {
         let mut owner_row = Row::new().spacing(6).align_y(Vertical::Center);
         if let Some(av) = &pl.avatar_handle {
             owner_row = owner_row.push(
@@ -1498,7 +1498,10 @@ fn view_compact_track_row<'a>(
     } else {
         entry.sec_name.to_string()
     };
-    let status_item = view_status_pill(state, p, pl, t);
+    let status_item = state
+        .gui_cfg
+        .show_status_circles
+        .then(|| view_status_pill(state, p, pl, t));
     let sec_folder_btn = button(
         container(super::tint_svg(&state.icons.folder, 11.0, p.muted))
             .width(22)
@@ -1606,10 +1609,13 @@ fn view_compact_track_row<'a>(
     });
 
     if is_moving || is_dragging {
-        let full_row = row![row_card, sec_folder_btn, status_item]
+        let mut full_row = row![row_card, sec_folder_btn]
             .height(40)
             .spacing(6)
             .align_y(Vertical::Center);
+        if let Some(el) = status_item {
+            full_row = full_row.push(el);
+        }
         let row_content: Element<'_, Message> = if let Some(el) = reason_el {
             column![full_row, el].spacing(2).into()
         } else {
@@ -1650,10 +1656,13 @@ fn view_compact_track_row<'a>(
         .on_enter(Message::GridCardEnter(t.id.clone()))
         .on_exit(Message::GridCardExit(t.id.clone()));
 
-    let row_el = row![clickable_card, sec_folder_btn, status_item]
+    let mut row_el = row![clickable_card, sec_folder_btn]
         .height(40)
         .spacing(6)
         .align_y(Vertical::Center);
+    if let Some(el) = status_item {
+        row_el = row_el.push(el);
+    }
 
     if let Some(el) = reason_el {
         column![row_el, el].spacing(2).width(Length::Fill).into()
@@ -1917,7 +1926,10 @@ fn view_grid_track_card<'a>(
     } else {
         entry.sec_name.to_string()
     };
-    let status_item = view_status_pill(state, p, pl, t);
+    let status_item = state
+        .gui_cfg
+        .show_status_circles
+        .then(|| view_status_pill(state, p, pl, t));
     let sec_folder_btn = button(
         container(super::tint_svg(&state.icons.folder, 11.0, p.muted))
             .width(22)
@@ -1941,10 +1953,13 @@ fn view_grid_track_card<'a>(
     )
     .width(Length::Fill);
 
-    let footer_row = row![left_footer, status_item]
+    let mut footer_row = row![left_footer]
         .height(22)
         .spacing(6)
         .align_y(Vertical::Center);
+    if let Some(el) = status_item {
+        footer_row = footer_row.push(el);
+    }
 
     let full_card = container(column![card_body, footer_row].spacing(2))
         .width(Length::FillPortion(1))
