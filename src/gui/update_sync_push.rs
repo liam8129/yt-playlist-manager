@@ -223,6 +223,16 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                 sync_raw_editor_if_visible(state);
             }
             let shown = chosen.display().to_string();
+            let pl_name = state
+                .cfg
+                .playlists
+                .get(pl_idx)
+                .map(|p| p.name.as_str())
+                .unwrap_or("playlist");
+            crate::cache::append_history(
+                &state.home,
+                format!("Updated .md location for '{pl_name}' to {shown}"),
+            );
             Task::batch([
                 push_highlight(state, format!("Updated .md file location: {shown}")),
                 spawn_cached_thumbs_decode(state),

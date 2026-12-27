@@ -1,0 +1,460 @@
+//! Shared command execution used by the CLI, `ypm console`, and the GUI console.
+
+use crate::cache;
+use crate::cli::{self, Command, InstallTarget, MigrateTarget};
+use crate::config::{self, Config};
+use crate::daemon;
+use crate::markdown;
+use crate::push;
+use crate::sync;
+use crate::tools;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+
+/// Runs a parsed command and returns output lines (`interactive_stdin` enables y/N prompts).
+pub fn run(
+    home: &Path,
+    cfg: &mut Config,
+    command: Command,
+    interactive_stdin: bool,
+    color: bool,
+) -> Result<Vec<String>, String> {
+    match command {
+        Command::Help(topic) => {
+            let text = cli::format_help(topic.as_deref(), color);
+            Ok(text.lines().map(str::to_string).collect())
+        }
+        Command::Check => Ok(tools::format_report(home, cfg)),
+        Command::Open { target } => {
+            let dir = match target.as_deref() {
+                Some("downloads") => config::resolve_path(home, &cfg.downloads_dir),
+                Some("playlists") => config::resolve_path(home, &cfg.playlists_dir),
+                _ => home.to_path_buf(),
+            };
+            tools::reveal_in_explorer(&dir);
+            Ok(vec![format!("Opened {}", dir.display())])
+        }
+        Command::Clear => Ok(Vec::new()),
+        Command::Exit => Ok(Vec::new()),
+        Command::Reload => Ok(vec![
+            "Reload applies inside the GUI (CLI reads config.toml fresh on each command)."
+                .to_string(),
+        ]),
+        Command::Gui => Err("Launch the GUI directly with `ypm gui`.".to_string()),
+        Command::Console { .. } => Err("Launch the console directly with `ypm console`.".to_string()),
+        Command::Daemon => {
+            if std::env::var_os("YPM_DAEMON_DETACHED").is_some() {
+                daemon::run(home, false)?;
+                Ok(Vec::new())
+            } else {
+                Ok(vec![daemon::spawn_detached(home)?])
+            }
+        }
+        Command::Pause => {
+            if daemon::is_paused(home) {
+                return Ok(vec!["Daemon is already paused.".to_string()]);
+            }
+            daemon::set_paused(home, true)?;
+            Ok(vec!["Daemon paused.".to_string()])
+        }
+        Command::Resume => {
+            if !daemon::is_paused(home) {
+                return Ok(vec!["Daemon is already running.".to_string()]);
+            }
+            daemon::set_paused(home, false)?;
+            let _ = daemon::trigger_sync(home);
+            Ok(vec!["Daemon resumed.".to_string()])
+        }
+        Command::Stop => {
+            if daemon::stop(home)? {
+                Ok(vec!["Daemon stopped.".to_string()])
+            } else {
+                Ok(vec!["Daemon is not running.".to_string()])
+            }
+        }
+        Command::Status => Ok(vec![match daemon::status(home) {
+            Some(st) if st.paused => format!(
+                "Daemon is paused (pid {}). Log: {}",
+                st.pid,
+                daemon::log_file_path(home).display()
+            ),
+            Some(st) => format!(
+                "Daemon is running (pid {}). Log: {}",
+                st.pid,
+                daemon::log_file_path(home).display()
+            ),
+            None => "Daemon is not running.".to_string(),
+        }]),
+        Command::List => Ok(format_playlist_list(home, cfg, color)),
+        Command::Install {
+            target,
+            force_local,
+        } => {
+            let (tx, rx) = mpsc::channel::<String>();
+            let collector = std::thread::spawn(move || rx.into_iter().collect::<Vec<String>>());
+            let res = match target {
+                InstallTarget::All => {
+                    let req_msg = tools::install_required_tools(home, cfg, Some(&tx), force_local)?;
+                    let js_msg = tools::install_js_runtime(home, Some(&tx), force_local)?;
+                    let fx_msg = match tools::find_firefox() {
+                        Some(p) => format!("Firefox already installed ({})", p.display()),
+                        None => "Firefox not found (optional; run `ypm install firefox` to install)."
+                            .to_string(),
+                    };
+                    Ok(format!("{req_msg}\n{js_msg}\n{fx_msg}"))
+                }
+                InstallTarget::Required => {
+                    tools::install_required_tools(home, cfg, Some(&tx), force_local)
+                }
+                InstallTarget::Js => tools::install_js_runtime(home, Some(&tx), force_local),
+                InstallTarget::Firefox => tools::install_firefox(),
+            };
+            drop(tx);
+            let mut lines = collector.join().unwrap_or_default();
+            let final_msg = res?;
+            lines.extend(final_msg.lines().map(str::to_string));
+            Ok(lines)
+        }
+        Command::Connect { url, source } => {
+            let cleaned = url.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+            let path = PathBuf::from(cleaned);
+            let mut out = Vec::new();
+            let pl = if sync::looks_like_local_md_input(cleaned) && path.is_file() {
+                let (mut pl, msg) = sync::register_existing_md(home, cfg, &path)?;
+                out.push(msg);
+                if let Some(mode) = source
+                    && let Some(entry) = cfg.playlists.iter_mut().find(|p| p.name == pl.name)
+                {
+                    entry.source_of_truth = mode;
+                    pl.source_of_truth = mode;
+                    config::save(home, cfg)?;
+                }
+                pl
+            } else {
+                let (mut pl, msg) = sync::connect_url_only(home, cfg, &url, None, None)?;
+                if !interactive_stdin {
+                    out.push(msg);
+                }
+                if let Some(mode) = source
+                    && let Some(entry) = cfg.playlists.iter_mut().find(|p| p.name == pl.name)
+                {
+                    entry.source_of_truth = mode;
+                    pl.source_of_truth = mode;
+                    config::save(home, cfg)?;
+                }
+                pl
+            };
+            if daemon::status(home).is_some_and(|st| !st.paused) {
+                let _ = daemon::trigger_sync(home);
+                out.push(format!("Triggered background daemon to sync '{}'.", pl.name));
+            } else {
+                out.push(format!(
+                    "Connected '{}'. Run `ypm sync` (or `ypm daemon`) to download tracks.",
+                    pl.name
+                ));
+            }
+            Ok(out)
+        }
+        Command::Sync { target, wait } => {
+            let _ = sync::discover_folder_playlists(home, cfg);
+            if std::env::var_os("YPM_SYNC_DETACHED").is_some() {
+                println!("Sync started (pid {})", std::process::id());
+                sync::sync_all(home, cfg, target.as_deref())?;
+                return Ok(Vec::new());
+            }
+            if cfg.playlists.is_empty() {
+                return Err("No playlists configured yet. Run `ypm connect <url>` first.".to_string());
+            }
+            if let Some(name) = target.as_deref()
+                && config::find_playlist(cfg, name).is_none()
+            {
+                return Err(format!("No playlist matching '{name}' found in config.toml."));
+            }
+            if let Some(pid) = sync::active_sync_pid(home) {
+                return Err(format!(
+                    "Another sync is already running (pid {pid}). Wait for it to finish."
+                ));
+            }
+            if wait {
+                let lines = sync::sync_all(home, cfg, target.as_deref())?;
+                return Ok(if interactive_stdin { Vec::new() } else { lines });
+            }
+            if target.is_none() && daemon::status(home).is_some_and(|st| !st.paused) {
+                let _ = daemon::trigger_sync(home);
+                Ok(vec![
+                    "Sync triggered on background daemon. Run `ypm console` to follow progress."
+                        .to_string(),
+                ])
+            } else {
+                let pid = daemon::spawn_detached_sync(home, target.as_deref())?;
+                Ok(vec![format!(
+                    "Sync started in background (pid {pid}). Run `ypm console` to follow progress."
+                )])
+            }
+        }
+        Command::Push {
+            target,
+            dry_run,
+            yes,
+        } => {
+            let _ = sync::discover_folder_playlists(home, cfg);
+            if interactive_stdin {
+                push::run(home, cfg, &target, dry_run, yes)?;
+                return Ok(Vec::new());
+            }
+            if dry_run {
+                let plan = push::preview(home, cfg, &target)?;
+                return Ok(vec![
+                    format!(
+                        "Fetched {} remote item(s) (local .md has {} active track(s)).",
+                        plan.remote_count, plan.local_count
+                    ),
+                    format!(
+                        "Planned: -{} delete, +{} add, {} reorder move(s).",
+                        plan.to_delete.len(),
+                        plan.to_add.len(),
+                        plan.reorder_moves
+                    ),
+                    "Dry run complete. No remote changes made.".to_string(),
+                ]);
+            }
+            if !yes {
+                return Err(
+                    "Pass --dry-run or --yes when running `push` inside console.".to_string(),
+                );
+            }
+            let summary = push::execute_with_logs(home, cfg, &target, None)?;
+            Ok(vec![format!(
+                "Push complete: deleted {}, added {}, reordered {}.",
+                summary.deleted, summary.added, summary.moves
+            )])
+        }
+        Command::Delete {
+            target,
+            delete_md: delete_ext_flag,
+            yes,
+        } => {
+            let idx = find_playlist_idx(cfg, &target)?;
+            let name = cfg.playlists[idx].name.clone();
+            let md_path = config::resolve_playlist_md_path(home, cfg, &cfg.playlists[idx]);
+            let is_external = sync::is_external_md(home, cfg, &md_path);
+            let delete_md = !is_external || delete_ext_flag;
+            if !yes {
+                if !interactive_stdin {
+                    return Err("Pass --yes when running `delete` inside console.".to_string());
+                }
+                print!("Delete '{name}' and its cached/downloaded data");
+                if delete_md {
+                    print!(" (including .md file)");
+                } else {
+                    print!(" (keeping external .md file)");
+                }
+                print!("? [y/N]: ");
+                io::stdout()
+                    .flush()
+                    .map_err(|e| format!("stdout error: {e}"))?;
+                let mut answer = String::new();
+                io::stdin()
+                    .read_line(&mut answer)
+                    .map_err(|e| format!("stdin error: {e}"))?;
+                if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+                    return Ok(vec!["Cancelled.".to_string()]);
+                }
+            }
+            Ok(vec![sync::delete_playlist_data(home, cfg, idx, delete_md)?])
+        }
+        Command::Migrate { target, path } => match target {
+            MigrateTarget::Downloads => Ok(vec![sync::migrate_global_dir(
+                home,
+                cfg,
+                sync::MigrateKind::Downloads,
+                PathBuf::from(path),
+                true,
+            )?]),
+            MigrateTarget::Playlists => Ok(vec![sync::migrate_global_dir(
+                home,
+                cfg,
+                sync::MigrateKind::Playlists,
+                PathBuf::from(path),
+                true,
+            )?]),
+            MigrateTarget::Playlist(name) => {
+                let idx = find_playlist_idx(cfg, &name)?;
+                let new_dir = if path.eq_ignore_ascii_case("reset") {
+                    PathBuf::new()
+                } else {
+                    let chosen = PathBuf::from(&path);
+                    let folder_name = config::sanitize_name(&cfg.playlists[idx].name);
+                    let already_named = chosen
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.eq_ignore_ascii_case(&folder_name));
+                    if already_named {
+                        chosen
+                    } else {
+                        chosen.join(folder_name)
+                    }
+                };
+                Ok(vec![sync::migrate_global_dir(
+                    home,
+                    cfg,
+                    sync::MigrateKind::PlaylistDownloads(idx),
+                    new_dir,
+                    true,
+                )?])
+            }
+        },
+        Command::Dev { sub, param } => match sub.as_deref() {
+            Some("refresh-images") => {
+                let _ = sync::discover_folder_playlists(home, cfg);
+                let targets: Vec<config::PlaylistConfig> = match param.as_deref() {
+                    Some(name) if !name.trim().is_empty() => {
+                        let pl = config::find_playlist(cfg, name)
+                            .ok_or_else(|| format!("Playlist '{name}' not found."))?;
+                        vec![pl.clone()]
+                    }
+                    _ => cfg.playlists.clone(),
+                };
+                if targets.is_empty() {
+                    return Ok(vec!["No playlists configured.".to_string()]);
+                }
+                let thumbs_dir = home.join("cache").join("thumbs");
+                let mut out = Vec::new();
+                for pl in &targets {
+                    let md_path = config::resolve_playlist_md_path(home, cfg, pl);
+                    let mut removed_thumbs = 0usize;
+                    if let Ok(raw) = std::fs::read_to_string(&md_path) {
+                        let doc = markdown::parse(&raw, &pl.name, &pl.url);
+                        for t in doc.all_tracks() {
+                            let path = thumbs_dir.join(format!("{}.jpg", config::sanitize_name(&t.id)));
+                            if std::fs::remove_file(&path).is_ok() {
+                                removed_thumbs += 1;
+                            }
+                        }
+                    }
+                    match sync::refresh_playlist_images(home, cfg, pl) {
+                        Ok(()) => out.push(format!(
+                            "Refreshed images for '{}' (cleared {removed_thumbs} cached thumbnail(s)).",
+                            pl.name
+                        )),
+                        Err(err) => out.push(format!("error ({}): {err}", pl.name)),
+                    }
+                }
+                Ok(out)
+            }
+            Some("sandbox" | "innertube") => {
+                Err("This /dev subcommand is only available in the GUI console.".to_string())
+            }
+            _ => Ok(dev_help_lines()),
+        },
+    }
+}
+
+pub fn dev_help_lines() -> Vec<String> {
+    vec![
+        "/dev refresh-images [playlist] - refresh covers, avatars, and track thumbnails".to_string(),
+        "/dev sandbox [reset]           - toggle test user (GUI only)".to_string(),
+        "/dev innertube                 - toggle fake Push failure (GUI only)".to_string(),
+    ]
+}
+
+fn format_playlist_list(home: &Path, cfg: &mut Config, color: bool) -> Vec<String> {
+    let _ = sync::discover_folder_playlists(home, cfg);
+    if cfg.playlists.is_empty() {
+        return vec!["No playlists configured.".to_string()];
+    }
+    let paint = |text: &str, code: &str| {
+        if color {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
+    };
+    let manifest = cache::load_manifest(home);
+    let downloads_root = config::resolve_path(home, &cfg.downloads_dir);
+    let mut lines = vec![String::new()];
+    for (i, pl) in cfg.playlists.iter().enumerate() {
+        if i > 0 {
+            lines.push(String::new());
+        }
+        let md = config::resolve_playlist_md_path(home, cfg, pl);
+        let dl = config::resolve_playlist_downloads_dir(home, cfg, pl);
+        let tc = cache::load_track_cache(home, &pl.name);
+        let doc = std::fs::read_to_string(&md)
+            .ok()
+            .map(|raw| markdown::parse(&raw, &pl.name, &pl.url));
+        let tracks = doc.as_ref().map(|d| d.all_tracks()).unwrap_or_default();
+        let total = tracks.len();
+        let sec_count = doc.as_ref().map(|d| d.sections.len()).unwrap_or(0);
+        let sec_word = if sec_count == 1 { "section" } else { "sections" };
+        let track_word = if total == 1 { "track" } else { "tracks" };
+        let badge = format!("[{}]", pl.source_of_truth.label());
+        let counts = format!("· {total} {track_word} · {sec_count} {sec_word}");
+        lines.push(format!("{}  {badge} {counts}", paint(&pl.name, "1")));
+        if let Some(d) = &doc {
+            let archived_ids: std::collections::HashSet<&str> = tc
+                .tracks
+                .iter()
+                .filter(|t| t.archived)
+                .map(|t| t.id.as_str())
+                .collect();
+            let unavail_ids: std::collections::HashSet<&str> = tc
+                .tracks
+                .iter()
+                .filter(|t| t.unavailable)
+                .map(|t| t.id.as_str())
+                .collect();
+            let (mut downloaded, mut unavailable, mut pending, mut archived) =
+                (0usize, 0usize, 0usize, 0usize);
+            for t in tracks {
+                let is_dl = manifest
+                    .tracks
+                    .get(&t.id)
+                    .is_some_and(|rel| downloads_root.join(rel).is_file());
+                let is_unavail = archived_ids.contains(t.id.as_str())
+                    || unavail_ids.contains(t.id.as_str())
+                    || sync::is_unavailable_title(&t.title)
+                    || manifest
+                        .failed
+                        .get(&t.id)
+                        .is_some_and(|err| sync::is_unavailable_error(err));
+                if is_dl && is_unavail {
+                    archived += 1;
+                } else if is_dl {
+                    downloaded += 1;
+                } else if is_unavail {
+                    unavailable += 1;
+                } else {
+                    pending += 1;
+                }
+            }
+            lines.push(format!(
+                "  {}    Downloaded[{downloaded}], Unavailable[{unavailable}], Pending[{pending}], Archived[{archived}]",
+                paint("status:", "1"),
+            ));
+            if !d.sections.is_empty() {
+                let secs: Vec<String> = d
+                    .sections
+                    .iter()
+                    .map(|s| format!("{}[{}]", s.title, s.tracks.len()))
+                    .collect();
+                lines.push(format!("  {}  {}", paint("sections:", "1"), secs.join(", ")));
+            }
+        }
+        lines.push(format!("  {}        {}", paint("md:", "1"), md.display()));
+        lines.push(format!("  {} {}", paint("downloads:", "1"), dl.display()));
+    }
+    lines.push(String::new());
+    lines
+}
+
+fn find_playlist_idx(cfg: &Config, target: &str) -> Result<usize, String> {
+    let found = config::find_playlist(cfg, target)
+        .ok_or_else(|| format!("Playlist '{target}' not found in config.toml."))?;
+    let name = found.name.clone();
+    cfg.playlists
+        .iter()
+        .position(|p| p.name == name)
+        .ok_or_else(|| format!("Playlist '{target}' not found in config.toml."))
+}

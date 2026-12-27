@@ -65,7 +65,3 @@ pub const ADD_PLAYLIST_VISIBILITY_TIP: &str =
     "Use Public or Unlisted playlists. Private playlists require signing into the owning account in Firefox.";
 pub const ADD_PLAYLIST_DROP_IDLE: &str = "Drag & drop a .md file here, or click to browse files";
 pub const ADD_PLAYLIST_DROP_ACTIVE: &str = "Drop .md playlist file to load";
-
-// Console help
-pub const CONSOLE_HELP: &str =
-    "Commands: help, check, sync, reload, update, pause, resume, clear, open [data|downloads|playlists]";

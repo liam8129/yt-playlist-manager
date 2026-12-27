@@ -1,8 +1,10 @@
-//! CLI entry point and command router.
+//! Thin binary entry point that routes CLI commands to `commands`, `console_cli`, or `gui`.
 
 mod cache;
 mod cli;
+mod commands;
 mod config;
+mod console_cli;
 mod daemon;
 mod gui;
 mod markdown;
@@ -11,6 +13,8 @@ mod sync;
 mod tools;
 
 use cli::Command;
+use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process;
 
 fn main() {
@@ -22,8 +26,8 @@ fn main() {
         }
     };
 
-    if command == Command::Help {
-        cli::print_help();
+    if let Command::Help(topic) = command {
+        cli::print_help(topic.as_deref());
         return;
     }
 
@@ -36,27 +40,21 @@ fn main() {
         }
     };
 
-    let result: Result<(), String> = match command {
-        Command::Check => {
-            tools::print_report(&home, &cfg);
+    let result = match command {
+        Command::Gui => gui::run(&home, &mut cfg),
+        Command::Console { log_path } => console_cli::run(&home, log_path.map(PathBuf::from)),
+        Command::Clear => {
+            let mut out = io::stdout();
+            let _ = write!(out, "\x1b[2J\x1b[3J\x1b[H");
+            let _ = out.flush();
             Ok(())
         }
-        Command::Connect { url } => sync::connect(&home, &mut cfg, &url).map(|_| ()),
-        Command::Sync { target } => {
-            let _ = sync::discover_folder_playlists(&home, &mut cfg);
-            sync::sync_all(&home, &cfg, target.as_deref()).map(|_| ())
-        }
-        Command::Daemon => daemon::run(&home),
-        Command::Push {
-            target,
-            dry_run,
-            yes,
-        } => {
-            let _ = sync::discover_folder_playlists(&home, &mut cfg);
-            push::run(&home, &cfg, &target, dry_run, yes)
-        }
-        Command::Gui => gui::run(&home, &cfg),
-        Command::Help => Ok(()),
+        Command::Exit => Ok(()),
+        other => commands::run(&home, &mut cfg, other, true, cli::use_color()).map(|lines| {
+            for line in lines {
+                println!("{line}");
+            }
+        }),
     };
 
     if let Err(err) = result {

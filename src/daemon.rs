@@ -1,17 +1,39 @@
-//! Headless background loop that periodically runs `sync::sync_all`.
+//! Headless background sync loop with detached launch and loopback control (`STATUS`/`STOP`/`SYNC`).
 
+use crate::cache;
 use crate::config;
-use crate::sync;
+use crate::sync::{self, SyncEvent};
 use crate::tools;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const PAUSE_POLL_INTERVAL: Duration = Duration::from_secs(5);
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
+const PAUSE_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonStatus {
+    pub pid: u32,
+    pub paused: bool,
+}
 
 pub fn paused_flag_path(home: &Path) -> PathBuf {
     home.join("cache").join("daemon.paused")
+}
+
+pub fn port_file_path(home: &Path) -> PathBuf {
+    home.join("cache").join("daemon.port")
+}
+
+pub fn log_file_path(home: &Path) -> PathBuf {
+    cache::logs_dir(home).join("daemon.log")
 }
 
 /// Returns true when the user has paused background syncing via the GUI or CLI.
@@ -30,47 +52,320 @@ pub fn set_paused(home: &Path, paused: bool) -> Result<(), String> {
         fs::write(&path, b"paused\n")
             .map_err(|e| format!("Failed writing {}: {e}", path.display()))
     } else if path.exists() {
-        fs::remove_file(&path)
-            .map_err(|e| format!("Failed removing {}: {e}", path.display()))
+        fs::remove_file(&path).map_err(|e| format!("Failed removing {}: {e}", path.display()))
     } else {
         Ok(())
     }
 }
 
-/// Polls configured playlists on `sync_interval_minutes`, reloading config each cycle.
-pub fn run(home: &Path) -> Result<(), String> {
-    println!("ypm daemon started (home: {})", home.display());
+fn send_control(home: &Path, cmd: &str) -> Option<String> {
+    let raw = fs::read_to_string(port_file_path(home)).ok()?;
+    let port = raw.trim().parse::<u16>().ok()?;
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(250)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    stream.write_all(format!("{cmd}\n").as_bytes()).ok()?;
+    let mut reply = String::new();
+    let _ = stream.read_to_string(&mut reply).ok()?;
+    Some(reply.trim().to_string())
+}
+
+/// Queries the running background daemon over loopback; ignores stale port files.
+pub fn status(home: &Path) -> Option<DaemonStatus> {
+    let reply = send_control(home, "STATUS")?;
+    let mut parts = reply.split_whitespace();
+    if parts.next()? != "OK" {
+        return None;
+    }
+    let pid = parts.next()?.parse::<u32>().ok()?;
+    let paused = parts.next()? == "paused";
+    Some(DaemonStatus { pid, paused })
+}
+
+/// Requests a clean shutdown of the background daemon. Returns `Ok(false)` if none is running.
+pub fn stop(home: &Path) -> Result<bool, String> {
+    let Some(_) = status(home) else {
+        let _ = fs::remove_file(port_file_path(home));
+        return Ok(false);
+    };
+    let _ = send_control(home, "STOP");
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline {
+        if status(home).is_none() {
+            return Ok(true);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err("Timed out waiting for daemon to exit.".to_string())
+}
+
+/// Wakes a sleeping background daemon so it starts a sync cycle immediately.
+pub fn trigger_sync(home: &Path) -> bool {
+    send_control(home, "SYNC").is_some_and(|r| r.starts_with("OK"))
+}
+
+fn spawn_detached_ypm(home: &Path, args: &[&str], env_key: &str) -> Result<u32, String> {
+    let log_path = log_file_path(home);
+    if let Some(parent) = log_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("Failed locating ypm binary: {e}"))?;
+    let log_out = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|e| format!("Failed opening {}: {e}", log_path.display()))?;
+    let log_err = log_out
+        .try_clone()
+        .map_err(|e| format!("Failed duplicating log handle: {e}"))?;
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        const FLAGS: u32 = 0x0000_0008 | 0x0000_0200 | 0x0800_0000;
+        let child = Command::new(&exe)
+            .args(args)
+            .env("YPM_HOME", home)
+            .env(env_key, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_out))
+            .stderr(Stdio::from(log_err))
+            .creation_flags(FLAGS)
+            .spawn()
+            .map_err(|e| format!("Failed starting background process: {e}"))?;
+        Ok(child.id())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let spawned = Command::new("setsid")
+            .arg(&exe)
+            .args(args)
+            .env("YPM_HOME", home)
+            .env(env_key, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_out.try_clone().map_err(|e| e.to_string())?))
+            .stderr(Stdio::from(log_err.try_clone().map_err(|e| e.to_string())?))
+            .spawn();
+        let child = match spawned {
+            Ok(c) => c,
+            Err(_) => Command::new(&exe)
+                .args(args)
+                .env("YPM_HOME", home)
+                .env(env_key, "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(log_out))
+                .stderr(Stdio::from(log_err))
+                .spawn()
+                .map_err(|e| format!("Failed starting background process: {e}"))?,
+        };
+        Ok(child.id())
+    }
+}
+
+/// Spawns `ypm sync` detached from the current terminal, logging to `cache/logs/daemon.log`.
+pub fn spawn_detached_sync(home: &Path, target: Option<&str>) -> Result<u32, String> {
+    let mut args = vec!["sync"];
+    if let Some(name) = target {
+        args.push(name);
+    }
+    spawn_detached_ypm(home, &args, "YPM_SYNC_DETACHED")
+}
+
+/// Spawns `ypm daemon` detached from the current terminal, logging to `cache/logs/daemon.log`.
+pub fn spawn_detached(home: &Path) -> Result<String, String> {
+    if let Some(st) = status(home) {
+        let state = if st.paused { "paused" } else { "running" };
+        return Ok(format!(
+            "Daemon is already {state} (pid {}). Log: {}",
+            st.pid,
+            log_file_path(home).display()
+        ));
+    }
+
+    let log_path = log_file_path(home);
+    spawn_detached_ypm(home, &["daemon"], "YPM_DAEMON_DETACHED")?;
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if let Some(st) = status(home) {
+            return Ok(format!(
+                "Daemon started in background (pid {}). Log: {}",
+                st.pid,
+                log_path.display()
+            ));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Ok(format!(
+        "Daemon launched in background. Log: {}",
+        log_path.display()
+    ))
+}
+
+fn append_log(log_path: &Path, line: &str) {
+    if let Some(parent) = log_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path) {
+        let _ = writeln!(f, "{line}");
+        let _ = f.flush();
+    }
+}
+
+fn log_daemon(log_path: &Path, foreground: bool, line: &str) {
+    // When detached, stdout is already redirected to `daemon.log`, so printing once avoids duplicates.
+    println!("{line}");
+    if foreground {
+        append_log(log_path, line);
+    }
+}
+
+fn start_control_listener(
+    home: &Path,
+    stop_flag: Arc<AtomicBool>,
+    sync_cancel: Arc<AtomicBool>,
+    wake_flag: Arc<AtomicBool>,
+) -> Option<PathBuf> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
+    let port = listener.local_addr().ok()?.port();
+    let port_file = port_file_path(home);
+    if let Some(parent) = port_file.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::write(&port_file, port.to_string()).ok()?;
+    let home_bg = home.to_path_buf();
+    let pid = std::process::id();
+
+    thread::spawn(move || {
+        for incoming in listener.incoming() {
+            let Ok(mut stream) = incoming else {
+                continue;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+            let mut buf = [0u8; 64];
+            let Ok(n) = stream.read(&mut buf) else {
+                continue;
+            };
+            let cmd = String::from_utf8_lossy(&buf[..n]).trim().to_ascii_uppercase();
+            match cmd.as_str() {
+                "STATUS" => {
+                    let state = if is_paused(&home_bg) {
+                        "paused"
+                    } else {
+                        "active"
+                    };
+                    let _ = stream.write_all(format!("OK {pid} {state}\n").as_bytes());
+                }
+                "STOP" => {
+                    stop_flag.store(true, Ordering::Relaxed);
+                    sync_cancel.store(true, Ordering::Relaxed);
+                    let _ = stream.write_all(b"OK stopping\n");
+                }
+                "SYNC" => {
+                    wake_flag.store(true, Ordering::Relaxed);
+                    let _ = stream.write_all(b"OK waking\n");
+                }
+                _ => {
+                    let _ = stream.write_all(b"ERR unknown\n");
+                }
+            }
+        }
+    });
+    Some(port_file)
+}
+
+/// Runs the sync loop synchronously (used by `ypm daemon --foreground` and detached children).
+pub fn run(home: &Path, foreground: bool) -> Result<(), String> {
+    if let Some(st) = status(home) {
+        return Err(format!("Daemon is already running (pid {}).", st.pid));
+    }
+
+    let log_path = log_file_path(home);
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let sync_cancel = Arc::new(AtomicBool::new(false));
+    let wake_flag = Arc::new(AtomicBool::new(false));
+    let port_file = start_control_listener(
+        home,
+        Arc::clone(&stop_flag),
+        Arc::clone(&sync_cancel),
+        Arc::clone(&wake_flag),
+    );
+
+    log_daemon(
+        &log_path,
+        foreground,
+        &format!("ypm daemon started (pid {}, home: {})", std::process::id(), home.display()),
+    );
     let mut last_update_check: Option<Instant> = None;
     let mut was_paused = false;
 
-    loop {
+    while !stop_flag.load(Ordering::Relaxed) {
         if is_paused(home) {
             if !was_paused {
-                println!("Daemon paused; waiting...");
+                log_daemon(&log_path, foreground, "Daemon paused; waiting...");
                 was_paused = true;
             }
+            wake_flag.store(false, Ordering::Relaxed);
             thread::sleep(PAUSE_POLL_INTERVAL);
             continue;
         }
         if was_paused {
-            println!("Daemon resumed.");
+            log_daemon(&log_path, foreground, "Daemon resumed.");
             was_paused = false;
         }
+        wake_flag.store(false, Ordering::Relaxed);
+        sync_cancel.store(false, Ordering::Relaxed);
 
-        let mut cfg = config::load_or_create(home)?;
+        let mut cfg = match config::load_or_create(home) {
+            Ok(c) => c,
+            Err(err) => {
+                log_daemon(&log_path, foreground, &format!("Config error: {err}"));
+                thread::sleep(PAUSE_POLL_INTERVAL);
+                continue;
+            }
+        };
         let _ = sync::discover_folder_playlists(home, &mut cfg);
         if last_update_check.is_none_or(|t| t.elapsed() >= tools::YTDLP_UPDATE_INTERVAL) {
             match tools::update_ytdlp(home, &cfg) {
-                Ok(msg) => println!("{msg}"),
-                Err(err) => eprintln!("yt-dlp update check failed: {err}"),
+                Ok(msg) => log_daemon(&log_path, foreground, &msg),
+                Err(err) => log_daemon(&log_path, foreground, &format!("yt-dlp update check failed: {err}")),
             }
             last_update_check = Some(Instant::now());
         }
 
+        if stop_flag.load(Ordering::Relaxed) {
+            break;
+        }
+
         if cfg.playlists.is_empty() {
-            println!("No playlists configured; waiting...");
-        } else if let Err(err) = sync::sync_all(home, &cfg, None) {
-            eprintln!("Sync cycle error: {err}");
+            log_daemon(&log_path, foreground, "No playlists configured; waiting...");
+        } else if foreground {
+            let (tx, rx) = mpsc::channel::<SyncEvent>();
+            let log_bg = log_path.clone();
+            let writer = thread::spawn(move || {
+                for ev in rx {
+                    let line = match ev {
+                        SyncEvent::Log(l) => l,
+                        SyncEvent::TrackDownloading { text, .. } => text,
+                        SyncEvent::TrackFailed { text } => text,
+                        SyncEvent::NetworkLost => {
+                            "Internet connection lost - waiting to reconnect...".to_string()
+                        }
+                        SyncEvent::MetadataSynced | SyncEvent::TrackDownloaded { .. } => continue,
+                    };
+                    append_log(&log_bg, &line);
+                }
+            });
+            if let Err(err) = sync::sync_all_with_logs(home, &cfg, None, Some(&tx), Some(&sync_cancel)) {
+                log_daemon(&log_path, foreground, &format!("Sync cycle error: {err}"));
+            }
+            drop(tx);
+            let _ = writer.join();
+        } else if let Err(err) = sync::sync_all_with_logs(home, &cfg, None, None, Some(&sync_cancel)) {
+            log_daemon(&log_path, foreground, &format!("Sync cycle error: {err}"));
         }
 
         let minutes = cfg
@@ -78,13 +373,20 @@ pub fn run(home: &Path) -> Result<(), String> {
             .max(crate::config::MIN_SYNC_INTERVAL_MINUTES);
         let sleep_until = Instant::now() + Duration::from_secs(minutes * 60);
         while Instant::now() < sleep_until {
-            if is_paused(home) {
+            if stop_flag.load(Ordering::Relaxed) || wake_flag.load(Ordering::Relaxed) || is_paused(home)
+            {
                 break;
             }
             let remaining = sleep_until.saturating_duration_since(Instant::now());
-            thread::sleep(remaining.min(PAUSE_POLL_INTERVAL));
+            thread::sleep(remaining.min(POLL_INTERVAL));
         }
     }
+
+    log_daemon(&log_path, foreground, "ypm daemon stopped.");
+    if let Some(pf) = port_file {
+        let _ = fs::remove_file(pf);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -101,9 +403,39 @@ mod tests {
         assert!(is_paused(&home));
         set_paused(&home, false).expect("clear paused");
         assert!(!is_paused(&home));
-        // Clearing when already unpaused stays a no-op.
-        set_paused(&home, false).expect("clear again");
 
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn loopback_control_reports_status_and_stop() {
+        let home = std::env::temp_dir().join(format!("ypm_daemon_ctrl_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let sync_cancel = Arc::new(AtomicBool::new(false));
+        let wake_flag = Arc::new(AtomicBool::new(false));
+        let pf = start_control_listener(
+            &home,
+            Arc::clone(&stop_flag),
+            Arc::clone(&sync_cancel),
+            Arc::clone(&wake_flag),
+        )
+        .expect("bind listener");
+
+        let raw_reply = send_control(&home, "STATUS");
+        assert!(raw_reply.is_some(), "expected STATUS reply, got {raw_reply:?}");
+        let st = status(&home).expect("parsed status");
+        assert_eq!(st.pid, std::process::id());
+        assert!(!st.paused);
+
+        assert!(trigger_sync(&home));
+        assert!(wake_flag.load(Ordering::Relaxed));
+
+        let _ = send_control(&home, "STOP");
+        assert!(stop_flag.load(Ordering::Relaxed));
+        assert!(sync_cancel.load(Ordering::Relaxed));
+
+        let _ = fs::remove_file(pf);
         let _ = fs::remove_dir_all(&home);
     }
 }

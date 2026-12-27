@@ -31,6 +31,8 @@ struct ConsoleViewState<P: text::Paragraph> {
     last_width: f32,
     last_size: f32,
     last_line_h: f32,
+    last_text_color: Color,
+    last_muted_color: Color,
     selection: Option<(LogPos, LogPos)>,
     dragging: bool,
     content_h: f32,
@@ -44,6 +46,8 @@ impl<P: text::Paragraph> Default for ConsoleViewState<P> {
             last_width: -1.0,
             last_size: 0.0,
             last_line_h: 0.0,
+            last_text_color: Color::TRANSPARENT,
+            last_muted_color: Color::TRANSPARENT,
             selection: None,
             dragging: false,
             content_h: 0.0,
@@ -124,8 +128,10 @@ where
         let width_changed = (state.last_width - inner_w).abs() > 0.5;
         let metrics_changed = (state.last_size - self.text_size).abs() > 0.01
             || (state.last_line_h - self.line_height).abs() > 0.01;
+        let colors_changed = state.last_text_color != self.palette.text
+            || state.last_muted_color != self.palette.muted;
 
-        if state.last_rev != self.rev || width_changed || metrics_changed {
+        if state.last_rev != self.rev || width_changed || metrics_changed || colors_changed {
             // Clear selection when log buffer contents change so indices stay valid.
             if state.last_rev != self.rev {
                 state.selection = None;
@@ -134,22 +140,43 @@ where
             state.lines.clear();
             let mut y = 0.0;
             for entry in self.logs {
+                let base_color = style::log_color(self.palette, entry.kind);
                 for raw_line in entry.text.split('\n') {
-                    let para = Renderer::Paragraph::with_text(Text {
-                        content: raw_line,
-                        bounds: Size::new(inner_w, f32::INFINITY),
-                        size: iced::Pixels(self.text_size),
-                        line_height: text::LineHeight::Absolute(iced::Pixels(self.line_height)),
-                        font: self.font,
-                        align_x: text::Alignment::Left,
-                        align_y: iced::alignment::Vertical::Top,
-                        shaping: text::Shaping::Advanced,
-                        wrapping: text::Wrapping::WordOrGlyph,
-                    });
+                    let (clean, spans) = parse_ansi_spans(
+                        raw_line,
+                        self.font,
+                        base_color,
+                        self.palette.text,
+                    );
+                    let para = if spans.is_empty() {
+                        Renderer::Paragraph::with_text(Text {
+                            content: &clean,
+                            bounds: Size::new(inner_w, f32::INFINITY),
+                            size: iced::Pixels(self.text_size),
+                            line_height: text::LineHeight::Absolute(iced::Pixels(self.line_height)),
+                            font: self.font,
+                            align_x: text::Alignment::Left,
+                            align_y: iced::alignment::Vertical::Top,
+                            shaping: text::Shaping::Advanced,
+                            wrapping: text::Wrapping::WordOrGlyph,
+                        })
+                    } else {
+                        Renderer::Paragraph::with_spans(Text {
+                            content: spans.as_slice(),
+                            bounds: Size::new(inner_w, f32::INFINITY),
+                            size: iced::Pixels(self.text_size),
+                            line_height: text::LineHeight::Absolute(iced::Pixels(self.line_height)),
+                            font: self.font,
+                            align_x: text::Alignment::Left,
+                            align_y: iced::alignment::Vertical::Top,
+                            shaping: text::Shaping::Advanced,
+                            wrapping: text::Wrapping::WordOrGlyph,
+                        })
+                    };
                     let h = para.min_height().max(self.line_height);
                     state.lines.push(CachedLogLine {
                         kind: entry.kind,
-                        text: raw_line.to_string(),
+                        text: clean,
                         para,
                         y,
                         height: h,
@@ -162,6 +189,8 @@ where
             state.last_width = inner_w;
             state.last_size = self.text_size;
             state.last_line_h = self.line_height;
+            state.last_text_color = self.palette.text;
+            state.last_muted_color = self.palette.muted;
         }
 
         let total_h = state.content_h + self.padding.y();
@@ -363,6 +392,70 @@ fn hit_log_pos<P: text::Paragraph>(lines: &[CachedLogLine<P>], pt: Point) -> Log
         None => line.text.len(),
     };
     LogPos { line: idx, byte }
+}
+
+/// Parses `\x1b[0m`, `\x1b[1m`, and `\x1b[1;4m` SGR codes into clean text + styled iced spans.
+fn parse_ansi_spans(
+    raw: &str,
+    base_font: Font,
+    base_color: Color,
+    bold_color: Color,
+) -> (String, Vec<text::Span<'static, (), Font>>) {
+    if !raw.contains('\x1b') {
+        return (raw.to_string(), Vec::new());
+    }
+    let mut clean = String::with_capacity(raw.len());
+    let mut spans = Vec::new();
+    let mut seg = String::new();
+    let mut bold = false;
+    let mut underline = false;
+    let bold_font = Font {
+        weight: iced::font::Weight::Bold,
+        ..base_font
+    };
+    let flush = |seg: &mut String, spans: &mut Vec<text::Span<'static, (), Font>>, bold: bool, underline: bool| {
+        if seg.is_empty() {
+            return;
+        }
+        let mut span = text::Span::new(std::mem::take(seg))
+            .color(if bold { bold_color } else { base_color })
+            .font(if bold { bold_font } else { base_font });
+        if underline {
+            span = span.underline(true);
+        }
+        spans.push(span);
+    };
+
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.as_str().starts_with('[') {
+            chars.next();
+            let mut code = String::new();
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+                code.push(c);
+            }
+            flush(&mut seg, &mut spans, bold, underline);
+            for part in code.split(';') {
+                match part {
+                    "" | "0" => {
+                        bold = false;
+                        underline = false;
+                    }
+                    "1" => bold = true,
+                    "4" => underline = true,
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        clean.push(ch);
+        seg.push(ch);
+    }
+    flush(&mut seg, &mut spans, bold, underline);
+    (clean, spans)
 }
 
 fn clamp_char_boundary(s: &str, mut byte: usize) -> usize {

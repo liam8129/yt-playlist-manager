@@ -1,11 +1,13 @@
-//! JSON cache persistence (`<home>/cache/manifest.json` and per-playlist metadata).
+//! JSON cache persistence (`manifest.json`, `metadata/*.json`) and `logs/history.log`.
 
 use crate::config::sanitize_name;
 use crate::markdown::RemoteTrack;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -222,7 +224,57 @@ pub fn upsert_remote_tracks(cache: &mut TrackCache, remote: &[RemoteTrack]) {
 
 pub fn track_cache_path(home: &Path, playlist_name: &str) -> PathBuf {
     home.join("cache")
+        .join("metadata")
         .join(format!("{}.json", sanitize_name(playlist_name)))
+}
+
+pub fn logs_dir(home: &Path) -> PathBuf {
+    home.join("cache").join("logs")
+}
+
+pub fn history_log_path(home: &Path) -> PathBuf {
+    logs_dir(home).join("history.log")
+}
+
+/// Appends a UTC-timestamped operation summary to `<home>/cache/logs/history.log`.
+pub fn append_history(home: &Path, line: impl AsRef<str>) {
+    let text = line.as_ref().trim();
+    if text.is_empty() {
+        return;
+    }
+    let path = history_log_path(home);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let stamp = format_utc_timestamp(epoch);
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{stamp}  {text}");
+    }
+}
+
+/// Formats Unix epoch seconds as `YYYY-MM-DD HH:MM:SSZ` using Howard Hinnant's civil date math.
+fn format_utc_timestamp(epoch_secs: u64) -> String {
+    let days = (epoch_secs / 86_400) as i64;
+    let rem = epoch_secs % 86_400;
+    let hour = rem / 3_600;
+    let min = (rem % 3_600) / 60;
+    let sec = rem % 60;
+
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{min:02}:{sec:02}Z")
 }
 
 fn write_pretty_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
@@ -336,5 +388,26 @@ mod tests {
         assert_eq!(entry.uploader, "Saved Artist");
         assert!(entry.unavailable);
         assert!(!entry.archived);
+    }
+
+    #[test]
+    fn stores_track_cache_in_metadata_dir_and_appends_history() {
+        let home = temp_home("history");
+        assert_eq!(
+            track_cache_path(&home, "Sample Mix"),
+            home.join("cache").join("metadata").join("Sample Mix.json")
+        );
+        assert_eq!(format_utc_timestamp(0), "1970-01-01 00:00:00Z");
+        assert_eq!(format_utc_timestamp(1_766_804_752), "2025-12-27 03:05:52Z");
+
+        append_history(&home, "First operation");
+        append_history(&home, "Second operation");
+        let raw = fs::read_to_string(history_log_path(&home)).expect("read history");
+        let lines: Vec<&str> = raw.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].ends_with("  First operation"));
+        assert!(lines[1].ends_with("  Second operation"));
+
+        let _ = fs::remove_dir_all(&home);
     }
 }

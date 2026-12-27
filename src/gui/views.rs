@@ -1465,7 +1465,7 @@ fn console_inner(
         row![
             text(">").size(13.0).font(state.console_font).color(p.text),
             text_input(
-                "Type a command (help, check, sync, update, pause, resume, clear)...",
+                "Type a command ('help' to print list of commands)",
                 &state.console_input,
             )
             .id(state.console_input_id.clone())

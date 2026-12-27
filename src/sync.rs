@@ -77,11 +77,6 @@ pub fn is_unavailable_error(err: &str) -> bool {
         || lower.contains("sign in if you've been granted access")
 }
 
-/// Links a remote playlist URL or valid existing `.md` file into `config.toml` and syncs it.
-pub fn connect(home: &Path, cfg: &mut Config, raw_input: &str) -> Result<Vec<String>, String> {
-    connect_with_logs(home, cfg, raw_input, None, None)
-}
-
 /// Validates an existing `.md` playlist file and returns `(playlist_name, canonical_url, config_md_file)`.
 pub fn validate_existing_md_file(
     home: &Path,
@@ -151,6 +146,16 @@ pub fn looks_like_local_md_input(trimmed: &str) -> bool {
         || (trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':')
 }
 
+/// Strips Windows `\\?\` verbatim prefix from canonicalized paths for cleaner display/config storage.
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(stripped)
+    } else {
+        path.to_path_buf()
+    }
+}
+
 /// Validates an existing `.md` file and registers (or updates) it in `config.toml` at its current path.
 pub fn register_existing_md(
     home: &Path,
@@ -160,8 +165,8 @@ pub fn register_existing_md(
     let (name, url, _) = validate_existing_md_file(home, cfg, md_path)?;
 
     let playlists_root = config::resolve_path(home, &cfg.playlists_dir);
-    let abs_src = fs::canonicalize(md_path).unwrap_or_else(|_| md_path.to_path_buf());
-    let abs_root = fs::canonicalize(&playlists_root).unwrap_or_else(|_| playlists_root.clone());
+    let abs_src = strip_verbatim_prefix(&fs::canonicalize(md_path).unwrap_or_else(|_| md_path.to_path_buf()));
+    let abs_root = strip_verbatim_prefix(&fs::canonicalize(&playlists_root).unwrap_or_else(|_| playlists_root.clone()));
 
     let md_file_setting = if abs_src.parent() == Some(abs_root.as_path()) {
         md_path
@@ -182,6 +187,7 @@ pub fn register_existing_md(
             cfg.playlists[idx].name,
             abs_src.display()
         );
+        cache::append_history(home, &msg);
         Ok((cfg.playlists[idx].clone(), msg))
     } else {
         let entry = PlaylistConfig {
@@ -195,6 +201,7 @@ pub fn register_existing_md(
         cfg.playlists.push(entry.clone());
         config::save(home, cfg)?;
         let msg = format!("Added '{}' from {}", entry.name, abs_src.display());
+        cache::append_history(home, &msg);
         Ok((entry, msg))
     }
 }
@@ -434,6 +441,48 @@ pub fn migrate_global_dir(
         ));
     }
 
+    let old_abs = match kind {
+        MigrateKind::Downloads => config::resolve_path(home, &cfg.downloads_dir),
+        MigrateKind::Playlists => config::resolve_path(home, &cfg.playlists_dir),
+        MigrateKind::PlaylistDownloads(pl_idx) => {
+            let Some(pl) = cfg.playlists.get(pl_idx) else {
+                return Err("Playlist no longer exists.".to_string());
+            };
+            config::resolve_playlist_downloads_dir(home, cfg, pl)
+        }
+    };
+    let old_canon = fs::canonicalize(&old_abs).unwrap_or_else(|_| old_abs.clone());
+    let new_canon = fs::canonicalize(&target_abs).unwrap_or_else(|_| target_abs.clone());
+    if old_canon == new_canon {
+        let already = match kind {
+            MigrateKind::Downloads => {
+                format!("Global downloads folder is already {}", target_abs.display())
+            }
+            MigrateKind::Playlists => {
+                format!("Global playlists .md folder is already {}", target_abs.display())
+            }
+            MigrateKind::PlaylistDownloads(pl_idx) => {
+                let pl_name = cfg
+                    .playlists
+                    .get(pl_idx)
+                    .map(|p| p.name.as_str())
+                    .unwrap_or("playlist");
+                if new_dir.as_os_str().is_empty() {
+                    format!(
+                        "Downloads folder for '{pl_name}' is already using the default ({}).",
+                        target_abs.display()
+                    )
+                } else {
+                    format!(
+                        "Downloads folder for '{pl_name}' is already {}",
+                        target_abs.display()
+                    )
+                }
+            }
+        };
+        return Ok(already);
+    }
+
     let items = if move_files {
         list_migratable_items(home, cfg, kind, &new_dir)
     } else {
@@ -497,24 +546,34 @@ pub fn migrate_global_dir(
     };
     config::save(home, cfg)?;
 
-    if !move_files {
-        Ok(format!(
+    let msg = if !move_files {
+        format!(
             "{subject} to {} (kept existing files in place).",
             target_abs.display()
-        ))
+        )
     } else if skipped.is_empty() {
-        Ok(format!(
+        format!(
             "{subject} to {} (moved {moved} item(s)).",
             target_abs.display()
-        ))
+        )
     } else {
-        Ok(format!(
+        format!(
             "{subject} to {} (moved {moved}, skipped {}: {}).",
             target_abs.display(),
             skipped.len(),
             skipped.join("; ")
-        ))
-    }
+        )
+    };
+    cache::append_history(home, &msg);
+    Ok(msg)
+}
+
+/// Returns true when `md_path` lives outside the configured global `playlists_dir`.
+pub fn is_external_md(home: &Path, cfg: &Config, md_path: &Path) -> bool {
+    let playlists_root = config::resolve_path(home, &cfg.playlists_dir);
+    let abs_md = strip_verbatim_prefix(&fs::canonicalize(md_path).unwrap_or_else(|_| md_path.to_path_buf()));
+    let abs_root = strip_verbatim_prefix(&fs::canonicalize(&playlists_root).unwrap_or_else(|_| playlists_root));
+    abs_md.parent() != Some(abs_root.as_path())
 }
 
 /// Removes a playlist from `config.toml` and deletes its downloads, cached metadata, artwork, unshared thumbnails, and optional `.md` file.
@@ -600,22 +659,30 @@ pub fn delete_playlist_data(
     });
     let _ = cache::save_manifest(home, &manifest);
 
+    let external = is_external_md(home, cfg, &md_path);
     if delete_md && md_path.is_file() {
         let _ = fs::remove_file(&md_path);
     }
     config::save(home, cfg)?;
 
-    if delete_md {
-        Ok(format!(
+    let msg = if delete_md {
+        format!(
             "Deleted '{}', downloads, cache, thumbnails, and .md file.",
             pl.name
-        ))
-    } else {
-        Ok(format!(
+        )
+    } else if external {
+        format!(
             "Deleted '{}', downloads, cache, and thumbnails (kept external .md file).",
             pl.name
-        ))
-    }
+        )
+    } else {
+        format!(
+            "Deleted '{}', downloads, cache, and thumbnails (kept .md file).",
+            pl.name
+        )
+    };
+    cache::append_history(home, &msg);
+    Ok(msg)
 }
 
 /// Connects a remote playlist URL, creates its `.md` + metadata cache, and returns right before downloading.
@@ -657,7 +724,7 @@ pub fn connect_url_only(
 
     let (entry, added_msg) = if let Some(existing) = cfg.playlists.iter().find(|p| p.url == url) {
         let pl = existing.clone();
-        let msg = format!("Playlist '{}' already connected; syncing...", pl.name);
+        let msg = format!("Playlist '{}' is already connected.", pl.name);
         (pl, msg)
     } else {
         let entry = PlaylistConfig {
@@ -671,6 +738,7 @@ pub fn connect_url_only(
         cfg.playlists.push(entry.clone());
         config::save(home, cfg)?;
         let msg = format!("Added '{}' to config.toml.", entry.name);
+        cache::append_history(home, &msg);
         (entry, msg)
     };
     emit(log_tx, &added_msg);
@@ -678,122 +746,84 @@ pub fn connect_url_only(
     Ok((entry, added_msg))
 }
 
-/// Same as `connect`, optionally streaming live progress events and checking `cancel`.
-pub fn connect_with_logs(
-    home: &Path,
-    cfg: &mut Config,
-    raw_input: &str,
-    log_tx: Option<&Sender<SyncEvent>>,
-    cancel: Option<&AtomicBool>,
-) -> Result<Vec<String>, String> {
-    if is_cancelled(cancel) {
-        return Ok(vec!["Paused before connecting playlist.".to_string()]);
-    }
-    let cleaned = raw_input.trim().trim_matches(|c| c == '"' || c == '\'').trim();
-    if cleaned.is_empty() {
-        return Err("Enter a playlist URL or choose a valid .md file.".to_string());
-    }
-
-    if looks_like_local_md_input(cleaned) {
-        return connect_existing_md_with_logs(home, cfg, Path::new(cleaned), log_tx, cancel);
-    }
-
-    let url = normalize_playlist_url(cleaned);
-    let ytdlp = require_ytdlp(home, cfg)?;
-    let ffmpeg_dir = find_ffmpeg_dir(home, cfg);
-
-    emit(log_tx, "Fetching playlist metadata...");
-    let remote = match fetch_remote_playlist(&ytdlp, &cfg.cookies_from_browser, &url, cancel) {
-        Ok(r) => r,
-        Err(_) if is_cancelled(cancel) => {
-            emit(log_tx, "Connect paused.");
-            return Ok(vec!["Connect paused.".to_string()]);
-        }
-        Err(e) => {
-            if !has_internet() {
-                if let Some(sender) = log_tx {
-                    let _ = sender.send(SyncEvent::NetworkLost);
-                }
-                return Err("No internet connection.".to_string());
-            }
-            return Err(e);
-        }
-    };
-    let name = choose_playlist_name(&remote.title, &remote.id);
-
-    if let Some(existing) = cfg.playlists.iter().find(|p| p.url == url) {
-        emit(
-            log_tx,
-            format!("Playlist '{}' already connected; syncing...", existing.name),
-        );
-        let pl = existing.clone();
-        let line = sync_with_remote(home, cfg, &pl, &ytdlp, ffmpeg_dir.as_deref(), remote, log_tx, cancel)?;
-        return Ok(vec![line]);
-    }
-
-    let entry = PlaylistConfig {
-        name,
-        url,
-        md_file: String::new(),
-        downloads_dir: String::new(),
-        source_of_truth: config::SourceOfTruth::Remote,
-        number_files: false,
-    };
-    cfg.playlists.push(entry.clone());
-    config::save(home, cfg)?;
-    let added_msg = format!("Added '{}' to config.toml.", entry.name);
-    emit(log_tx, &added_msg);
-
-    let sync_msg = sync_with_remote(home, cfg, &entry, &ytdlp, ffmpeg_dir.as_deref(), remote, log_tx, cancel)?;
-    Ok(vec![added_msg, sync_msg])
-}
-
-fn connect_existing_md_with_logs(
-    home: &Path,
-    cfg: &mut Config,
-    md_path: &Path,
-    log_tx: Option<&Sender<SyncEvent>>,
-    cancel: Option<&AtomicBool>,
-) -> Result<Vec<String>, String> {
-    let (pl, added_msg) = register_existing_md(home, cfg, md_path)?;
-    emit(log_tx, &added_msg);
-
-    let Ok(ytdlp) = require_ytdlp(home, cfg) else {
-        emit(log_tx, "yt-dlp not found; linked .md without syncing yet.");
-        return Ok(vec![added_msg]);
-    };
-    if !has_internet() {
-        if let Some(sender) = log_tx {
-            let _ = sender.send(SyncEvent::NetworkLost);
-        }
-        return Ok(vec![added_msg]);
-    }
-
-    let ffmpeg_dir = find_ffmpeg_dir(home, cfg);
-    if pl.source_of_truth == config::SourceOfTruth::Local {
-        let sync_msg = sync_local_only(home, cfg, &pl, &ytdlp, ffmpeg_dir.as_deref(), log_tx, cancel)?;
-        return Ok(vec![added_msg, sync_msg]);
-    }
-    emit(log_tx, format!("[{}] Fetching remote playlist...", pl.name));
-    match fetch_remote_playlist(&ytdlp, &cfg.cookies_from_browser, &pl.url, cancel) {
-        Ok(remote) => {
-            let sync_msg = sync_with_remote(home, cfg, &pl, &ytdlp, ffmpeg_dir.as_deref(), remote, log_tx, cancel)?;
-            Ok(vec![added_msg, sync_msg])
-        }
-        Err(_) if is_cancelled(cancel) => {
-            emit(log_tx, "Connect paused.");
-            Ok(vec![added_msg])
-        }
-        Err(e) => {
-            emit(log_tx, format!("Initial sync skipped ({e}); .md file remains linked."));
-            Ok(vec![added_msg])
-        }
-    }
-}
-
 /// Syncs either one named playlist or every playlist in `config.toml`.
 pub fn sync_all(home: &Path, cfg: &Config, target: Option<&str>) -> Result<Vec<String>, String> {
     sync_all_with_logs(home, cfg, target, None, None)
+}
+
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let filter = format!("PID eq {pid}");
+        tools::hidden_command("tasklist.exe")
+            .args(["/FI", &filter, "/FO", "CSV", "/NH"])
+            .output()
+            .is_ok_and(|o| {
+                let txt = String::from_utf8_lossy(&o.stdout);
+                let needle = format!(",\"{pid}\",");
+                txt.contains(&needle)
+            })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        tools::hidden_command("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+}
+
+struct SyncLockGuard(PathBuf);
+
+impl Drop for SyncLockGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Returns the PID holding `<home>/cache/sync.lock` if that process is still alive.
+pub fn active_sync_pid(home: &Path) -> Option<u32> {
+    let lock_path = home.join("cache").join("sync.lock");
+    let pid = fs::read_to_string(&lock_path)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())?;
+    is_pid_alive(pid).then_some(pid)
+}
+
+/// Acquires `<home>/cache/sync.lock` atomically across CLI, daemon, and GUI processes.
+fn acquire_sync_lock(home: &Path) -> Result<SyncLockGuard, String> {
+    let lock_path = home.join("cache").join("sync.lock");
+    if let Some(parent) = lock_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let me = std::process::id().to_string();
+    for _ in 0..2 {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(mut f) => {
+                use std::io::Write;
+                let _ = f.write_all(me.as_bytes());
+                return Ok(SyncLockGuard(lock_path));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if let Some(pid) = active_sync_pid(home) {
+                    return Err(format!(
+                        "Another sync is already running (pid {pid}). Wait for it to finish."
+                    ));
+                }
+                // Stale lock left behind by a crashed process; clear and retry once.
+                let _ = fs::remove_file(&lock_path);
+            }
+            Err(e) => return Err(format!("Failed creating {}: {e}", lock_path.display())),
+        }
+    }
+    Err("Another sync is already running. Wait for it to finish.".to_string())
 }
 
 /// Same as `sync_all`, optionally streaming live progress events and checking `cancel`.
@@ -807,6 +837,7 @@ pub fn sync_all_with_logs(
     if cfg.playlists.is_empty() {
         return Err("No playlists configured yet. Run `ypm connect <url>` first.".to_string());
     }
+    let _lock = acquire_sync_lock(home)?;
 
     let selected: Vec<&PlaylistConfig> = match target {
         Some(name) => {
@@ -1053,6 +1084,7 @@ fn sync_local_only(
         )
     };
     emit(log_tx, &msg);
+    cache::append_history(home, &msg);
     Ok(msg)
 }
 
@@ -1137,6 +1169,7 @@ fn sync_with_remote(
     if let Some(reason) = halted {
         let msg = format!("[{}] Sync {reason} ({newly_downloaded} downloaded).", pl.name);
         emit(log_tx, &msg);
+        cache::append_history(home, &msg);
         return Ok(msg);
     }
 
@@ -1151,6 +1184,7 @@ fn sync_with_remote(
         m3u8_count
     );
     emit(log_tx, &summary);
+    cache::append_history(home, &summary);
     Ok(summary)
 }
 
@@ -2972,6 +3006,23 @@ mod tests {
         assert!(cfg.playlists[0].downloads_dir.is_empty());
         assert!(default_dl.join("track_a.opus").is_file());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_lock_blocks_duplicate_and_releases_on_drop() {
+        let dir = std::env::temp_dir().join(format!("ypm_sync_lock_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        let guard = acquire_sync_lock(&dir).expect("first lock succeeds");
+        let err = acquire_sync_lock(&dir)
+            .err()
+            .expect("second lock must fail while held");
+        assert!(err.contains("already running"));
+        drop(guard);
+
+        let guard2 = acquire_sync_lock(&dir).expect("lock succeeds after drop");
+        drop(guard2);
         let _ = fs::remove_dir_all(&dir);
     }
 

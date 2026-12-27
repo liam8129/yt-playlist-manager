@@ -109,8 +109,17 @@ fn emit_log(tx: Option<&Sender<String>>, msg: impl Into<String>) {
 
 /// CLI entry point for `ypm push <playlist> [--dry-run] [--yes]`.
 pub fn run(home: &Path, cfg: &Config, target: &str, dry_run: bool, yes: bool) -> Result<(), String> {
+    let pl = config::find_playlist(cfg, target)
+        .ok_or_else(|| format!("Playlist '{target}' not found in config.toml."))?;
+    if pl.source_of_truth == config::SourceOfTruth::Remote {
+        return Err(format!(
+            "Playlist '{}' is read-only (push disabled). Change `source_of_truth` in config.toml or the GUI.",
+            pl.name
+        ));
+    }
+
     println!("Starting InnerTube session with {} cookies...", cookie_browser_name(cfg));
-    let ctx = prepare_context(home, cfg, target, None)?;
+    let ctx = prepare_context(home, cfg, &pl.name, None)?;
     let plan = build_preview(&ctx);
 
     println!(
@@ -126,11 +135,6 @@ pub fn run(home: &Path, cfg: &Config, target: &str, dry_run: bool, yes: bool) ->
     if dry_run {
         println!("Dry run complete. No remote changes made.");
         return Ok(());
-    }
-    if config::find_playlist(cfg, target)
-        .is_some_and(|p| p.source_of_truth == config::SourceOfTruth::Remote)
-    {
-        return Err(format!("Playlist '{target}' is read-only (push disabled)."));
     }
 
     if !yes && !confirm_push()? {
@@ -224,6 +228,13 @@ pub fn execute_with_logs(
         })
         .collect();
     save_push_snapshot(home, target, &synced_items);
+    crate::cache::append_history(
+        home,
+        format!(
+            "Pushed '{target}': +{} added, -{} deleted, {} moved",
+            summary.added, summary.deleted, summary.moves
+        ),
+    );
     Ok(summary)
 }
 

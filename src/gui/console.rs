@@ -5,19 +5,19 @@ use super::persist;
 use super::state::{AppState, LogLine, Message, NavPage, SettingsForm};
 use super::style;
 use super::update;
-use super::workers::{
-    spawn_cached_thumbs_decode, spawn_media_backfill, start_sync_task, start_ytdlp_update,
-};
+use super::workers::{spawn_cached_thumbs_decode, spawn_media_backfill, start_sync_task};
+use crate::cache;
+use crate::cli::{self, Command};
+use crate::commands;
 use crate::config;
 use crate::sync;
-use crate::tools;
 use iced::widget::operation;
 use iced::{Point, Task, window};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 pub(super) fn console_log_file_path(home: &Path) -> PathBuf {
-    home.join("cache").join("console.log")
+    cache::logs_dir(home).join("console.log")
 }
 
 pub(super) fn reset_console_log_file(state: &AppState) {
@@ -25,7 +25,11 @@ pub(super) fn reset_console_log_file(state: &AppState) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let body: String = state.logs.iter().map(|l| format!("{}\n", l.text)).collect();
+    let body: String = state
+        .logs
+        .iter()
+        .map(|l| format!("{}\n", cli::strip_ansi(&l.text)))
+        .collect();
     let _ = fs::write(path, body);
 }
 
@@ -35,7 +39,8 @@ pub(super) fn push_log_entry(state: &mut AppState, entry: LogLine) -> Task<Messa
         .append(true)
         .open(console_log_file_path(&state.home))
     {
-        let _ = std::io::Write::write_all(&mut f, format!("{}\n", entry.text).as_bytes());
+        let plain = cli::strip_ansi(&entry.text);
+        let _ = std::io::Write::write_all(&mut f, format!("{plain}\n").as_bytes());
     }
     state.logs.push(entry);
     if state.logs.len() > 250 {
@@ -242,74 +247,86 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
         return Task::none();
     }
     let echo = push_log(state, format!("> {trimmed}"));
-    let mut parts = trimmed.split_whitespace();
-    let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
-    let arg = parts.next().map(|s| s.to_ascii_lowercase());
-    let arg2 = parts.next().map(|s| s.to_ascii_lowercase());
+    let parsed = match cli::parse_line(trimmed) {
+        Ok(cmd) => cmd,
+        Err(err) => return Task::batch([echo, push_err(state, err)]),
+    };
 
-    let res_task = match cmd.as_str() {
-        "help" | "?" => push_log(state, super::copy::CONSOLE_HELP),
-        "check" => {
-            refresh_tool_state(state);
-            let r = &state.tool_report;
-            let yt = r.ytdlp.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "missing".to_string());
-            let ff = r.ffmpeg.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "missing".to_string());
-            let fx = r.firefox.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "missing".to_string());
-            let js = r
-                .js_runtime
-                .as_ref()
-                .map(|(rt, p)| format!("{rt} ({})", p.display()))
-                .unwrap_or_else(|| "missing".to_string());
-            push_log(
-                state,
-                format!("yt-dlp: {yt} | ffmpeg: {ff} | firefox: {fx} | js: {js}"),
-            )
+    let res_task = match parsed {
+        Command::Help(topic) => {
+            let text = cli::format_help(topic.as_deref(), true);
+            push_log(state, text.trim_end().to_string())
         }
-        "sync" => {
+        Command::Sync { target, .. } => {
             if state.busy || state.updating_ytdlp {
                 push_log(state, "A background task is already running.")
             } else {
-                let target = state.playlists.get(state.active_pl).map(|p| p.name.clone());
                 start_sync_task(state, target)
             }
         }
-        "reload" => reload_config_and_state(state),
-        "update" => start_ytdlp_update(state),
-        "pause" => {
+        Command::Reload => reload_config_and_state(state),
+        Command::Pause => {
             if state.daemon_running {
                 update(state, Message::ToggleDaemon)
             } else {
                 push_log(state, "Already paused.")
             }
         }
-        "resume" => {
+        Command::Resume => {
             if !state.daemon_running {
                 update(state, Message::ToggleDaemon)
             } else {
                 push_log(state, "Already running.")
             }
         }
-        "clear" => {
+        Command::Clear => {
             state.logs.clear();
             state.console_rev = state.console_rev.wrapping_add(1);
             reset_console_log_file(state);
             Task::none()
         }
-        "open" => {
-            let target = match arg.as_deref() {
-                Some("downloads") => config::resolve_path(&state.home, &state.cfg.downloads_dir),
-                Some("playlists") => config::resolve_path(&state.home, &state.cfg.playlists_dir),
-                _ => state.home.clone(),
-            };
-            tools::open_url(&target.to_string_lossy());
-            push_log(state, format!("Opened {}", target.display()))
+        Command::Exit => {
+            state.console_open = false;
+            state.console_window_dragging = false;
+            state.console_snap_hover = false;
+            state.gui_state_dirty = true;
+            match state.console_window.take() {
+                Some(cw) => window::close(cw),
+                None => Task::none(),
+            }
         }
+        Command::Gui => push_log(state, "Already inside the GUI."),
+        Command::Console { .. } => push_log(state, "Already inside ypm console."),
         // Hidden developer helper (intentionally omitted from `help`).
-        "/dev" => run_dev_command(state, arg.as_deref(), arg2.as_deref()),
-        _ => push_err(
-            state,
-            format!("Unknown command '{cmd}'. Type 'help' for available commands."),
-        ),
+        Command::Dev { sub, param } => run_dev_command(state, sub.as_deref(), param.as_deref()),
+        other => {
+            let reload_after = matches!(
+                other,
+                Command::Connect { .. } | Command::Delete { .. } | Command::Migrate { .. }
+            );
+            let is_check = matches!(other, Command::Check);
+            let result = commands::run(&state.home, &mut state.cfg, other, false, true);
+            if is_check {
+                refresh_tool_state(state);
+            }
+            match result {
+                Ok(lines) => {
+                    let mut tasks = Vec::new();
+                    for line in lines {
+                        if !line.is_empty() {
+                            tasks.push(push_log(state, line));
+                        }
+                    }
+                    if reload_after {
+                        reload_all(state);
+                        sync_raw_editor_if_visible(state);
+                        tasks.push(spawn_cached_thumbs_decode(state));
+                    }
+                    Task::batch(tasks)
+                }
+                Err(err) => push_err(state, err),
+            }
+        }
     };
     Task::batch([echo, res_task])
 }
@@ -406,7 +423,7 @@ fn run_dev_command(state: &mut AppState, sub: Option<&str>, param: Option<&str>)
     let sb = sandbox_home(&state.real_home);
     match sub {
         Some("sandbox") => {
-            if param == Some("reset") {
+            if param.is_some_and(|p| p.eq_ignore_ascii_case("reset")) {
                 if state.busy || state.updating_ytdlp || state.push_executing {
                     return push_err(state, "Wait for active tasks to finish before resetting sandbox.");
                 }
@@ -433,38 +450,6 @@ fn run_dev_command(state: &mut AppState, sub: Option<&str>, param: Option<&str>)
                 switch_profile(state, sb, true)
             }
         }
-        Some("thumb-refresh") => {
-            if state.page != NavPage::PlaylistDetail {
-                return push_log(state, "Open a playlist first to refresh its thumbnails.");
-            }
-            let Some(pl) = state.playlists.get(state.active_pl) else {
-                return push_log(state, "No active playlist selected.");
-            };
-            let pl_name = pl.name.clone();
-            let ids: Vec<String> = pl
-                .doc
-                .all_tracks()
-                .into_iter()
-                .map(|t| t.id.clone())
-                .collect();
-            let thumbs_dir = state.home.join("cache").join("thumbs");
-            let mut removed = 0usize;
-            for id in &ids {
-                let path = thumbs_dir.join(format!("{}.jpg", config::sanitize_name(id)));
-                if fs::remove_file(&path).is_ok() {
-                    removed += 1;
-                }
-                state.track_thumbs.remove(id);
-                state.attempted_thumbs.remove(id);
-                state.attempted_disk_thumbs.remove(id);
-            }
-            let t = spawn_media_backfill(state);
-            let m = push_highlight(
-                state,
-                format!("Cleared {removed} cached thumbnail(s) for '{pl_name}'; re-fetching..."),
-            );
-            Task::batch([t, m])
-        }
         Some("innertube") => {
             state.dev_break_innertube = !state.dev_break_innertube;
             if state.dev_break_innertube {
@@ -478,11 +463,32 @@ fn run_dev_command(state: &mut AppState, sub: Option<&str>, param: Option<&str>)
                 push_highlight(state, "Simulated InnerTube failure DISABLED")
             }
         }
+        Some("refresh-images") => {
+            let cmd = Command::Dev {
+                sub: Some("refresh-images".to_string()),
+                param: param.map(str::to_string),
+            };
+            match commands::run(&state.home, &mut state.cfg, cmd, false, true) {
+                Ok(lines) => {
+                    state.track_thumbs.clear();
+                    state.attempted_thumbs.clear();
+                    state.attempted_disk_thumbs.clear();
+                    reload_all(state);
+                    let mut tasks = vec![spawn_media_backfill(state), spawn_cached_thumbs_decode(state)];
+                    for line in lines {
+                        tasks.push(push_highlight(state, line));
+                    }
+                    Task::batch(tasks)
+                }
+                Err(err) => push_err(state, err),
+            }
+        }
         _ => {
-            let l1 = push_log(state, "/dev sandbox [reset] - toggle test user (or delete ~/.ypm-dev-sandbox)");
-            let l2 = push_log(state, "/dev thumb-refresh   - re-fetch thumbnails for active playlist");
-            let l3 = push_log(state, "/dev innertube       - toggle fake Push failure");
-            Task::batch([l1, l2, l3])
+            let tasks: Vec<Task<Message>> = commands::dev_help_lines()
+                .into_iter()
+                .map(|line| push_log(state, line))
+                .collect();
+            Task::batch(tasks)
         }
     }
 }

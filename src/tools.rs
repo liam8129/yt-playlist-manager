@@ -35,56 +35,59 @@ pub fn inspect_tools(home: &Path, cfg: &Config) -> ToolReport {
     }
 }
 
-/// Prints detected paths and version status for `ypm check`.
-pub fn print_report(home: &Path, cfg: &Config) {
+/// Formats detected paths and version status for `ypm check`.
+pub fn format_report(home: &Path, cfg: &Config) -> Vec<String> {
     let report = inspect_tools(home, cfg);
-    println!("Home directory : {}", home.display());
-    println!(
-        "Playlists dir  : {}",
-        config::resolve_path(home, &cfg.playlists_dir).display()
-    );
-    println!(
-        "Downloads dir  : {}",
-        config::resolve_path(home, &cfg.downloads_dir).display()
-    );
-    print_cli_line("yt-dlp", report.ytdlp.as_deref(), "--version");
-    print_cli_line("ffmpeg", report.ffmpeg.as_deref(), "-version");
-    print_line("firefox", report.firefox.as_deref());
-    match &report.js_runtime {
-        Some((rt, path)) => println!("  [ok]      js ({rt:<7}) {}", path.display()),
-        None => println!("  [missing] js runtime (deno/node/bun/quickjs)"),
-    }
+    let mut lines = vec![
+        format!("Home directory : {}", home.display()),
+        format!(
+            "Playlists dir  : {}",
+            config::resolve_path(home, &cfg.playlists_dir).display()
+        ),
+        format!(
+            "Downloads dir  : {}",
+            config::resolve_path(home, &cfg.downloads_dir).display()
+        ),
+        format_cli_line("yt-dlp", report.ytdlp.as_deref(), "--version"),
+        format_cli_line("ffmpeg", report.ffmpeg.as_deref(), "-version"),
+        format_line("firefox", report.firefox.as_deref()),
+        match &report.js_runtime {
+            Some((rt, path)) => format!("  [ok]      js       -> {} ({rt})", path.display()),
+            None => "  [missing] js       -> (deno/node/bun/quickjs)".to_string(),
+        },
+    ];
 
     if report.ytdlp.is_none() || report.ffmpeg.is_none() {
-        println!(
+        lines.push(format!(
             "\nMissing CLI tools can be placed in {} or installed on your system PATH.",
             home.join("tools").display()
-        );
+        ));
     }
     if report.firefox.is_none() {
-        println!(
+        lines.push(
             "Firefox was not found. Install Firefox and sign in to your media provider if downloads require cookies."
+                .to_string(),
         );
     }
+    lines
 }
 
-fn print_cli_line(name: &str, found: Option<&Path>, version_arg: &str) {
+fn format_cli_line(name: &str, found: Option<&Path>, version_arg: &str) -> String {
     let Some(path) = found else {
-        println!("  [missing] {name:<8}");
-        return;
+        return format!("  [missing] {name:<8}");
     };
     let runnable = hidden_command(&path.to_string_lossy())
         .arg(version_arg)
         .output()
         .is_ok_and(|o| o.status.success());
-    let state = if runnable { "ok" } else { "error" };
-    println!("  [{state:<7}] {name:<8} -> {}", path.display());
+    let state = if runnable { "[ok]" } else { "[error]" };
+    format!("  {state:<9} {name:<8} -> {}", path.display())
 }
 
-fn print_line(name: &str, found: Option<&Path>) {
+fn format_line(name: &str, found: Option<&Path>) -> String {
     match found {
-        Some(path) => println!("  [ok]      {name:<8} -> {}", path.display()),
-        None => println!("  [missing] {name:<8}"),
+        Some(path) => format!("  [ok]      {name:<8} -> {}", path.display()),
+        None => format!("  [missing] {name:<8}"),
     }
 }
 
@@ -184,7 +187,7 @@ pub fn reveal_in_explorer(path: &Path) {
     }
 }
 
-/// Opens the user's system terminal app tailing `log_path`.
+/// Opens the user's system terminal app running the interactive `ypm console` tailing `log_path`.
 pub fn open_external_terminal(log_path: &Path) {
     if let Some(parent) = log_path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -192,11 +195,18 @@ pub fn open_external_terminal(log_path: &Path) {
     if !log_path.is_file() {
         let _ = std::fs::write(log_path, "");
     }
+    let exe = std::env::current_exe().ok();
 
     #[cfg(target_os = "windows")]
     {
-        let escaped = log_path.display().to_string().replace('\'', "''");
-        let ps_cmd = format!("Get-Content -LiteralPath '{escaped}' -Wait -Tail 80");
+        let ps_cmd = if let Some(bin) = exe {
+            let bin_s = bin.display().to_string().replace('\'', "''");
+            let log_s = log_path.display().to_string().replace('\'', "''");
+            format!("& '{bin_s}' console --log '{log_s}'")
+        } else {
+            let escaped = log_path.display().to_string().replace('\'', "''");
+            format!("Get-Content -LiteralPath '{escaped}' -Wait -Tail 80")
+        };
         if find_in_path("wt.exe").is_some() {
             let _ = Command::new("wt.exe")
                 .args(["powershell.exe", "-NoLogo", "-NoExit", "-Command", &ps_cmd])
@@ -218,17 +228,29 @@ pub fn open_external_terminal(log_path: &Path) {
     }
     #[cfg(target_os = "macos")]
     {
-        let escaped = log_path.display().to_string().replace('\'', "'\\''");
-        let script = format!("tell application \"Terminal\" to do script \"tail -n 80 -f '{escaped}'\"");
+        let script = if let Some(bin) = exe {
+            let bin_s = bin.display().to_string().replace('\'', "'\\''");
+            let log_s = log_path.display().to_string().replace('\'', "'\\''");
+            format!("tell application \"Terminal\" to do script \"'{bin_s}' console --log '{log_s}'\"")
+        } else {
+            let escaped = log_path.display().to_string().replace('\'', "'\\''");
+            format!("tell application \"Terminal\" to do script \"tail -n 80 -f '{escaped}'\"")
+        };
         let _ = Command::new("osascript").args(["-e", &script]).spawn();
     }
     #[cfg(target_os = "linux")]
     {
-        let tail_arg = format!("tail -n 80 -f '{}'", log_path.display());
+        let shell_cmd = if let Some(bin) = exe {
+            let bin_s = bin.display().to_string().replace('\'', "'\\''");
+            let log_s = log_path.display().to_string().replace('\'', "'\\''");
+            format!("'{bin_s}' console --log '{log_s}'")
+        } else {
+            format!("tail -n 80 -f '{}'", log_path.display())
+        };
         let _ = Command::new("x-terminal-emulator")
-            .args(["-e", "sh", "-c", &tail_arg])
+            .args(["-e", "sh", "-c", &shell_cmd])
             .spawn()
-            .or_else(|_| Command::new("xterm").args(["-e", &tail_arg]).spawn());
+            .or_else(|_| Command::new("xterm").args(["-e", &shell_cmd]).spawn());
     }
 }
 
@@ -997,7 +1019,7 @@ pub fn install_required_tools(
     }
 
     if installed.is_empty() {
-        Ok("Required tools are already installed".to_string())
+        Ok("Required tools already installed (yt-dlp, ffmpeg)".to_string())
     } else {
         Ok(format!("Installed {}", installed.join(" and ")))
     }
