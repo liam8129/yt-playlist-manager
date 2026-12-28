@@ -711,7 +711,6 @@ pub enum Message {
     CursorMoved(f32, f32),
     WindowResized(window::Id, f32, f32),
     WindowMaximized(window::Id, bool),
-    WindowMoved(window::Id, f32, f32),
     WindowPosReady(window::Id, Option<Point>),
     DragPollTick,
     WindowClosed(window::Id),

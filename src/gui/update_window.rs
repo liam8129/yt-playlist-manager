@@ -197,34 +197,33 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
             }
             Task::none()
         }
-        Message::WindowMoved(win_id, x, y) => {
-            if Some(win_id) == state.main_window {
-                state.main_win_pos = Some((x, y));
-            } else if Some(win_id) == state.console_window {
-                state.console_win_pos = Some((x, y));
-                if state.console_window_dragging {
-                    state.console_snap_hover = is_console_in_dock_zone(state, x, y);
-                }
-            }
-            Task::none()
-        }
         Message::WindowPosReady(win_id, pos_opt) => {
             if let Some(pos) = pos_opt {
                 if Some(win_id) == state.main_window {
                     state.main_win_pos = Some((pos.x, pos.y));
                 } else if Some(win_id) == state.console_window {
                     state.console_win_pos = Some((pos.x, pos.y));
+                    if state.console_window_dragging {
+                        state.console_snap_hover = is_console_in_dock_zone(state, pos.x, pos.y);
+                    }
                 }
             }
             Task::none()
         }
         Message::DragPollTick => {
-            if state.console_window_dragging && !tools::is_left_mouse_down() {
+            if !state.console_window_dragging {
+                return Task::none();
+            }
+            if !tools::is_left_mouse_down() {
                 state.console_window_dragging = false;
                 if state.console_snap_hover {
                     state.console_snap_hover = false;
                     return dock_console_window(state);
                 }
+                return Task::none();
+            }
+            if let Some(cw) = state.console_window {
+                return window::position(cw).map(move |pos| Message::WindowPosReady(cw, pos));
             }
             Task::none()
         }

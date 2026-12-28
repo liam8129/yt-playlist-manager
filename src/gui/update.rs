@@ -162,7 +162,6 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::CursorMoved(..)
         | Message::WindowResized(..)
         | Message::WindowMaximized(..)
-        | Message::WindowMoved(..)
         | Message::WindowPosReady(..)
         | Message::DragPollTick
         | Message::WindowClosed(..)

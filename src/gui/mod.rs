@@ -242,14 +242,8 @@ fn subscription(state: &AppState) -> Subscription<Message> {
 
     let mut subs = vec![ticker, events];
     if state.console_window_dragging {
-        // Only listen for window moves while dragging the detached console window to avoid
-        // forcing full Iced view redraws on every pixel when dragging the main window.
-        let move_events = iced::event::listen_with(|event, _, win_id| match event {
-            Event::Window(window::Event::Moved(pos)) => {
-                Some(Message::WindowMoved(win_id, pos.x, pos.y))
-            }
-            _ => None,
-        });
+        // Poll at ~22 Hz while dragging the detached console instead of subscribing to per-pixel
+        // Window::Moved events, which force full Iced redraws on every pixel of a drag.
         let drag_poll = Subscription::run(|| {
             iced::stream::channel(8, |mut tx: iced::futures::channel::mpsc::Sender<Message>| async move {
                 std::thread::spawn(move || {
@@ -265,7 +259,6 @@ fn subscription(state: &AppState) -> Subscription<Message> {
             })
         });
         subs.push(drag_poll);
-        subs.push(move_events);
     }
     Subscription::batch(subs)
 }
