@@ -118,6 +118,7 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::TogglePaneBorders(..)
         | Message::ToggleStatusCircles(..)
         | Message::TogglePlaylistOwner(..)
+        | Message::ToggleCloseToTray(..)
         | Message::EditConsoleMode(..)
         | Message::EditBgColor(..)
         | Message::EditSurfaceColor(..)
@@ -174,6 +175,8 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::MinimizeWindow(..)
         | Message::MaximizeWindow(..)
         | Message::CloseWindow(..)
+        | Message::TrayAction(..)
+        | Message::TrayShown(..)
         | Message::StartWindowResize(..)
         | Message::StopDrag
         | Message::BootReady(..)

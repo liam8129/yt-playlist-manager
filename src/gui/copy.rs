@@ -44,6 +44,7 @@ pub const COLOR_WHEEL_HINT: &str = "Drag the wheel for hue & saturation; slider 
 pub const PANE_BORDERS_DESC: &str = "Dividing lines between sidebar, sections, and main panes.";
 pub const STATUS_CIRCLES_DESC: &str = "Colored status circles on track rows and cards.";
 pub const PLAYLIST_OWNER_DESC: &str = "Channel avatar and owner name on playlists.";
+pub const CLOSE_TO_TRAY_DESC: &str = "Hide ypm to the system tray instead of exiting when clicking Close.";
 pub const CONSOLE_MODE_DESC: &str = "Where the Console opens (docked, separate window, or system terminal).";
 pub const THEME_PRESETS_DESC: &str = "Save and switch between different color combinations.";
 

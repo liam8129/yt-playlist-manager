@@ -767,6 +767,7 @@ pub(super) fn persist_settings(state: &mut AppState, reload_dirs: bool) -> Task<
     state.gui_cfg.show_pane_borders = state.settings.show_pane_borders;
     state.gui_cfg.show_status_circles = state.settings.show_status_circles;
     state.gui_cfg.show_playlist_owner = state.settings.show_playlist_owner;
+    state.gui_cfg.close_to_tray = state.settings.close_to_tray;
     state.gui_cfg.console_mode = state.settings.console_mode.clone();
     update_color_setting(&state.settings.bg_color, &mut state.gui_cfg.bg_color);
     update_color_setting(&state.settings.surface_color, &mut state.gui_cfg.surface_color);

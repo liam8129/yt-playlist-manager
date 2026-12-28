@@ -92,6 +92,7 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                     state.daemon_running = false;
                     state.pending_sync = None;
                     let _ = daemon::pause(&state.home);
+                    super::tray::sync_daemon_state(state.daemon_alive, state.daemon_running);
                     if let Some(cancel) = &state.sync_cancel {
                         cancel.store(true, Ordering::Relaxed);
                     }
@@ -107,6 +108,7 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                     }
                     state.daemon_running = true;
                     let _ = daemon::set_paused(&state.home, false);
+                    super::tray::sync_daemon_state(state.daemon_alive, state.daemon_running);
                     Task::none()
                 }
                 DaemonAction::Stop => {
@@ -131,6 +133,7 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                         state.daemon_alive = true;
                         state.daemon_running = !st.paused;
                         state.daemon_next_sync_epoch = st.next_sync_epoch;
+                        super::tray::sync_daemon_state(state.daemon_alive, state.daemon_running);
                     }
                     drain_daemon_log(state)
                 }
@@ -141,11 +144,13 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             Ok(true) => {
                 state.daemon_alive = false;
                 state.daemon_next_sync_epoch = None;
+                super::tray::sync_daemon_state(false, state.daemon_running);
                 drain_daemon_log(state)
             }
             Ok(false) => {
                 state.daemon_alive = false;
                 state.daemon_next_sync_epoch = None;
+                super::tray::sync_daemon_state(false, state.daemon_running);
                 push_log(state, "Daemon is not running.")
             }
             Err(err) => push_err(state, err),
@@ -159,6 +164,7 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             if let Some(s) = st {
                 state.daemon_running = !s.paused;
             }
+            super::tray::sync_daemon_state(state.daemon_alive, state.daemon_running);
             let now_idle = state.daemon_alive
                 && state.daemon_running
                 && state.daemon_next_sync_epoch.is_some();
@@ -174,18 +180,32 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
         }
         Message::Tick => {
             refresh_active_file_missing(state);
-            let mut task = drain_live_logs(state);
+            let mut task = if state.hidden_to_tray {
+                Task::none()
+            } else {
+                drain_live_logs(state)
+            };
             if state.focus_requested.swap(false, Ordering::Relaxed)
                 && let Some(id) = state.main_window
             {
+                let clicked_at = Instant::now();
+                let was_hidden = state.hidden_to_tray;
+                state.hidden_to_tray = false;
+                let show = window::set_mode(id, window::Mode::Windowed)
+                    .chain(window::minimize(id, false))
+                    .chain(window::maximize(id, state.main_maximized))
+                    .chain(window::gain_focus(id));
                 task = Task::batch([
                     task,
-                    window::minimize(id, false),
-                    window::gain_focus(id),
+                    if was_hidden {
+                        show.chain(Task::done(Message::TrayShown(clicked_at)))
+                    } else {
+                        show
+                    },
                 ]);
             }
             let now = Instant::now();
-            if state.pending_scroll_restore && !state.boot_loading {
+            if state.pending_scroll_restore && !state.boot_loading && !state.hidden_to_tray {
                 state.pending_scroll_restore = false;
                 task = Task::batch([task, restore_scroll_tasks(state)]);
             }
@@ -197,11 +217,16 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             } else {
                 Duration::from_secs(15)
             };
-            if !state.checking_net && now.duration_since(state.last_net_check_at) >= net_interval {
+            if !state.hidden_to_tray
+                && !state.checking_net
+                && now.duration_since(state.last_net_check_at) >= net_interval
+            {
                 state.checking_net = true;
                 task = Task::batch([task, bg_task(sync::has_internet, Message::NetStatusChecked)]);
             }
-            let daemon_poll = if state.daemon_alive
+            let daemon_poll = if state.hidden_to_tray {
+                Duration::from_secs(10)
+            } else if state.daemon_alive
                 && state.daemon_running
                 && state.daemon_next_sync_epoch.is_none()
             {

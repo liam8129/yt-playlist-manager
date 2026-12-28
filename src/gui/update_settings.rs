@@ -290,6 +290,10 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             state.settings.show_playlist_owner = v;
             persist_settings(state, false)
         }
+        Message::ToggleCloseToTray(v) => {
+            state.settings.close_to_tray = v;
+            persist_settings(state, false)
+        }
         Message::EditConsoleMode(mode) => {
             let mut close_win = Task::none();
             state.settings.console_mode = mode.clone();

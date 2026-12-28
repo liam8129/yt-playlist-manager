@@ -10,6 +10,19 @@ use crate::tools;
 use iced::widget::{image, operation};
 use iced::{Point, Task, window};
 
+fn format_open_seconds(elapsed: std::time::Duration) -> String {
+    let secs = elapsed.as_secs_f64();
+    if secs > 0.0 && secs < 0.001 {
+        let mut decimals = 4usize;
+        while decimals < 6 && (secs * 10_f64.powi(decimals as i32)) < 1.0 {
+            decimals += 1;
+        }
+        format!("{secs:.decimals$} seconds")
+    } else {
+        format!("{secs:.3} seconds")
+    }
+}
+
 pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message> {
     match msg {
         Message::OpenConsoleSidebar => {
@@ -279,8 +292,13 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
             persist::apply_rounded_corners(raw_hwnd);
             if !state.startup_logged {
                 state.startup_logged = true;
-                let ms = state.started_at.elapsed().as_millis();
-                return push_highlight(state, format!("GUI opened in {ms}ms"));
+                return push_highlight(
+                    state,
+                    format!(
+                        "GUI opened in {}",
+                        format_open_seconds(state.started_at.elapsed())
+                    ),
+                );
             }
             Task::none()
         }
@@ -320,8 +338,79 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
         Message::CloseWindow(win_id) => {
             if Some(win_id) == state.main_window {
                 flush_gui_state(state);
+                if state.gui_cfg.close_to_tray && super::tray::is_available() {
+                    state.hidden_to_tray = true;
+                    let hide_main = window::set_mode(win_id, window::Mode::Hidden);
+                    if let Some(cw) = state.console_window.take() {
+                        state.console_open = false;
+                        return Task::batch([window::close(cw), hide_main]);
+                    }
+                    return hide_main;
+                }
+                super::tray::shutdown();
+                if let Some(cw) = state.console_window.take() {
+                    return Task::batch([window::close(cw), iced::exit()]);
+                }
+                return iced::exit();
             }
             window::close(win_id)
+        }
+        Message::TrayAction(action, clicked_at) => match action {
+            super::tray::TrayAction::Show => {
+                let Some(id) = state.main_window else {
+                    return Task::none();
+                };
+                let was_hidden = state.hidden_to_tray;
+                state.hidden_to_tray = false;
+                let show = window::set_mode(id, window::Mode::Windowed)
+                    .chain(window::minimize(id, false))
+                    .chain(window::maximize(id, state.main_maximized))
+                    .chain(window::gain_focus(id));
+                if was_hidden {
+                    show.chain(Task::done(Message::TrayShown(clicked_at)))
+                } else {
+                    show
+                }
+            }
+            super::tray::TrayAction::StartDaemon => {
+                super::update_sync_push::handle_sync_push(
+                    state,
+                    Message::DaemonAction(DaemonAction::Start),
+                )
+            }
+            super::tray::TrayAction::PauseDaemon => {
+                super::update_sync_push::handle_sync_push(
+                    state,
+                    Message::DaemonAction(DaemonAction::Pause),
+                )
+            }
+            super::tray::TrayAction::ResumeDaemon => {
+                super::update_sync_push::handle_sync_push(
+                    state,
+                    Message::DaemonAction(DaemonAction::Resume),
+                )
+            }
+            super::tray::TrayAction::StopDaemon => {
+                super::update_sync_push::handle_sync_push(
+                    state,
+                    Message::DaemonAction(DaemonAction::Stop),
+                )
+            }
+            super::tray::TrayAction::Quit => {
+                flush_gui_state(state);
+                super::tray::shutdown();
+                if let Some(cw) = state.console_window.take() {
+                    Task::batch([window::close(cw), iced::exit()])
+                } else {
+                    iced::exit()
+                }
+            }
+        },
+        Message::TrayShown(clicked_at) => {
+            push_highlight(
+                state,
+                format!("GUI opened in {}", format_open_seconds(clicked_at.elapsed())),
+            )
         }
         Message::StartWindowResize(win_id, dir) => window::drag_resize(win_id, dir),
         Message::StopDrag => {
@@ -470,6 +559,7 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
             if let Some(st) = &payload.daemon_status {
                 state.daemon_running = !st.paused;
             }
+            super::tray::sync_daemon_state(state.daemon_alive, state.daemon_running);
             let interval_mins = state
                 .cfg
                 .sync_interval_minutes

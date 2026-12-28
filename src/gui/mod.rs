@@ -10,6 +10,7 @@ mod raw_editor;
 mod search_overlay;
 mod state;
 mod style;
+mod tray;
 mod update;
 mod update_playlists;
 mod update_settings;
@@ -105,6 +106,7 @@ pub fn run(home: &Path, cfg: &Config) -> Result<(), String> {
 
     let (sf_bytes, default_font) = detect_san_francisco_font();
     let consolas_bytes = detect_consolas_font();
+    tray::init();
 
     let boot_focus = Arc::clone(&focus_requested);
     let mut app = iced::daemon(
@@ -138,6 +140,7 @@ pub fn run(home: &Path, cfg: &Config) -> Result<(), String> {
     }
 
     let res = app.run().map_err(|e| format!("GUI error: {e}"));
+    tray::shutdown();
     if let Some(port_file) = instance_port_file {
         let _ = std::fs::remove_file(port_file);
     }
@@ -164,6 +167,7 @@ fn subscription(state: &AppState) -> Subscription<Message> {
         Event::Window(window::Event::Resized(size)) => {
             Some(Message::WindowResized(win_id, size.width, size.height))
         }
+        Event::Window(window::Event::CloseRequested) => Some(Message::CloseWindow(win_id)),
         Event::Window(window::Event::Closed) => Some(Message::WindowClosed(win_id)),
         Event::Window(window::Event::FileHovered(path)) => {
             Some(Message::FileHovered(win_id, path))
@@ -241,6 +245,27 @@ fn subscription(state: &AppState) -> Subscription<Message> {
     });
 
     let mut subs = vec![ticker, events];
+    if tray::is_available() {
+        let tray_sub = Subscription::run(|| {
+            iced::stream::channel(
+                16,
+                |mut tx: iced::futures::channel::mpsc::Sender<Message>| async move {
+                    if let Some(rx) = tray::take_receiver() {
+                        std::thread::spawn(move || {
+                            while let Ok((action, clicked_at)) = rx.recv() {
+                                if tx.is_closed() {
+                                    break;
+                                }
+                                let _ = tx.try_send(Message::TrayAction(action, clicked_at));
+                            }
+                        });
+                    }
+                    std::future::pending::<()>().await;
+                },
+            )
+        });
+        subs.push(tray_sub);
+    }
     if state.console_window_dragging {
         // Poll at ~22 Hz while dragging the detached console instead of subscribing to per-pixel
         // Window::Moved events, which force full Iced redraws on every pixel of a drag.
@@ -319,6 +344,7 @@ fn boot(
         min_size: Some(iced::Size::new(760.0, 460.0)),
         position: window::Position::Centered,
         decorations: false,
+        exit_on_close_request: false,
         ..Default::default()
     });
     let init_logs = Vec::new();
@@ -516,6 +542,7 @@ fn boot(
         push_warning: None,
         sync_cancel: None,
         focus_requested,
+        hidden_to_tray: false,
         tool_report: tools::ToolReport {
             ytdlp: None,
             ffmpeg: None,

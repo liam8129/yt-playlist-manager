@@ -1008,6 +1008,18 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
     ));
     pers_items = pers_items.push(setting_dropdown_row(
         p,
+        "Close to tray",
+        super::copy::CLOSE_TO_TRAY_DESC,
+        &["Enabled", "Disabled"],
+        Some(if s.close_to_tray {
+            "Enabled"
+        } else {
+            "Disabled"
+        }),
+        |chosen| Message::ToggleCloseToTray(chosen == "Enabled"),
+    ));
+    pers_items = pers_items.push(setting_dropdown_row(
+        p,
         "Console opens in",
         super::copy::CONSOLE_MODE_DESC,
         &["In-App Dock", "Separate Window", "System Terminal"],
