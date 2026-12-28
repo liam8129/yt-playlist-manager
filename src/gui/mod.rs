@@ -556,6 +556,7 @@ fn boot(
         sections_open: saved.sections_open,
         tools_open: saved.tools_open,
         pl_settings_open_for: HashSet::new(),
+        pl_tabs: HashMap::new(),
         pl_settings_scroll_id: Id::unique(),
         logs: init_logs,
         console_input: String::new(),

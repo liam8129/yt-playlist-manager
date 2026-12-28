@@ -522,6 +522,7 @@ pub struct AppState {
     pub sections_open: bool,
     pub tools_open: bool,
     pub pl_settings_open_for: HashSet<String>,
+    pub pl_tabs: HashMap<String, (Option<usize>, Option<StatusFilter>)>,
     pub pl_settings_scroll_id: Id,
     pub logs: Vec<LogLine>,
     pub console_input: String,

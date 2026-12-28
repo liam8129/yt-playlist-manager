@@ -23,7 +23,43 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+pub(super) fn select_playlist_preserving_tab(state: &mut AppState, idx: usize) -> Task<Message> {
+    if state.active_pl == idx {
+        if state.page == NavPage::PlaylistDetail {
+            return select_playlist_view(state, idx, None);
+        }
+        let kept_sec = state.active_section;
+        let kept_status = state.active_status;
+        let task = select_playlist_view(state, idx, kept_sec);
+        state.active_status = if state.active_section.is_some() {
+            None
+        } else {
+            kept_status
+        };
+        return task;
+    }
+    let (kept_sec, kept_status) = state
+        .playlists
+        .get(idx)
+        .and_then(|p| state.pl_tabs.get(&p.name).copied())
+        .unwrap_or((None, None));
+    let task = select_playlist_view(state, idx, kept_sec);
+    state.active_status = if state.active_section.is_some() {
+        None
+    } else {
+        kept_status
+    };
+    task
+}
+
 pub(super) fn select_playlist_view(state: &mut AppState, idx: usize, sec: Option<usize>) -> Task<Message> {
+    if state.active_pl != idx
+        && let Some(prev_name) = state.playlists.get(state.active_pl).map(|p| p.name.clone())
+    {
+        state
+            .pl_tabs
+            .insert(prev_name, (state.active_section, state.active_status));
+    }
     let valid_sec = sec.filter(|&s| {
         state
             .playlists

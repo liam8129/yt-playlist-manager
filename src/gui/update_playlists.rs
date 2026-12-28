@@ -50,7 +50,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             }
             restore_scroll_tasks(state)
         }
-        Message::SelectPlaylist(idx) => select_playlist_view(state, idx, None),
+        Message::SelectPlaylist(idx) => select_playlist_preserving_tab(state, idx),
         Message::SelectPlaylistSection(idx, sec_idx) => {
             select_playlist_view(state, idx, Some(sec_idx))
         }

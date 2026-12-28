@@ -389,7 +389,7 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
                     }
                     return Task::none();
                 } else {
-                    return select_playlist_view(state, dp.playlist_idx, None);
+                    return select_playlist_preserving_tab(state, dp.playlist_idx);
                 }
             }
             state.drag_target = None;
