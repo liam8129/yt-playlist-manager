@@ -465,15 +465,20 @@ fn view_rail(state: &AppState, p: style::Palette, win_id: window::Id) -> Element
     ]
     .spacing(3);
 
+    let add_active = state.page == NavPage::AddPlaylist || state.file_drag_hovered;
     let pl_header = row![
         text("PLAYLISTS").size(10).color(p.dim),
         space::horizontal(),
-        button(super::tint_svg(&state.icons.plus, 11.0, p.text))
-            .width(22)
-            .height(22)
-            .padding(5)
-            .on_press(Message::SelectPage(NavPage::AddPlaylist))
-            .style(move |_, s| style::nav_button(p, false, matches!(s, button::Status::Hovered))),
+        button(super::tint_svg(
+            &state.icons.plus,
+            11.0,
+            if add_active { p.accent_text } else { p.text },
+        ))
+        .width(22)
+        .height(22)
+        .padding(5)
+        .on_press(Message::SelectPage(NavPage::AddPlaylist))
+        .style(move |_, s| style::nav_button(p, add_active, matches!(s, button::Status::Hovered))),
     ]
     .align_y(Vertical::Center)
     .padding([0, 6]);
@@ -604,23 +609,6 @@ fn view_rail(state: &AppState, p: style::Palette, win_id: window::Id) -> Element
 
         pl_col = pl_col.push(item);
     }
-
-    let add_active = state.page == NavPage::AddPlaylist || state.file_drag_hovered;
-    let add_pill = button(
-        row![
-            container(super::tint_svg(&state.icons.plus, 11.0, p.text))
-                .width(20)
-                .center_x(20),
-            text("Add Playlist").size(12).color(p.text),
-        ]
-        .spacing(8)
-        .align_y(Vertical::Center),
-    )
-    .width(Length::Fill)
-    .padding([7, 8])
-    .on_press(Message::SelectPage(NavPage::AddPlaylist))
-    .style(move |_, s| style::nav_button(p, add_active, matches!(s, button::Status::Hovered)));
-    pl_col = pl_col.push(add_pill);
 
     let pl_scroll = scrollable(
         pl_col.padding(Padding {

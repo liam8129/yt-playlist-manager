@@ -316,15 +316,37 @@ pub fn view_add_playlist_page(state: &AppState) -> Element<'_, Message> {
     .on_press_maybe((!state.busy && !state.picking_file).then_some(Message::PickConnectMdFile))
     .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered)));
 
+    let drag_active = state.file_drag_hovered;
     let input = text_input(
-        "Playlist URL or existing .md file path...",
+        if drag_active {
+            super::copy::ADD_PLAYLIST_DROP_ACTIVE
+        } else {
+            "Enter YouTube Playlist URL or .md file (path or drag & drop)"
+        },
         &state.connect_url,
     )
     .on_input(Message::ConnectUrlChanged)
     .on_submit(Message::SubmitConnect)
     .padding([9, 12])
     .size(13)
-    .style(move |_, s| style::search_input(p, s));
+    .style(move |_, s| {
+        if drag_active {
+            text_input::Style {
+                background: iced::Background::Color(style::neutral_hover(p)),
+                border: iced::Border {
+                    color: p.border_strong,
+                    width: 1.5,
+                    radius: iced::border::Radius::from(7.0),
+                },
+                icon: p.text,
+                placeholder: p.text,
+                value: p.text,
+                selection: style::SELECTION_COLOR,
+            }
+        } else {
+            style::search_input(p, s)
+        }
+    });
 
     let is_local_md = crate::sync::looks_like_local_md_input(&state.connect_url);
     let btn_label = if state.busy {
@@ -340,55 +362,6 @@ pub fn view_add_playlist_page(state: &AppState) -> Element<'_, Message> {
             (!state.busy && !state.connect_url.trim().is_empty()).then_some(Message::SubmitConnect),
         )
         .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered)));
-
-    let drag_active = state.file_drag_hovered;
-    let drop_zone = button(
-        container(
-            row![
-                super::tint_svg(
-                    &state.icons.drop_file,
-                    15.0,
-                    if drag_active { p.text } else { p.muted },
-                ),
-                text(if drag_active {
-                    super::copy::ADD_PLAYLIST_DROP_ACTIVE
-                } else {
-                    super::copy::ADD_PLAYLIST_DROP_IDLE
-                })
-                .size(12)
-                .color(if drag_active { p.text } else { p.muted }),
-            ]
-            .spacing(8)
-            .align_y(Vertical::Center),
-        )
-        .width(Length::Fill)
-        .center_x(Length::Fill)
-        .padding([12, 14]),
-    )
-    .width(Length::Fill)
-    .padding(0)
-    .on_press_maybe((!state.busy && !state.picking_file).then_some(Message::PickConnectMdFile))
-    .style(move |_, s| {
-        let hovered = drag_active || matches!(s, button::Status::Hovered);
-        button::Style {
-            background: Some(iced::Background::Color(if drag_active || hovered {
-                style::neutral_hover(p)
-            } else {
-                p.main_bg
-            })),
-            text_color: if hovered { p.text } else { p.muted },
-            border: iced::Border {
-                color: if drag_active || hovered {
-                    p.border_strong
-                } else {
-                    p.border
-                },
-                width: if drag_active { 1.5 } else { 1.0 },
-                radius: iced::border::Radius::from(7.0),
-            },
-            ..Default::default()
-        }
-    });
 
     let mut card_col = column![
         text("Add Playlist").size(20).color(p.text),
@@ -438,13 +411,11 @@ pub fn view_add_playlist_page(state: &AppState) -> Element<'_, Message> {
         );
     }
 
-    card_col = card_col
-        .push(
-            text(super::copy::ADD_PLAYLIST_VISIBILITY_TIP)
-                .size(11)
-                .color(p.dim),
-        )
-        .push(drop_zone);
+    card_col = card_col.push(
+        text(super::copy::ADD_PLAYLIST_VISIBILITY_TIP)
+            .size(11)
+            .color(p.dim),
+    );
 
     if let Some(err) = &state.connect_error {
         card_col = card_col.push(text(err).size(12).color(p.red_text));

@@ -65,5 +65,4 @@ pub const ADD_PLAYLIST_SUBTITLE: &str =
     "Paste a remote playlist URL, browse files, or drag & drop a .md playlist file.";
 pub const ADD_PLAYLIST_VISIBILITY_TIP: &str =
     "Use Public or Unlisted playlists. Private playlists require signing into the owning account in Firefox.";
-pub const ADD_PLAYLIST_DROP_IDLE: &str = "Drag & drop a .md file here, or click to browse files";
 pub const ADD_PLAYLIST_DROP_ACTIVE: &str = "Drop .md playlist file to load";
