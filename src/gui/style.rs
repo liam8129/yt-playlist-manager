@@ -682,6 +682,18 @@ pub fn modal_backdrop(p: Palette) -> container::Style {
     }
 }
 
+pub fn missing_file_banner(p: Palette) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color { a: 0.08, ..p.red_text })),
+        border: Border {
+            radius: Radius::from(8.0),
+            width: 1.0,
+            color: Color { a: 0.45, ..p.red_text },
+        },
+        ..Default::default()
+    }
+}
+
 pub fn modal_card(p: Palette) -> container::Style {
     container::Style {
         background: Some(Background::Color(p.tray_bg)),

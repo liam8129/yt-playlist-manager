@@ -59,6 +59,32 @@ pub(super) fn trigger_daemon_sync(
     push_log(state, msg)
 }
 
+pub(super) fn doc_from_cache(name: &str, url: &str, tc: &cache::TrackCache) -> markdown::PlaylistDoc {
+    let root_tracks = tc
+        .tracks
+        .iter()
+        .map(|t| markdown::Track {
+            id: t.id.clone(),
+            title: if t.title.trim().is_empty() {
+                t.id.clone()
+            } else {
+                t.title.clone()
+            },
+            uploader: t.uploader.clone(),
+        })
+        .collect();
+    markdown::PlaylistDoc {
+        title: if tc.title.trim().is_empty() {
+            name.to_string()
+        } else {
+            tc.title.clone()
+        },
+        url: url.to_string(),
+        root_tracks,
+        sections: Vec::new(),
+    }
+}
+
 pub(super) fn snapshot_preview_for_active(state: &AppState) -> Option<push::PushPreview> {
     let pl = state.playlists.get(state.active_pl)?;
     if pl.cached_tracks.iter().all(|t| t.archived) {
@@ -138,13 +164,14 @@ pub(super) fn load_workspace_data(
     for pl in &cfg.playlists {
         let md_path = config::resolve_playlist_md_path(home, cfg, pl);
         let file_missing = !md_path.is_file();
-        let raw_md = if file_missing {
-            String::new()
-        } else {
-            fs::read_to_string(&md_path).unwrap_or_default()
-        };
-        let doc = markdown::parse(&raw_md, &pl.name, &pl.url);
         let tc = cache::load_track_cache(home, &pl.name);
+        let (raw_md, doc) = if file_missing {
+            (String::new(), doc_from_cache(&pl.name, &pl.url, &tc))
+        } else {
+            let raw = fs::read_to_string(&md_path).unwrap_or_default();
+            let parsed = markdown::parse(&raw, &pl.name, &pl.url);
+            (raw, parsed)
+        };
         let durations: HashMap<String, Option<u64>> = tc
             .tracks
             .iter()

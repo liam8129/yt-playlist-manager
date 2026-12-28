@@ -32,9 +32,6 @@ pub fn view_playlists_workspace(state: &AppState) -> Element<'_, Message> {
     let Some(pl) = state.playlists.get(state.active_pl) else {
         return views_home::view_add_playlist_page(state);
     };
-    if pl.file_missing || !pl.md_path.is_file() {
-        return view_missing_playlist_file(state, p, pl);
-    }
 
     let sections_raw = view_sections_pane(state, p, pl);
     let mut sections_ma = mouse_area(sections_raw);
@@ -51,43 +48,47 @@ pub fn view_playlists_workspace(state: &AppState) -> Element<'_, Message> {
         .into()
 }
 
-fn view_missing_playlist_file<'a>(
+fn view_missing_file_banner<'a>(
     state: &'a AppState,
     p: style::Palette,
-    pl: &'a super::LoadedPlaylist,
 ) -> Element<'a, Message> {
-    let card = column![
-        text(":(").size(52).color(p.text),
-        text("Playlist file not found").size(20).color(p.text),
-        text(format!(
-            "Could not find \"{}\" at {}",
-            pl.name,
-            pl.md_path.display()
-        ))
-        .size(12)
-        .color(p.muted),
-        button(
-            row![
-                super::tint_svg(&state.icons.folder, 15.0, p.primary_text),
-                text("Locate Playlist File").size(12.5).color(p.primary_text),
-            ]
-            .spacing(8)
-            .align_y(Vertical::Center),
+    let body = column![
+        text("Playlist file not found").size(12.5).color(p.red_text),
+        text("Playlist file not found, may have been moved or deleted. Functions are unavailable until file is located.")
+            .size(11.0)
+            .color(p.muted),
+        container(
+            button(
+                container(
+                    row![
+                        super::tint_svg(&state.icons.folder, 13.0, p.text),
+                        text("Locate Playlist File").size(11.5).color(p.text),
+                    ]
+                    .spacing(6)
+                    .align_y(Vertical::Center),
+                )
+                .height(Length::Fill)
+                .center_y(Length::Fill),
+            )
+            .height(22)
+            .padding([0, 8])
+            .on_press(Message::PickPlaylistFile)
+            .style(move |_, s| {
+                style::segment_button(p, false, matches!(s, button::Status::Hovered))
+            }),
         )
-        .padding([8, 16])
-        .on_press(Message::PickPlaylistFile)
-        .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
+        .height(28)
+        .padding(2)
+        .center_y(28)
+        .style(move |_| style::search_box(p)),
     ]
-    .spacing(12)
-    .align_x(Horizontal::Center);
+    .spacing(6)
+    .width(Length::Fill);
 
-    container(card)
+    container(body)
         .width(Length::Fill)
-        .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .padding(24)
-        .style(move |_| style::pane_bg(p.main_bg))
+        .padding(10)
+        .style(move |_| style::missing_file_banner(p))
         .into()
 }
 
@@ -222,7 +223,11 @@ fn view_sections_pane<'a>(
 
     let header_divider = rule::horizontal(1).style(move |_| style::divider_rule(p));
 
+    let missing_file = pl.file_missing || !pl.md_path.is_file();
     let mut header_col = column![title_col, header_divider].spacing(10);
+    if missing_file {
+        header_col = header_col.push(view_missing_file_banner(state, p));
+    }
 
     let tools_toggle = button(
         row![
@@ -253,7 +258,7 @@ fn view_sections_pane<'a>(
                 p,
                 Some(&state.icons.sync),
                 "Force Sync",
-                (!state.busy && !state.updating_ytdlp).then_some(Message::RunSync),
+                (!missing_file && !state.busy && !state.updating_ytdlp).then_some(Message::RunSync),
             )
         };
         let ai_btn = || {
@@ -261,7 +266,7 @@ fn view_sections_pane<'a>(
                 p,
                 Some(&state.icons.ai),
                 "AI-Organize",
-                Some(Message::AiOrganizeNotice),
+                (!missing_file).then_some(Message::AiOrganizeNotice),
             )
         };
         let cleanup_btn = || {
@@ -269,7 +274,7 @@ fn view_sections_pane<'a>(
                 p,
                 Some(&state.icons.wrench),
                 "Metadata Cleanup",
-                Some(Message::Ignore),
+                (!missing_file).then_some(Message::Ignore),
             )
         };
         if inner_w >= 334.0 {
@@ -464,14 +469,15 @@ fn centered_mgmt_btn<'a>(
     label: &'a str,
     on_press: Option<Message>,
 ) -> Element<'a, Message> {
+    let fg = if on_press.is_none() { p.dim } else { p.text };
     let mut inner = Row::new().spacing(5).align_y(Vertical::Center);
     if let Some(handle) = icon {
-        inner = inner.push(super::tint_svg(handle, 12.0, p.text));
+        inner = inner.push(super::tint_svg(handle, 12.0, fg));
     }
     inner = inner.push(
         text(label)
             .size(11)
-            .color(p.text)
+            .color(fg)
             .wrapping(text::Wrapping::None)
             .align_x(Horizontal::Center),
     );
@@ -628,21 +634,30 @@ pub fn mode_btn<'a>(
     p: style::Palette,
     label: &'a str,
     active: bool,
-    msg: Message,
+    msg: Option<Message>,
 ) -> Element<'a, Message> {
+    let disabled = msg.is_none();
     button(
         container(
             text(label)
                 .size(11.5)
-                .color(if active { p.text } else { p.muted }),
+                .color(if disabled {
+                    p.dim
+                } else if active {
+                    p.text
+                } else {
+                    p.muted
+                }),
         )
         .height(Length::Fill)
         .center_y(Length::Fill),
     )
     .height(22)
     .padding([0, 8])
-    .on_press(msg)
-    .style(move |_, s| style::segment_button(p, active, matches!(s, button::Status::Hovered)))
+    .on_press_maybe(msg)
+    .style(move |_, s| {
+        style::segment_button(p, active, !disabled && matches!(s, button::Status::Hovered))
+    })
     .into()
 }
 
@@ -677,19 +692,23 @@ pub fn playlist_toolbar_controls<'a>(
     .center_y(28)
     .style(move |_| style::search_box(p));
 
+    let missing_file = state
+        .playlists
+        .get(state.active_pl)
+        .is_some_and(|pl| pl.file_missing || !pl.md_path.is_file());
     let mode_toggle = container(
         row![
             mode_btn(
                 p,
                 "Visual",
                 state.mode == ViewMode::Visual,
-                Message::SetMode(ViewMode::Visual),
+                Some(Message::SetMode(ViewMode::Visual)),
             ),
             mode_btn(
                 p,
                 "Raw",
                 state.mode == ViewMode::Raw,
-                Message::SetMode(ViewMode::Raw),
+                (!missing_file).then_some(Message::SetMode(ViewMode::Raw)),
             ),
         ]
         .spacing(2)
@@ -2313,8 +2332,18 @@ pub fn view_track_context_menu<'a>(
     menu: &'a super::TrackContextMenu,
 ) -> Element<'a, Message> {
     let p = state.palette();
+    let missing_file = state
+        .playlists
+        .get(menu.playlist_idx)
+        .is_some_and(|pl| pl.file_missing || !pl.md_path.is_file());
     let menu_w = 184.0;
-    let menu_h = if menu.is_pending { 150.0 } else { 116.0 };
+    let menu_h = if missing_file {
+        if menu.is_pending { 86.0 } else { 52.0 }
+    } else if menu.is_pending {
+        150.0
+    } else {
+        116.0
+    };
     let x = menu.x.clamp(8.0, (state.window_width - menu_w - 12.0).max(8.0));
     let y = menu.y.clamp(8.0, (state.window_height - menu_h - 12.0).max(8.0));
 
@@ -2324,15 +2353,20 @@ pub fn view_track_context_menu<'a>(
             .padding([6, 10])
             .on_press(Message::OpenUrl(format!("https://youtu.be/{}", menu.id)))
             .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
-        button(text("Change Position").size(12.5).color(p.text))
-            .width(Length::Fill)
-            .padding([6, 10])
-            .on_press(Message::StartChangePosition)
-            .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
     ]
     .spacing(3);
 
-    if menu.is_pending {
+    if !missing_file {
+        items = items.push(
+            button(text("Change Position").size(12.5).color(p.text))
+                .width(Length::Fill)
+                .padding([6, 10])
+                .on_press(Message::StartChangePosition)
+                .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+        );
+    }
+
+    if menu.is_pending && !missing_file {
         items = items.push(
             button(
                 row![
@@ -2349,20 +2383,22 @@ pub fn view_track_context_menu<'a>(
         );
     }
 
-    items = items.push(
-        button(
-            row![
-                super::tint_svg(&state.icons.trash, 13.0, p.red_text),
-                text("Delete Song").size(12.5).color(p.red_text),
-            ]
-            .spacing(8)
-            .align_y(Vertical::Center),
-        )
-        .width(Length::Fill)
-        .padding([6, 10])
-        .on_press(Message::DeleteTrackFromMenu)
-        .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
-    );
+    if !missing_file {
+        items = items.push(
+            button(
+                row![
+                    super::tint_svg(&state.icons.trash, 13.0, p.red_text),
+                    text("Delete Song").size(12.5).color(p.red_text),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([6, 10])
+            .on_press(Message::DeleteTrackFromMenu)
+            .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+        );
+    }
 
     let card = opaque(
         container(items)

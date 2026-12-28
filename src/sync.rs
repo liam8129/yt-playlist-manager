@@ -939,8 +939,24 @@ pub fn sync_all_with_logs(
             emit(log_tx, "Sync paused.");
             break;
         }
+        let md_path = config::resolve_playlist_md_path(home, cfg, pl);
+        if !single_pass
+            && !md_path.is_file()
+            && (!pl.md_file.trim().is_empty()
+                || !cache::load_track_cache(home, &pl.name).tracks.is_empty())
+        {
+            let msg = format!(
+                "Playlist file not found for '{}' at {}. Skipping until located.",
+                pl.name,
+                md_path.display()
+            );
+            emit(log_tx, &msg);
+            cache::append_history(home, &msg);
+            logs.push(msg);
+            continue;
+        }
         if pl.source_of_truth == config::SourceOfTruth::Local {
-            let (msg, deferred) = sync_local_only(
+            let (msg, deferred) = match sync_local_only(
                 home,
                 cfg,
                 pl,
@@ -949,7 +965,16 @@ pub fn sync_all_with_logs(
                 first_pass,
                 log_tx,
                 cancel,
-            )?;
+            ) {
+                Ok(res) => res,
+                Err(err) if !single_pass && err.starts_with("Playlist file not found") => {
+                    emit(log_tx, &err);
+                    cache::append_history(home, &err);
+                    logs.push(err);
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
             logs.push(msg);
             if let Some(item) = deferred {
                 deferred_retries.push((pl, item.0, item.1));
@@ -976,7 +1001,7 @@ pub fn sync_all_with_logs(
                 return Err(e);
             }
         };
-        let (msg, deferred) = sync_with_remote(
+        let (msg, deferred) = match sync_with_remote(
             home,
             cfg,
             pl,
@@ -986,7 +1011,16 @@ pub fn sync_all_with_logs(
             first_pass,
             log_tx,
             cancel,
-        )?;
+        ) {
+            Ok(res) => res,
+            Err(err) if !single_pass && err.starts_with("Playlist file not found") => {
+                emit(log_tx, &err);
+                cache::append_history(home, &err);
+                logs.push(err);
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
         logs.push(msg);
         if let Some(item) = deferred {
             deferred_retries.push((pl, item.0, item.1));

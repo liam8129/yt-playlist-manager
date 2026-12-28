@@ -24,6 +24,16 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
     match msg {
         Message::RunSync => {
             state.moving_track = None;
+            if state
+                .playlists
+                .get(state.active_pl)
+                .is_some_and(|p| p.file_missing || !p.md_path.is_file())
+            {
+                return push_err(
+                    state,
+                    "Locate the missing .md file before syncing this playlist.",
+                );
+            }
             let force =
                 state.daemon_alive && state.daemon_running && state.daemon_next_sync_epoch.is_none();
             trigger_daemon_sync(
@@ -522,6 +532,10 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             let Some(pl) = state.playlists.get(state.active_pl) else {
                 return Task::none();
             };
+            if pl.file_missing || !pl.md_path.is_file() {
+                state.push_modal = None;
+                return Task::none();
+            }
             let pl_name = pl.name.clone();
             let needs_live =
                 !state.push_executing && pl.cached_tracks.iter().all(|t| t.archived) && !state.updating_ytdlp;

@@ -14,7 +14,7 @@ use super::workers::{
 };
 use crate::cache;
 use crate::config;
-use crate::markdown::{self, PlaylistDoc};
+use crate::markdown;
 use crate::sync;
 use crate::tools;
 use iced::widget::{Id, operation, text_editor};
@@ -131,6 +131,12 @@ pub(super) fn persist_doc_change(
     let Some(pl) = state.playlists.get_mut(pl_idx) else {
         return Task::none();
     };
+    if pl.file_missing || !pl.md_path.is_file() {
+        return push_err(
+            state,
+            "Cannot edit playlist while its .md file is missing.",
+        );
+    }
     let prev_raw = pl.raw_md.clone();
     let serialized = markdown::serialize(&pl.doc);
     if let Some(parent) = pl.md_path.parent() {
@@ -356,14 +362,18 @@ pub(super) fn refresh_active_file_missing(state: &mut AppState) {
     };
     let exists = pl.md_path.is_file();
     if !exists && !pl.file_missing {
+        let tc = cache::load_track_cache(&state.home, &pl.name);
         pl.file_missing = true;
-        pl.doc = PlaylistDoc {
-            title: pl.name.clone(),
-            url: pl.url.clone(),
-            root_tracks: Vec::new(),
-            sections: Vec::new(),
-        };
+        pl.doc = super::workers::doc_from_cache(&pl.name, &pl.url, &tc);
         pl.raw_md.clear();
+        if state.mode == ViewMode::Raw {
+            state.mode = ViewMode::Visual;
+        }
+        state.moving_track = None;
+        state.drag_track = None;
+        state.push_modal = None;
+        state.add_song_modal = None;
+        state.active_section = None;
     } else if exists && pl.file_missing {
         let raw_md = fs::read_to_string(&pl.md_path).unwrap_or_default();
         pl.doc = markdown::parse(&raw_md, &pl.name, &pl.url);
@@ -389,6 +399,12 @@ pub(super) fn save_raw_md(state: &mut AppState) -> Task<Message> {
     let Some(pl) = state.playlists.get_mut(state.active_pl) else {
         return Task::none();
     };
+    if pl.file_missing || !pl.md_path.is_file() {
+        return push_err(
+            state,
+            "Cannot save playlist while its .md file is missing.",
+        );
+    }
     let text = state.raw_editor.text();
     if let Some(parent) = pl.md_path.parent() {
         let _ = fs::create_dir_all(parent);

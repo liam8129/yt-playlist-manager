@@ -232,6 +232,14 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             }
         }
         Message::SetMode(mode) => {
+            if mode == ViewMode::Raw
+                && state
+                    .playlists
+                    .get(state.active_pl)
+                    .is_some_and(|p| p.file_missing || !p.md_path.is_file())
+            {
+                return Task::none();
+            }
             if state.mode != mode {
                 push_nav_history(state);
             }
@@ -366,6 +374,13 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
         Message::TrackPressDown(sec_idx, item_idx, title, url) => {
             state.context_menu = None;
             state.suppress_next_open = false;
+            if state
+                .playlists
+                .get(state.active_pl)
+                .is_some_and(|p| p.file_missing || !p.md_path.is_file())
+            {
+                return Task::none();
+            }
             if state.moving_track.is_none() {
                 state.drag_track = Some(DragTrack {
                     playlist_idx: state.active_pl,
@@ -401,7 +416,12 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             Task::none()
         }
         Message::StartChangePosition => {
-            if let Some(menu) = state.context_menu.take() {
+            if let Some(menu) = state.context_menu.take()
+                && state
+                    .playlists
+                    .get(menu.playlist_idx)
+                    .is_some_and(|p| !p.file_missing && p.md_path.is_file())
+            {
                 state.moving_track = Some(MovingTrack {
                     playlist_idx: menu.playlist_idx,
                     section_idx: menu.section_idx,
@@ -520,6 +540,12 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             let Some(pl) = state.playlists.get_mut(menu.playlist_idx) else {
                 return Task::none();
             };
+            if pl.file_missing || !pl.md_path.is_file() {
+                return push_err(
+                    state,
+                    "Cannot delete songs while the playlist .md file is missing.",
+                );
+            }
             let Some(removed) = markdown::remove_track_at(&mut pl.doc, menu.section_idx, menu.item_idx) else {
                 return Task::none();
             };
