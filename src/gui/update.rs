@@ -60,7 +60,6 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::SubmitConnect
         | Message::ConnectFinished(..) => update_playlists::handle_playlists(state, msg),
         Message::RunSync
-        | Message::SyncFinished(..)
         | Message::YtdlpUpdateFinished(..)
         | Message::OpenDaemonMenu
         | Message::CloseDaemonMenu

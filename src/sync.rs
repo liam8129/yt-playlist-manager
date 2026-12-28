@@ -685,6 +685,73 @@ pub fn delete_playlist_data(
     Ok(msg)
 }
 
+fn fetch_remote_or_net_err(
+    ytdlp: &Path,
+    cookies_from_browser: &str,
+    url: &str,
+    log_tx: Option<&Sender<SyncEvent>>,
+    cancel: Option<&AtomicBool>,
+    cancelled_msg: &str,
+) -> Result<RemotePlaylist, String> {
+    match fetch_remote_playlist(ytdlp, cookies_from_browser, url, cancel) {
+        Ok(r) => Ok(r),
+        Err(_) if is_cancelled(cancel) => {
+            emit(log_tx, cancelled_msg);
+            Err(cancelled_msg.to_string())
+        }
+        Err(e) => {
+            if !has_internet() {
+                if let Some(sender) = log_tx {
+                    let _ = sender.send(SyncEvent::NetworkLost);
+                }
+                return Err("No internet connection.".to_string());
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Validates a local `.md`, fetches remote metadata first, and registers it only on success.
+pub fn connect_local_md(
+    home: &Path,
+    cfg: &mut Config,
+    md_path: &Path,
+    source_of_truth: config::SourceOfTruth,
+    log_tx: Option<&Sender<SyncEvent>>,
+    cancel: Option<&AtomicBool>,
+) -> Result<(PlaylistConfig, String), String> {
+    if is_cancelled(cancel) {
+        return Err("Paused before connecting playlist.".to_string());
+    }
+    let (name, url, _) = validate_existing_md_file(home, cfg, md_path)?;
+    let ytdlp = require_ytdlp(home, cfg)?;
+    emit(log_tx, format!("[{name}] Fetching playlist metadata..."));
+    let remote = fetch_remote_or_net_err(
+        &ytdlp,
+        &cfg.cookies_from_browser,
+        &url,
+        log_tx,
+        cancel,
+        "Connect paused.",
+    )?;
+    let (mut pl, added_msg) = register_existing_md(home, cfg, md_path)?;
+    if source_of_truth != config::SourceOfTruth::Remote {
+        let target_url = normalize_playlist_url(&pl.url);
+        if let Some(cfg_pl) = cfg
+            .playlists
+            .iter_mut()
+            .find(|p| normalize_playlist_url(&p.url) == target_url)
+        {
+            cfg_pl.source_of_truth = source_of_truth;
+            pl.source_of_truth = source_of_truth;
+        }
+        config::save(home, cfg)?;
+    }
+    emit(log_tx, &added_msg);
+    let _ = prepare_remote_sync(home, cfg, &pl, remote, log_tx)?;
+    Ok((pl, added_msg))
+}
+
 /// Connects a remote playlist URL, creates its `.md` + metadata cache, and returns right before downloading.
 pub fn connect_url_only(
     home: &Path,
@@ -704,22 +771,14 @@ pub fn connect_url_only(
     let ytdlp = require_ytdlp(home, cfg)?;
 
     emit(log_tx, "Fetching playlist metadata...");
-    let remote = match fetch_remote_playlist(&ytdlp, &cfg.cookies_from_browser, &url, cancel) {
-        Ok(r) => r,
-        Err(_) if is_cancelled(cancel) => {
-            emit(log_tx, "Connect paused.");
-            return Err("Connect paused.".to_string());
-        }
-        Err(e) => {
-            if !has_internet() {
-                if let Some(sender) = log_tx {
-                    let _ = sender.send(SyncEvent::NetworkLost);
-                }
-                return Err("No internet connection.".to_string());
-            }
-            return Err(e);
-        }
-    };
+    let remote = fetch_remote_or_net_err(
+        &ytdlp,
+        &cfg.cookies_from_browser,
+        &url,
+        log_tx,
+        cancel,
+        "Connect paused.",
+    )?;
     let name = choose_playlist_name(&remote.title, &remote.id);
 
     let (entry, added_msg) = if let Some(existing) = cfg.playlists.iter().find(|p| p.url == url) {
@@ -939,7 +998,11 @@ fn prepare_remote_sync(
     let mut doc = if md_path.is_file() {
         let raw = fs::read_to_string(&md_path)
             .map_err(|e| format!("Failed reading {}: {e}", md_path.display()))?;
-        markdown::parse(&raw, &pl.name, &pl.url)
+        let mut parsed = markdown::parse(&raw, &pl.name, &pl.url);
+        if parsed.title.trim().is_empty() && !remote.title.trim().is_empty() {
+            parsed.title = remote.title.trim().to_string();
+        }
+        parsed
     } else {
         PlaylistDoc {
             title: pl.name.clone(),

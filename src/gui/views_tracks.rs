@@ -252,7 +252,7 @@ fn view_sections_pane<'a>(
             centered_mgmt_btn(
                 p,
                 Some(&state.icons.sync),
-                "Sync",
+                "Force Sync",
                 (!state.busy && !state.updating_ytdlp).then_some(Message::RunSync),
             )
         };

@@ -434,6 +434,18 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             let Some(menu) = state.context_menu.take() else {
                 return Task::none();
             };
+            if !state.daemon_alive {
+                return push_log(
+                    state,
+                    "Background daemon is not running. Start the daemon first to download tracks.",
+                );
+            }
+            if !state.daemon_running {
+                return push_log(
+                    state,
+                    "Background daemon is paused. Resume the daemon first to download tracks.",
+                );
+            }
             if state.busy || state.updating_ytdlp {
                 return push_log(state, "Wait for current background job before retrying download.");
             }
@@ -491,8 +503,12 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                     push_err(state, err)
                 }
             };
-            if let Some(target) = state.pending_sync.take().filter(|_| state.daemon_running && !state.updating_ytdlp) {
-                Task::batch([res_task, start_sync_task(state, target)])
+            if let Some(target) = state
+                .pending_sync
+                .take()
+                .filter(|_| state.daemon_alive && state.daemon_running && !state.updating_ytdlp)
+            {
+                Task::batch([res_task, trigger_daemon_sync(state, target, false)])
             } else {
                 res_task
             }
@@ -784,20 +800,42 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                 .trim_matches(|c| c == '"' || c == '\'')
                 .trim()
                 .to_string();
-            if raw_input.is_empty() || state.busy {
+            if raw_input.is_empty() {
                 return Task::none();
             }
             state.connect_error = None;
 
-            if sync::looks_like_local_md_input(&raw_input) {
-                return match sync::register_existing_md(&state.home, &mut state.cfg, Path::new(&raw_input)) {
+            let is_local_md = sync::looks_like_local_md_input(&raw_input);
+            let chosen_mode = state.connect_source_of_truth;
+            let needs_remote = !is_local_md || chosen_mode != config::SourceOfTruth::Local;
+
+            if state.busy {
+                state.connect_error = Some(
+                    "A sync or download is already running - please wait a moment and try again."
+                        .to_string(),
+                );
+                return Task::none();
+            }
+            if needs_remote && state.updating_ytdlp {
+                state.connect_error = Some(
+                    "Checking yt-dlp updates - please wait a moment and try again.".to_string(),
+                );
+                return Task::none();
+            }
+
+            if is_local_md && chosen_mode == config::SourceOfTruth::Local {
+                return match sync::register_existing_md(
+                    &state.home,
+                    &mut state.cfg,
+                    Path::new(&raw_input),
+                ) {
                     Ok((mut pl, added_msg)) => {
-                        let chosen_mode = state.connect_source_of_truth;
+                        let target_url = sync::normalize_playlist_url(&pl.url);
                         if let Some(cfg_pl) = state
                             .cfg
                             .playlists
                             .iter_mut()
-                            .find(|p| sync::normalize_playlist_url(&p.url) == sync::normalize_playlist_url(&pl.url))
+                            .find(|p| sync::normalize_playlist_url(&p.url) == target_url)
                         {
                             cfg_pl.source_of_truth = chosen_mode;
                             pl.source_of_truth = chosen_mode;
@@ -808,18 +846,32 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                         state.connect_url.clear();
                         state.connect_source_of_truth = config::SourceOfTruth::Remote;
                         reload_all(state);
-                        let target_url = sync::normalize_playlist_url(&pl.url);
                         let target_idx = state
                             .playlists
                             .iter()
                             .position(|p| sync::normalize_playlist_url(&p.url) == target_url)
                             .unwrap_or_else(|| state.playlists.len().saturating_sub(1));
                         let select_task = select_playlist_view(state, target_idx, None);
-
                         let log_task = push_highlight(state, added_msg);
                         let backfill_task = spawn_media_backfill(state);
-                        let sync_task = if state.online && !state.missing_tools.contains(&"yt-dlp") {
-                            start_sync_task(state, Some(pl.name))
+                        let sync_task = if !state.daemon_alive {
+                            push_log(
+                                state,
+                                format!(
+                                    "Connected '{}'. Start the daemon to download tracks.",
+                                    pl.name
+                                ),
+                            )
+                        } else if !state.daemon_running {
+                            push_log(
+                                state,
+                                format!(
+                                    "Connected '{}'. Resume the daemon to download tracks.",
+                                    pl.name
+                                ),
+                            )
+                        } else if state.online && !state.missing_tools.contains(&"yt-dlp") {
+                            trigger_daemon_sync(state, Some(pl.name), false)
                         } else {
                             Task::none()
                         };
@@ -832,18 +884,8 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                 };
             }
 
-            if state.updating_ytdlp {
-                state.connect_error = Some("Checking yt-dlp updates - please wait a moment and try again.".to_string());
-                return Task::none();
-            }
-            if state.busy {
-                state.connect_error = Some("A sync or download is already running - please wait a moment and try again.".to_string());
-                return Task::none();
-            }
-
-            let url = raw_input;
             state.busy = true;
-            let scroll = push_log(state, format!("Connecting {url}..."));
+            let scroll = push_log(state, format!("Connecting {raw_input}..."));
             let (tx, rx) = mpsc::channel();
             state.live_log_rx = Some(rx);
             let cancel = Arc::new(AtomicBool::new(false));
@@ -852,7 +894,20 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             let home = state.home.clone();
             let mut cfg = state.cfg.clone();
             let work = bg_task(
-                move || sync::connect_url_only(&home, &mut cfg, &url, Some(&tx), Some(&cancel)),
+                move || {
+                    if is_local_md {
+                        sync::connect_local_md(
+                            &home,
+                            &mut cfg,
+                            Path::new(&raw_input),
+                            chosen_mode,
+                            Some(&tx),
+                            Some(&cancel),
+                        )
+                    } else {
+                        sync::connect_url_only(&home, &mut cfg, &raw_input, Some(&tx), Some(&cancel))
+                    }
+                },
                 Message::ConnectFinished,
             );
             Task::batch([scroll, work])
@@ -865,6 +920,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             match res {
                 Ok((pl, _)) => {
                     state.connect_url.clear();
+                    state.connect_source_of_truth = config::SourceOfTruth::Remote;
                     state.connect_error = None;
                     reload_all(state);
                     let target_url = sync::normalize_playlist_url(&pl.url);
@@ -874,8 +930,24 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                         .position(|p| sync::normalize_playlist_url(&p.url) == target_url)
                         .unwrap_or_else(|| state.playlists.len().saturating_sub(1));
                     let select_task = select_playlist_view(state, target_idx, None);
-                    let sync_task = if state.online && !state.missing_tools.contains(&"yt-dlp") {
-                        start_sync_task(state, Some(pl.name))
+                    let sync_task = if !state.daemon_alive {
+                        push_log(
+                            state,
+                            format!(
+                                "Connected '{}'. Start the daemon to download tracks.",
+                                pl.name
+                            ),
+                        )
+                    } else if !state.daemon_running {
+                        push_log(
+                            state,
+                            format!(
+                                "Connected '{}'. Resume the daemon to download tracks.",
+                                pl.name
+                            ),
+                        )
+                    } else if state.online && !state.missing_tools.contains(&"yt-dlp") {
+                        trigger_daemon_sync(state, Some(pl.name), false)
                     } else {
                         Task::none()
                     };

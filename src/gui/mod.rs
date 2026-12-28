@@ -391,6 +391,9 @@ fn boot(
                 })
                 .map(|p| p.name.clone())
         });
+    let initial_daemon_log_pos = std::fs::metadata(daemon::log_file_path(&home))
+        .map(|m| m.len())
+        .unwrap_or(0);
     let mut state = AppState {
         settings: SettingsForm::from_config(&home, &cfg, &gui_cfg),
         color_picker_target: None,
@@ -510,6 +513,7 @@ fn boot(
         daemon_starting: false,
         daemon_running: start_daemon_running,
         daemon_next_sync_epoch: None,
+        daemon_log_pos: initial_daemon_log_pos,
         last_daemon_check_at: Instant::now(),
         live_log_rx: None,
         push_log_rx: None,

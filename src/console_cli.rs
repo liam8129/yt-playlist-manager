@@ -262,7 +262,7 @@ fn print_initial_tail(path: &Path, show_recent: bool, current_daemon_only: bool)
     let session_start = if current_daemon_only {
         lines
             .iter()
-            .rposition(|l| l.starts_with("ypm daemon started") || l.starts_with("Sync started"))
+            .rposition(|l| l.starts_with("ypm daemon started"))
             .unwrap_or(lines.len())
     } else {
         0
@@ -339,7 +339,8 @@ fn handle_command(home: &Path, term: &Mutex<TermState>, raw: &str, tailing_daemo
         }
         Command::Console { .. } => emit_out(term, "Already inside ypm console."),
         other => {
-            let is_stop = matches!(other, Command::Stop);
+            let is_lifecycle = matches!(other, Command::Stop | Command::Pause | Command::Resume);
+            let daemon_was_alive = is_lifecycle && tailing_daemon && daemon::status(home).is_some();
             let Ok(mut cfg) = config::load_or_create(home) else {
                 emit_out(term, "error: Failed loading config.toml.");
                 return true;
@@ -347,8 +348,13 @@ fn handle_command(home: &Path, term: &Mutex<TermState>, raw: &str, tailing_daemo
             match commands::run(home, &mut cfg, other, false, cli::use_color()) {
                 Ok(lines) => {
                     for line in lines {
-                        // The live daemon.log tailer already prints "ypm daemon stopped." on exit.
-                        if is_stop && tailing_daemon && line == "Daemon stopped." {
+                        // The live daemon.log tailer already prints pause, resume, and stop events.
+                        if daemon_was_alive
+                            && matches!(
+                                line.as_str(),
+                                "Daemon stopped." | "Daemon paused." | "Daemon resumed."
+                            )
+                        {
                             continue;
                         }
                         emit_out(term, line);

@@ -28,6 +28,7 @@ pub enum Command {
     Sync {
         target: Option<String>,
         wait: bool,
+        force: bool,
     },
     Daemon,
     Pause,
@@ -264,6 +265,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         "sync" => Ok(Command::Sync {
             target: pos.first().map(|s| (*s).to_string()),
             wait: rest.iter().any(|a| a == "--wait"),
+            force: rest.iter().any(|a| a == "--force" || a == "-f"),
         }),
         "push" => {
             let Some(&target) = pos.first() else {
@@ -392,10 +394,11 @@ pub fn format_help(topic: Option<&str>, color: bool) -> String {
                 write_entries(
                     &mut out,
                     &[
+                        ("-f, --force", "Cancel any running sync and start immediately"),
                         ("--wait", "Run in foreground and wait until sync finishes"),
                         ("-h, --help", "Print help"),
                     ],
-                    11,
+                    13,
                     color,
                 );
             }
@@ -632,6 +635,7 @@ mod tests {
             Command::Sync {
                 target: None,
                 wait: false,
+                force: false,
             }
         );
         assert_eq!(
@@ -639,6 +643,15 @@ mod tests {
             Command::Sync {
                 target: Some("Sample List".to_string()),
                 wait: true,
+                force: false,
+            }
+        );
+        assert_eq!(
+            parse_args(&vec_args(&["ypm", "sync", "Sample List", "--force"])).unwrap(),
+            Command::Sync {
+                target: Some("Sample List".to_string()),
+                wait: false,
+                force: true,
             }
         );
         assert_eq!(

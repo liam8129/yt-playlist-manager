@@ -351,6 +351,8 @@ pub fn view_add_playlist_page(state: &AppState) -> Element<'_, Message> {
     let is_local_md = crate::sync::looks_like_local_md_input(&state.connect_url);
     let btn_label = if state.busy {
         "Connecting..."
+    } else if !state.daemon_alive || !state.daemon_running {
+        "Connect"
     } else if is_local_md && state.connect_source_of_truth == crate::config::SourceOfTruth::Local {
         "Connect & Keep Local"
     } else {

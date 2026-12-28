@@ -683,9 +683,9 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             } else if !state.online && is_online {
                 state.online = true;
                 let msg = push_highlight(state, "Internet connection restored - restarting sync from start");
-                if state.daemon_running && !state.cfg.playlists.is_empty() {
+                if state.daemon_alive && state.daemon_running && !state.cfg.playlists.is_empty() {
                     if !state.busy && !state.updating_ytdlp {
-                        Task::batch([msg, start_sync_task(state, None)])
+                        Task::batch([msg, trigger_daemon_sync(state, None, false)])
                     } else {
                         state.pending_sync = Some(None);
                         msg

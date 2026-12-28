@@ -5,6 +5,7 @@ use super::console::push_log;
 use super::state::{AppState, LoadedPlaylist, Message, NavPage};
 use crate::cache;
 use crate::config::{self, Config, sanitize_name};
+use crate::daemon;
 use crate::markdown;
 use crate::push;
 use crate::sync;
@@ -13,33 +14,49 @@ use iced::{Font, Task};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-use std::sync::mpsc;
-use std::sync::Arc;
 
-pub(super) fn start_sync_task(state: &mut AppState, target: Option<String>) -> Task<Message> {
-    if state.updating_ytdlp {
-        state.pending_sync = Some(target);
-        return Task::none();
+pub(super) fn trigger_daemon_sync(
+    state: &mut AppState,
+    target: Option<String>,
+    force: bool,
+) -> Task<Message> {
+    if !state.daemon_alive {
+        return push_log(
+            state,
+            "Background daemon is not running. Start the daemon first to sync.",
+        );
     }
-    if state.busy {
-        return Task::none();
+    if !state.daemon_running {
+        return push_log(
+            state,
+            "Background daemon is paused. Resume the daemon first to sync.",
+        );
     }
-    state.busy = true;
-    let label = target.clone().unwrap_or_else(|| "all playlists".to_string());
-    let scroll = push_log(state, format!("Syncing {label}..."));
-    let (tx, rx) = mpsc::channel();
-    state.live_log_rx = Some(rx);
-    let cancel = Arc::new(AtomicBool::new(false));
-    state.sync_cancel = Some(cancel.clone());
-
-    let home = state.home.clone();
-    let cfg = state.cfg.clone();
-    let work = bg_task(
-        move || sync::sync_all_with_logs(&home, &cfg, target.as_deref(), Some(&tx), Some(&cancel)),
-        Message::SyncFinished,
-    );
-    Task::batch([scroll, work])
+    let is_syncing = state.daemon_next_sync_epoch.is_none();
+    if is_syncing && !force {
+        return push_log(
+            state,
+            "Wait for the current sync to finish (or use `sync --force`).",
+        );
+    }
+    let ok = if force {
+        daemon::force_sync_target(&state.home, target.as_deref())
+    } else {
+        daemon::trigger_sync_target(&state.home, target.as_deref())
+    };
+    if !ok {
+        return push_log(
+            state,
+            "Failed signaling background daemon. Try restarting the daemon.",
+        );
+    }
+    let label = target.unwrap_or_else(|| "all playlists".to_string());
+    let msg = if force && is_syncing {
+        format!("Force syncing {label} (cancelling current sync)...")
+    } else {
+        format!("Triggered daemon sync for {label}...")
+    };
+    push_log(state, msg)
 }
 
 pub(super) fn snapshot_preview_for_active(state: &AppState) -> Option<push::PushPreview> {

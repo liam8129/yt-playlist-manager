@@ -337,16 +337,20 @@ fn make_relative_path(base_dir: &Path, target: &Path) -> PathBuf {
 }
 
 fn parse_header_link(raw: &str) -> (String, Option<String>) {
-    if raw.starts_with('[') {
-        if let Some(mid) = raw.find("](") {
-            if let Some(end) = raw[mid + 2..].find(')') {
-                let title = raw[1..mid].trim().to_string();
-                let url = raw[mid + 2..mid + 2 + end].trim().to_string();
+    let trimmed = raw.trim();
+    if trimmed.starts_with('[') {
+        if let Some(mid) = trimmed.find("](") {
+            if let Some(end) = trimmed[mid + 2..].find(')') {
+                let title = trimmed[1..mid].trim().to_string();
+                let url = trimmed[mid + 2..mid + 2 + end].trim().to_string();
                 return (title, (!url.is_empty()).then_some(url));
             }
         }
     }
-    (raw.trim().to_string(), None)
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return (String::new(), Some(trimmed.to_string()));
+    }
+    (trimmed.to_string(), None)
 }
 
 fn parse_track_line(line: &str) -> Option<Track> {
@@ -601,6 +605,8 @@ mod tests {
 
     #[test]
     fn extracts_playlist_and_video_ids() {
+        assert_eq!(parse_header_link("https://example.com/playlist?list=TEST_01"), (String::new(), Some("https://example.com/playlist?list=TEST_01".to_string())));
+        assert_eq!(parse_header_link("[](https://example.com/playlist?list=TEST_01)"), (String::new(), Some("https://example.com/playlist?list=TEST_01".to_string())));
         assert_eq!(
             extract_playlist_id("https://example.com/playlist?list=PL_TEST_01&si=abc"),
             Some("PL_TEST_01".to_string())

@@ -9,9 +9,8 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -92,6 +91,13 @@ pub fn status(home: &Path) -> Option<DaemonStatus> {
     })
 }
 
+/// Persists the pause flag and cancels any in-progress sync on the running daemon.
+pub fn pause(home: &Path) -> Result<(), String> {
+    set_paused(home, true)?;
+    let _ = send_control(home, "PAUSE");
+    Ok(())
+}
+
 /// Requests a clean shutdown of the background daemon. Returns `Ok(false)` if none is running.
 pub fn stop(home: &Path) -> Result<bool, String> {
     let Some(_) = status(home) else {
@@ -111,7 +117,25 @@ pub fn stop(home: &Path) -> Result<bool, String> {
 
 /// Wakes a sleeping background daemon so it starts a sync cycle immediately.
 pub fn trigger_sync(home: &Path) -> bool {
-    send_control(home, "SYNC").is_some_and(|r| r.starts_with("OK"))
+    trigger_sync_target(home, None)
+}
+
+/// Wakes a sleeping background daemon to sync all playlists (`None`) or one named playlist.
+pub fn trigger_sync_target(home: &Path, target: Option<&str>) -> bool {
+    let cmd = match target {
+        Some(name) if !name.trim().is_empty() => format!("SYNC {}", name.trim()),
+        _ => "SYNC".to_string(),
+    };
+    send_control(home, &cmd).is_some_and(|r| r.starts_with("OK"))
+}
+
+/// Cancels any active sync on the background daemon and starts syncing `target` immediately.
+pub fn force_sync_target(home: &Path, target: Option<&str>) -> bool {
+    let cmd = match target {
+        Some(name) if !name.trim().is_empty() => format!("FORCE_SYNC {}", name.trim()),
+        _ => "FORCE_SYNC".to_string(),
+    };
+    send_control(home, &cmd).is_some_and(|r| r.starts_with("OK"))
 }
 
 fn spawn_detached_ypm(home: &Path, args: &[&str], env_key: &str) -> Result<u32, String> {
@@ -175,15 +199,6 @@ fn spawn_detached_ypm(home: &Path, args: &[&str], env_key: &str) -> Result<u32, 
     }
 }
 
-/// Spawns `ypm sync` detached from the current terminal, logging to `cache/logs/daemon.log`.
-pub fn spawn_detached_sync(home: &Path, target: Option<&str>) -> Result<u32, String> {
-    let mut args = vec!["sync"];
-    if let Some(name) = target {
-        args.push(name);
-    }
-    spawn_detached_ypm(home, &args, "YPM_SYNC_DETACHED")
-}
-
 /// Spawns `ypm daemon` detached from the current terminal, logging to `cache/logs/daemon.log`.
 pub fn spawn_detached(home: &Path) -> Result<String, String> {
     if let Some(st) = status(home) {
@@ -237,7 +252,7 @@ fn start_control_listener(
     home: &Path,
     stop_flag: Arc<AtomicBool>,
     sync_cancel: Arc<AtomicBool>,
-    wake_flag: Arc<AtomicBool>,
+    wake_target: Arc<Mutex<Option<Option<String>>>>,
     next_sync_epoch: Arc<AtomicU64>,
 ) -> Option<PathBuf> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
@@ -256,40 +271,97 @@ fn start_control_listener(
                 continue;
             };
             let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-            let mut buf = [0u8; 64];
+            let mut buf = [0u8; 256];
             let Ok(n) = stream.read(&mut buf) else {
                 continue;
             };
-            let cmd = String::from_utf8_lossy(&buf[..n]).trim().to_ascii_uppercase();
-            match cmd.as_str() {
-                "STATUS" => {
-                    let state = if is_paused(&home_bg) {
-                        "paused"
-                    } else {
-                        "active"
-                    };
-                    let next = next_sync_epoch.load(Ordering::Relaxed);
-                    let _ = stream.write_all(format!("OK {pid} {state} {next}\n").as_bytes());
+            let raw = String::from_utf8_lossy(&buf[..n]).trim().to_string();
+            let upper = raw.to_ascii_uppercase();
+            if upper == "STATUS" {
+                let state = if is_paused(&home_bg) {
+                    "paused"
+                } else {
+                    "active"
+                };
+                let next = next_sync_epoch.load(Ordering::Relaxed);
+                let _ = stream.write_all(format!("OK {pid} {state} {next}\n").as_bytes());
+            } else if upper == "PAUSE" {
+                let _ = set_paused(&home_bg, true);
+                sync_cancel.store(true, Ordering::Relaxed);
+                let _ = stream.write_all(b"OK paused\n");
+            } else if upper == "STOP" {
+                stop_flag.store(true, Ordering::Relaxed);
+                sync_cancel.store(true, Ordering::Relaxed);
+                let _ = stream.write_all(b"OK stopping\n");
+            } else if upper == "FORCE_SYNC" {
+                if let Ok(mut w) = wake_target.lock() {
+                    *w = Some(None);
                 }
-                "STOP" => {
-                    stop_flag.store(true, Ordering::Relaxed);
-                    sync_cancel.store(true, Ordering::Relaxed);
-                    let _ = stream.write_all(b"OK stopping\n");
+                sync_cancel.store(true, Ordering::Relaxed);
+                let _ = stream.write_all(b"OK forcing\n");
+            } else if let Some(rest) = raw
+                .get(..11)
+                .filter(|p| p.eq_ignore_ascii_case("FORCE_SYNC "))
+                .and_then(|_| raw.get(11..))
+            {
+                let name = rest.trim();
+                if let Ok(mut w) = wake_target.lock() {
+                    *w = Some((!name.is_empty()).then_some(name.to_string()));
                 }
-                "SYNC" => {
-                    wake_flag.store(true, Ordering::Relaxed);
-                    let _ = stream.write_all(b"OK waking\n");
+                sync_cancel.store(true, Ordering::Relaxed);
+                let _ = stream.write_all(b"OK forcing\n");
+            } else if upper == "SYNC" {
+                if let Ok(mut w) = wake_target.lock() {
+                    *w = Some(None);
                 }
-                _ => {
-                    let _ = stream.write_all(b"ERR unknown\n");
+                let _ = stream.write_all(b"OK waking\n");
+            } else if let Some(rest) = raw
+                .get(..5)
+                .filter(|p| p.eq_ignore_ascii_case("SYNC "))
+                .and_then(|_| raw.get(5..))
+            {
+                let name = rest.trim();
+                if let Ok(mut w) = wake_target.lock() {
+                    *w = Some((!name.is_empty()).then_some(name.to_string()));
                 }
+                let _ = stream.write_all(b"OK waking\n");
+            } else {
+                let _ = stream.write_all(b"ERR unknown\n");
             }
         }
     });
     Some(port_file)
 }
 
-/// Runs the sync loop synchronously (used by `ypm daemon --foreground` and detached children).
+fn sleep_for_interval(
+    home: &Path,
+    wait: Duration,
+    stop_flag: &AtomicBool,
+    wake_target: &Mutex<Option<Option<String>>>,
+    next_sync_epoch: &AtomicU64,
+) -> Option<Duration> {
+    let now_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    next_sync_epoch.store(now_epoch + wait.as_secs(), Ordering::Relaxed);
+    let sleep_until = Instant::now() + wait;
+    while Instant::now() < sleep_until {
+        if stop_flag.load(Ordering::Relaxed)
+            || wake_target.lock().is_ok_and(|w| w.is_some())
+        {
+            return None;
+        }
+        if is_paused(home) {
+            return Some(sleep_until.saturating_duration_since(Instant::now()));
+        }
+        let remaining = sleep_until.saturating_duration_since(Instant::now());
+        thread::sleep(remaining.min(POLL_INTERVAL));
+    }
+    None
+}
+
+/// Runs the sync loop synchronously (used by detached `ypm daemon` children).
 pub fn run(home: &Path, foreground: bool) -> Result<(), String> {
     if let Some(st) = status(home) {
         return Err(format!("Daemon is already running (pid {}).", st.pid));
@@ -298,13 +370,13 @@ pub fn run(home: &Path, foreground: bool) -> Result<(), String> {
     let log_path = log_file_path(home);
     let stop_flag = Arc::new(AtomicBool::new(false));
     let sync_cancel = Arc::new(AtomicBool::new(false));
-    let wake_flag = Arc::new(AtomicBool::new(false));
+    let wake_target: Arc<Mutex<Option<Option<String>>>> = Arc::new(Mutex::new(None));
     let next_sync_epoch = Arc::new(AtomicU64::new(0));
     let port_file = start_control_listener(
         home,
         Arc::clone(&stop_flag),
         Arc::clone(&sync_cancel),
-        Arc::clone(&wake_flag),
+        Arc::clone(&wake_target),
         Arc::clone(&next_sync_epoch),
     );
 
@@ -315,23 +387,37 @@ pub fn run(home: &Path, foreground: bool) -> Result<(), String> {
     );
     let mut last_update_check: Option<Instant> = None;
     let mut was_paused = false;
+    let mut resume_full_sync = false;
+    let mut paused_remaining: Option<Duration> = None;
 
     while !stop_flag.load(Ordering::Relaxed) {
         if is_paused(home) {
             next_sync_epoch.store(0, Ordering::Relaxed);
+            resume_full_sync = false;
             if !was_paused {
                 log_daemon(&log_path, foreground, "Daemon paused; waiting...");
                 was_paused = true;
             }
-            wake_flag.store(false, Ordering::Relaxed);
+            if let Ok(mut w) = wake_target.lock() {
+                *w = None;
+            }
             thread::sleep(PAUSE_POLL_INTERVAL);
             continue;
         }
         if was_paused {
             log_daemon(&log_path, foreground, "Daemon resumed.");
             was_paused = false;
+            if let Some(rem) = paused_remaining.take()
+                && !rem.is_zero()
+                && wake_target.lock().is_ok_and(|w| w.is_none())
+            {
+                paused_remaining =
+                    sleep_for_interval(home, rem, &stop_flag, &wake_target, &next_sync_epoch);
+                continue;
+            }
         }
-        wake_flag.store(false, Ordering::Relaxed);
+        let target_opt = wake_target.lock().ok().and_then(|mut w| w.take()).flatten();
+        let is_full_sync = target_opt.is_none();
         sync_cancel.store(false, Ordering::Relaxed);
         next_sync_epoch.store(0, Ordering::Relaxed);
 
@@ -375,33 +461,55 @@ pub fn run(home: &Path, foreground: bool) -> Result<(), String> {
                     append_log(&log_bg, &line);
                 }
             });
-            if let Err(err) = sync::sync_all_with_logs(home, &cfg, None, Some(&tx), Some(&sync_cancel)) {
+            if let Err(err) = sync::sync_all_with_logs(
+                home,
+                &cfg,
+                target_opt.as_deref(),
+                Some(&tx),
+                Some(&sync_cancel),
+            ) {
                 log_daemon(&log_path, foreground, &format!("Sync cycle error: {err}"));
             }
             drop(tx);
             let _ = writer.join();
-        } else if let Err(err) = sync::sync_all_with_logs(home, &cfg, None, None, Some(&sync_cancel)) {
+        } else if let Err(err) = sync::sync_all_with_logs(
+            home,
+            &cfg,
+            target_opt.as_deref(),
+            None,
+            Some(&sync_cancel),
+        ) {
             log_daemon(&log_path, foreground, &format!("Sync cycle error: {err}"));
+        }
+
+        let has_wake = wake_target.lock().is_ok_and(|w| w.is_some());
+        if has_wake && is_full_sync {
+            resume_full_sync = true;
+        } else if is_full_sync && !has_wake {
+            resume_full_sync = false;
+        }
+        if stop_flag.load(Ordering::Relaxed) || is_paused(home) {
+            continue;
+        }
+        if has_wake {
+            continue;
+        }
+        if resume_full_sync {
+            resume_full_sync = false;
+            log_daemon(&log_path, foreground, "Resuming scheduled sync...");
+            continue;
         }
 
         let minutes = cfg
             .sync_interval_minutes
             .max(crate::config::MIN_SYNC_INTERVAL_MINUTES);
-        let wait_secs = minutes * 60;
-        let now_epoch = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        next_sync_epoch.store(now_epoch + wait_secs, Ordering::Relaxed);
-        let sleep_until = Instant::now() + Duration::from_secs(wait_secs);
-        while Instant::now() < sleep_until {
-            if stop_flag.load(Ordering::Relaxed) || wake_flag.load(Ordering::Relaxed) || is_paused(home)
-            {
-                break;
-            }
-            let remaining = sleep_until.saturating_duration_since(Instant::now());
-            thread::sleep(remaining.min(POLL_INTERVAL));
-        }
+        paused_remaining = sleep_for_interval(
+            home,
+            Duration::from_secs(minutes * 60),
+            &stop_flag,
+            &wake_target,
+            &next_sync_epoch,
+        );
     }
 
     log_daemon(&log_path, foreground, "ypm daemon stopped.");
@@ -435,13 +543,13 @@ mod tests {
         let _ = fs::remove_dir_all(&home);
         let stop_flag = Arc::new(AtomicBool::new(false));
         let sync_cancel = Arc::new(AtomicBool::new(false));
-        let wake_flag = Arc::new(AtomicBool::new(false));
+        let wake_target: Arc<Mutex<Option<Option<String>>>> = Arc::new(Mutex::new(None));
         let next_sync_epoch = Arc::new(AtomicU64::new(1_766_804_752));
         let pf = start_control_listener(
             &home,
             Arc::clone(&stop_flag),
             Arc::clone(&sync_cancel),
-            Arc::clone(&wake_flag),
+            Arc::clone(&wake_target),
             Arc::clone(&next_sync_epoch),
         )
         .expect("bind listener");
@@ -454,7 +562,21 @@ mod tests {
         assert_eq!(st.next_sync_epoch, Some(1_766_804_752));
 
         assert!(trigger_sync(&home));
-        assert!(wake_flag.load(Ordering::Relaxed));
+        assert_eq!(*wake_target.lock().unwrap(), Some(None));
+        assert!(trigger_sync_target(&home, Some("Sample Mix")));
+        assert_eq!(
+            *wake_target.lock().unwrap(),
+            Some(Some("Sample Mix".to_string()))
+        );
+        assert!(!sync_cancel.load(Ordering::Relaxed));
+
+        assert!(force_sync_target(&home, Some("Priority Mix")));
+        assert_eq!(
+            *wake_target.lock().unwrap(),
+            Some(Some("Priority Mix".to_string()))
+        );
+        assert!(sync_cancel.load(Ordering::Relaxed));
+        sync_cancel.store(false, Ordering::Relaxed);
 
         let _ = send_control(&home, "STOP");
         assert!(stop_flag.load(Ordering::Relaxed));

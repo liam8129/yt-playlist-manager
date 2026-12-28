@@ -72,7 +72,7 @@ pub fn run(
             if daemon::is_paused(home) {
                 return Ok(vec!["Daemon is already paused.".to_string()]);
             }
-            daemon::set_paused(home, true)?;
+            daemon::pause(home)?;
             Ok(vec!["Daemon paused.".to_string()])
         }
         Command::Resume => {
@@ -80,7 +80,6 @@ pub fn run(
                 return Ok(vec!["Daemon is already running.".to_string()]);
             }
             daemon::set_paused(home, false)?;
-            let _ = daemon::trigger_sync(home);
             Ok(vec!["Daemon resumed.".to_string()])
         }
         Command::Stop => {
@@ -138,16 +137,24 @@ pub fn run(
             let path = PathBuf::from(cleaned);
             let mut out = Vec::new();
             let pl = if sync::looks_like_local_md_input(cleaned) && path.is_file() {
-                let (mut pl, msg) = sync::register_existing_md(home, cfg, &path)?;
-                out.push(msg);
-                if let Some(mode) = source
-                    && let Some(entry) = cfg.playlists.iter_mut().find(|p| p.name == pl.name)
-                {
-                    entry.source_of_truth = mode;
-                    pl.source_of_truth = mode;
-                    config::save(home, cfg)?;
+                let effective_mode = source.unwrap_or(config::SourceOfTruth::Remote);
+                if effective_mode == config::SourceOfTruth::Local {
+                    let (mut pl, msg) = sync::register_existing_md(home, cfg, &path)?;
+                    out.push(msg);
+                    if let Some(entry) = cfg.playlists.iter_mut().find(|p| p.name == pl.name) {
+                        entry.source_of_truth = effective_mode;
+                        pl.source_of_truth = effective_mode;
+                        config::save(home, cfg)?;
+                    }
+                    pl
+                } else {
+                    let (pl, msg) =
+                        sync::connect_local_md(home, cfg, &path, effective_mode, None, None)?;
+                    if !interactive_stdin {
+                        out.push(msg);
+                    }
+                    pl
                 }
-                pl
             } else {
                 let (mut pl, msg) = sync::connect_url_only(home, cfg, &url, None, None)?;
                 if !interactive_stdin {
@@ -167,18 +174,20 @@ pub fn run(
                 out.push(format!("Triggered background daemon to sync '{}'.", pl.name));
             } else {
                 out.push(format!(
-                    "Connected '{}'. Run `ypm sync` (or `ypm daemon`) to download tracks.",
+                    "Connected '{}'. Run `ypm daemon` to download tracks.",
                     pl.name
                 ));
             }
             Ok(out)
         }
-        Command::Sync { target, wait } => {
+        Command::Sync {
+            target,
+            wait,
+            force,
+        } => {
             let _ = sync::discover_folder_playlists(home, cfg);
-            if std::env::var_os("YPM_SYNC_DETACHED").is_some() {
-                println!("Sync started (pid {})", std::process::id());
-                sync::sync_all(home, cfg, target.as_deref())?;
-                return Ok(Vec::new());
+            if force && wait {
+                return Err("Cannot combine --force with --wait.".to_string());
             }
             if cfg.playlists.is_empty() {
                 return Err("No playlists configured yet. Run `ypm connect <url>` first.".to_string());
@@ -188,27 +197,40 @@ pub fn run(
             {
                 return Err(format!("No playlist matching '{name}' found in config.toml."));
             }
-            if let Some(pid) = sync::active_sync_pid(home) {
+            match daemon::status(home) {
+                None => {
+                    return Err("Daemon is not running. Run `ypm daemon` first to sync.".to_string());
+                }
+                Some(st) if st.paused => {
+                    return Err("Daemon is paused. Run `ypm resume` first to sync.".to_string());
+                }
+                Some(_) => {}
+            }
+            if !force
+                && let Some(pid) = sync::active_sync_pid(home)
+            {
                 return Err(format!(
-                    "Another sync is already running (pid {pid}). Wait for it to finish."
+                    "Another sync is already running (pid {pid}). Wait for it to finish or pass --force."
                 ));
             }
             if wait {
                 let lines = sync::sync_all(home, cfg, target.as_deref())?;
                 return Ok(if interactive_stdin { Vec::new() } else { lines });
             }
-            if target.is_none() && daemon::status(home).is_some_and(|st| !st.paused) {
-                let _ = daemon::trigger_sync(home);
-                Ok(vec![
-                    "Sync triggered on background daemon. Run `ypm console` to follow progress."
-                        .to_string(),
-                ])
+            let ok = if force {
+                daemon::force_sync_target(home, target.as_deref())
             } else {
-                let pid = daemon::spawn_detached_sync(home, target.as_deref())?;
-                Ok(vec![format!(
-                    "Sync started in background (pid {pid}). Run `ypm console` to follow progress."
-                )])
+                daemon::trigger_sync_target(home, target.as_deref())
+            };
+            if !ok {
+                return Err("Failed signaling background daemon.".to_string());
             }
+            let msg = if force {
+                "Force sync triggered on background daemon. Run `ypm console` to follow progress."
+            } else {
+                "Sync triggered on background daemon. Run `ypm console` to follow progress."
+            };
+            Ok(vec![msg.to_string()])
         }
         Command::Push {
             target,

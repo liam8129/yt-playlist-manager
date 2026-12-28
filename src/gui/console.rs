@@ -5,15 +5,17 @@ use super::persist;
 use super::state::{AppState, LogLine, Message, NavPage, SettingsForm};
 use super::style;
 use super::update;
-use super::workers::{spawn_cached_thumbs_decode, spawn_media_backfill, start_sync_task};
+use super::workers::{spawn_cached_thumbs_decode, spawn_media_backfill, trigger_daemon_sync};
 use crate::cache;
 use crate::cli::{self, Command};
 use crate::commands;
 use crate::config;
+use crate::daemon;
 use crate::sync;
 use iced::widget::operation;
 use iced::{Point, Task, window};
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 pub(super) fn console_log_file_path(home: &Path) -> PathBuf {
@@ -168,7 +170,95 @@ pub(super) fn drain_live_logs(state: &mut AppState) -> Task<Message> {
         state.deps_status = Some(line.clone());
         scroll = push_log(state, line);
     }
-    Task::batch([scroll, meta_task])
+    let daemon_task = drain_daemon_log(state);
+    Task::batch([scroll, meta_task, daemon_task])
+}
+
+pub(super) fn drain_daemon_log(state: &mut AppState) -> Task<Message> {
+    let path = daemon::log_file_path(&state.home);
+    let Ok(mut file) = fs::File::open(&path) else {
+        return Task::none();
+    };
+    let Ok(meta) = file.metadata() else {
+        return Task::none();
+    };
+    let len = meta.len();
+    if len < state.daemon_log_pos {
+        state.daemon_log_pos = 0;
+    }
+    if len == state.daemon_log_pos {
+        return Task::none();
+    }
+    let to_read = (len - state.daemon_log_pos).min(64 * 1024) as usize;
+    if file.seek(SeekFrom::Start(state.daemon_log_pos)).is_err() {
+        return Task::none();
+    }
+    let mut buf = vec![0u8; to_read];
+    let Ok(n) = file.read(&mut buf) else {
+        return Task::none();
+    };
+    let slice = &buf[..n];
+    let Some(last_nl) = slice.iter().rposition(|&b| b == b'\n') else {
+        return Task::none();
+    };
+    state.daemon_log_pos += (last_nl + 1) as u64;
+    let chunk = String::from_utf8_lossy(&slice[..=last_nl]);
+    let mut added = false;
+    let mut should_reload = false;
+    for raw_line in chunk.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            continue;
+        }
+        let kind = if line.contains("error") || line.contains("Error") || line.contains("Failed") {
+            style::LogKind::Error
+        } else if line.contains("Downloaded:") {
+            should_reload = true;
+            style::LogKind::Highlight
+        } else {
+            style::LogKind::Info
+        };
+        if line.contains("Sync cycle error:") || line.contains("Failed downloading") {
+            should_reload = true;
+        }
+        let track_id = line
+            .rsplit_once('(')
+            .and_then(|(_, tail)| tail.strip_suffix(')'))
+            .filter(|id| {
+                id.len() == 11
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            })
+            .map(str::to_string);
+        state.logs.push(LogLine {
+            text: line.to_string(),
+            kind,
+            track_id,
+        });
+        added = true;
+    }
+    if !added {
+        return Task::none();
+    }
+    if state.logs.len() > 250 {
+        let excess = state.logs.len() - 250;
+        state.logs.drain(0..excess);
+    }
+    state.console_rev = state.console_rev.wrapping_add(1);
+    let scroll = if (state.console_open || state.console_window.is_some()) && state.console_at_bottom
+    {
+        operation::snap_to_end(state.console_id.clone())
+    } else {
+        Task::none()
+    };
+    if should_reload {
+        reload_all(state);
+        sync_raw_editor_if_visible(state);
+        Task::batch([scroll, spawn_cached_thumbs_decode(state), spawn_media_backfill(state)])
+    } else {
+        scroll
+    }
 }
 
 pub(super) fn docked_console_size(state: &AppState) -> (f32, f32) {
@@ -257,11 +347,19 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
             let text = cli::format_help(topic.as_deref(), true);
             push_log(state, text.trim_end().to_string())
         }
-        Command::Sync { target, .. } => {
-            if state.busy || state.updating_ytdlp {
-                push_log(state, "A background task is already running.")
+        Command::Sync { target, force, .. } => {
+            if !state.daemon_alive {
+                push_log(
+                    state,
+                    "Background daemon is not running. Start the daemon first to sync.",
+                )
+            } else if !state.daemon_running {
+                push_log(
+                    state,
+                    "Background daemon is paused. Resume the daemon first to sync.",
+                )
             } else {
-                start_sync_task(state, target)
+                trigger_daemon_sync(state, target, force)
             }
         }
         Command::Reload => reload_config_and_state(state),

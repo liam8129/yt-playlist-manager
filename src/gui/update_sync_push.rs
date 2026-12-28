@@ -24,48 +24,13 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
     match msg {
         Message::RunSync => {
             state.moving_track = None;
-            start_sync_task(
+            let force =
+                state.daemon_alive && state.daemon_running && state.daemon_next_sync_epoch.is_none();
+            trigger_daemon_sync(
                 state,
                 state.playlists.get(state.active_pl).map(|p| p.name.clone()),
+                force,
             )
-        }
-        Message::SyncFinished(res) => {
-            state.busy = false;
-            let drain = drain_live_logs(state);
-            state.live_log_rx = None;
-            state.sync_cancel = None;
-            let mins = state
-                .cfg
-                .sync_interval_minutes
-                .max(config::MIN_SYNC_INTERVAL_MINUTES);
-            state.next_sync_at = Instant::now() + Duration::from_secs(mins * 60);
-            let done_task = match res {
-                Ok(_) => {
-                    reload_all(state);
-                    sync_raw_editor_if_visible(state);
-                    let summary_log = push_highlight(state, "Manual sync finished");
-                    Task::batch([
-                        drain,
-                        summary_log,
-                        spawn_cached_thumbs_decode(state),
-                        spawn_media_backfill(state),
-                    ])
-                }
-                Err(err) => {
-                    reload_all(state);
-                    let e = push_err(state, format!("Sync error: {err}"));
-                    Task::batch([drain, e])
-                }
-            };
-            if let Some(target) = state
-                .pending_sync
-                .take()
-                .filter(|_| state.daemon_running && !state.updating_ytdlp)
-            {
-                Task::batch([done_task, start_sync_task(state, target)])
-            } else {
-                done_task
-            }
         }
         Message::YtdlpUpdateFinished(res) => {
             state.updating_ytdlp = false;
@@ -75,8 +40,12 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                 Ok(msg) => push_highlight(state, msg),
                 Err(err) => push_err(state, format!("yt-dlp update check failed: {err}")),
             };
-            if let Some(target) = state.pending_sync.take() {
-                Task::batch([log_task, start_sync_task(state, target)])
+            if let Some(target) = state
+                .pending_sync
+                .take()
+                .filter(|_| state.daemon_alive && state.daemon_running)
+            {
+                Task::batch([log_task, trigger_daemon_sync(state, target, false)])
             } else {
                 log_task
             }
@@ -112,14 +81,14 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                     }
                     state.daemon_running = false;
                     state.pending_sync = None;
-                    let _ = daemon::set_paused(&state.home, true);
+                    let _ = daemon::pause(&state.home);
                     if let Some(cancel) = &state.sync_cancel {
                         cancel.store(true, Ordering::Relaxed);
                     }
                     if state.busy {
-                        push_log(state, "Pausing active download and background daemon...")
+                        push_log(state, "Pausing active download...")
                     } else {
-                        push_log(state, "Background daemon paused")
+                        Task::none()
                     }
                 }
                 DaemonAction::Resume => {
@@ -128,30 +97,32 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                     }
                     state.daemon_running = true;
                     let _ = daemon::set_paused(&state.home, false);
-                    let _ = daemon::trigger_sync(&state.home);
-                    push_highlight(state, "Background daemon resumed")
+                    Task::none()
                 }
                 DaemonAction::Stop => {
                     if !state.daemon_alive {
                         return Task::none();
                     }
+                    state.pending_sync = None;
+                    if let Some(cancel) = &state.sync_cancel {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
                     let home = state.home.clone();
-                    let log = push_log(state, "Stopping background daemon...");
                     let stop_task = bg_task(move || daemon::stop(&home), Message::DaemonStopped);
-                    Task::batch([log, stop_task])
+                    stop_task
                 }
             }
         }
         Message::DaemonStarted(res) => {
             state.daemon_starting = false;
             match res {
-                Ok(msg) => {
+                Ok(_) => {
                     if let Some(st) = daemon::status(&state.home) {
                         state.daemon_alive = true;
                         state.daemon_running = !st.paused;
                         state.daemon_next_sync_epoch = st.next_sync_epoch;
                     }
-                    push_highlight(state, msg)
+                    drain_daemon_log(state)
                 }
                 Err(err) => push_err(state, err),
             }
@@ -160,7 +131,7 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             Ok(true) => {
                 state.daemon_alive = false;
                 state.daemon_next_sync_epoch = None;
-                push_highlight(state, "Background daemon stopped.")
+                drain_daemon_log(state)
             }
             Ok(false) => {
                 state.daemon_alive = false;
@@ -170,10 +141,24 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             Err(err) => push_err(state, err),
         },
         Message::DaemonStatusChecked(st) => {
+            let was_syncing = state.daemon_alive
+                && state.daemon_running
+                && state.daemon_next_sync_epoch.is_none();
             state.daemon_alive = st.is_some();
             state.daemon_next_sync_epoch = st.as_ref().and_then(|s| s.next_sync_epoch);
             if let Some(s) = st {
                 state.daemon_running = !s.paused;
+            }
+            let now_idle = state.daemon_alive
+                && state.daemon_running
+                && state.daemon_next_sync_epoch.is_some();
+            if was_syncing && now_idle {
+                reload_all(state);
+                sync_raw_editor_if_visible(state);
+                return Task::batch([
+                    spawn_cached_thumbs_decode(state),
+                    spawn_media_backfill(state),
+                ]);
             }
             Task::none()
         }
@@ -206,7 +191,15 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                 state.checking_net = true;
                 task = Task::batch([task, bg_task(sync::has_internet, Message::NetStatusChecked)]);
             }
-            if !state.boot_loading && now.duration_since(state.last_daemon_check_at) >= Duration::from_secs(3) {
+            let daemon_poll = if state.daemon_alive
+                && state.daemon_running
+                && state.daemon_next_sync_epoch.is_none()
+            {
+                Duration::from_secs(1)
+            } else {
+                Duration::from_secs(3)
+            };
+            if !state.boot_loading && now.duration_since(state.last_daemon_check_at) >= daemon_poll {
                 state.last_daemon_check_at = now;
                 if daemon::port_file_path(&state.home).is_file() {
                     let home = state.home.clone();
