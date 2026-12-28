@@ -72,7 +72,16 @@ pub fn is_unavailable_error(err: &str) -> bool {
         || lower.contains("this video is private")
         || lower.contains("video unavailable")
         || lower.contains("this video is unavailable")
+        || lower.contains("this video is not available")
         || lower.contains("this video has been removed")
+        || lower.contains("this video has been deleted")
+        || lower.contains("no longer available")
+        || lower.contains("not available in your country")
+        || lower.contains("uploader has not made this video available")
+        || lower.contains("members-only")
+        || lower.contains("copyright claim")
+        || lower.contains("copyright grounds")
+        || lower.contains("video has been blocked")
         || lower.contains("account associated with this video has been terminated")
         || lower.contains("sign in if you've been granted access")
 }
@@ -917,6 +926,13 @@ pub fn sync_all_with_logs(
         return Ok(vec!["Offline: waiting for internet connection.".to_string()]);
     }
 
+    let single_pass = selected.len() == 1;
+    let first_pass = if single_pass {
+        DownloadPass::All
+    } else {
+        DownloadPass::FreshOnly
+    };
+    let mut deferred_retries: Vec<(&PlaylistConfig, PlaylistDoc, TrackCache)> = Vec::new();
     let mut logs = Vec::new();
     for pl in selected {
         if is_cancelled(cancel) {
@@ -924,15 +940,20 @@ pub fn sync_all_with_logs(
             break;
         }
         if pl.source_of_truth == config::SourceOfTruth::Local {
-            logs.push(sync_local_only(
+            let (msg, deferred) = sync_local_only(
                 home,
                 cfg,
                 pl,
                 &ytdlp,
                 ffmpeg_dir.as_deref(),
+                first_pass,
                 log_tx,
                 cancel,
-            )?);
+            )?;
+            logs.push(msg);
+            if let Some(item) = deferred {
+                deferred_retries.push((pl, item.0, item.1));
+            }
             if is_cancelled(cancel) || !has_internet() {
                 break;
             }
@@ -955,18 +976,59 @@ pub fn sync_all_with_logs(
                 return Err(e);
             }
         };
-        logs.push(sync_with_remote(
+        let (msg, deferred) = sync_with_remote(
             home,
             cfg,
             pl,
             &ytdlp,
             ffmpeg_dir.as_deref(),
             remote,
+            first_pass,
             log_tx,
             cancel,
-        )?);
+        )?;
+        logs.push(msg);
+        if let Some(item) = deferred {
+            deferred_retries.push((pl, item.0, item.1));
+        }
         if is_cancelled(cancel) || !has_internet() {
             break;
+        }
+    }
+
+    if !single_pass && !is_cancelled(cancel) && has_internet() {
+        for (pl, doc, mut track_cache) in deferred_retries {
+            if is_cancelled(cancel) || !has_internet() {
+                break;
+            }
+            let (newly_downloaded, failed_now, m3u8_count, halted) = finalize_downloads_and_m3u8(
+                home,
+                cfg,
+                pl,
+                &doc,
+                &mut track_cache,
+                &ytdlp,
+                ffmpeg_dir.as_deref(),
+                DownloadPass::FailedOnly,
+                log_tx,
+                cancel,
+            )?;
+            if newly_downloaded > 0 || failed_now > 0 || halted.is_some() {
+                let msg = if let Some(reason) = halted {
+                    format!(
+                        "[{}] Retry sync {reason} ({newly_downloaded} downloaded).",
+                        pl.name
+                    )
+                } else {
+                    format!(
+                        "[{}] Retried failed tracks | audio: {newly_downloaded} downloaded, {failed_now} failed | {m3u8_count} .m3u8 file(s)",
+                        pl.name
+                    )
+                };
+                emit(log_tx, &msg);
+                cache::append_history(home, &msg);
+                logs.push(msg);
+            }
         }
     }
     Ok(logs)
@@ -1101,15 +1163,17 @@ fn prepare_remote_sync(
     Ok((doc, track_cache, diff))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_local_only(
     home: &Path,
     cfg: &Config,
     pl: &PlaylistConfig,
     ytdlp: &Path,
     ffmpeg_dir: Option<&Path>,
+    pass: DownloadPass,
     log_tx: Option<&Sender<SyncEvent>>,
     cancel: Option<&AtomicBool>,
-) -> Result<String, String> {
+) -> Result<(String, Option<(PlaylistDoc, TrackCache)>), String> {
     let md_path = config::resolve_playlist_md_path(home, cfg, pl);
     if !md_path.is_file() {
         return Err(format!(
@@ -1135,6 +1199,7 @@ fn sync_local_only(
         &mut track_cache,
         ytdlp,
         ffmpeg_dir,
+        pass,
         log_tx,
         cancel,
     )?;
@@ -1148,7 +1213,8 @@ fn sync_local_only(
     };
     emit(log_tx, &msg);
     cache::append_history(home, &msg);
-    Ok(msg)
+    let deferred = matches!(pass, DownloadPass::FreshOnly).then_some((doc, track_cache));
+    Ok((msg, deferred))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1160,6 +1226,7 @@ fn finalize_downloads_and_m3u8(
     track_cache: &mut TrackCache,
     ytdlp: &Path,
     ffmpeg_dir: Option<&Path>,
+    pass: DownloadPass,
     log_tx: Option<&Sender<SyncEvent>>,
     cancel: Option<&AtomicBool>,
 ) -> Result<(usize, usize, usize, Option<&'static str>), String> {
@@ -1183,18 +1250,23 @@ fn finalize_downloads_and_m3u8(
         cfg.download_concurrency,
         &mut manifest,
         track_cache,
+        pass,
         log_tx,
         cancel,
     );
     cache::save_manifest(home, &manifest)?;
     let _ = cache::save_track_cache(home, &pl.name, track_cache);
 
-    let downloaded_map = collect_downloaded_paths(doc, &downloads_root, &manifest);
-    emit(
-        log_tx,
-        format!("[{}] Organizing .m3u8 playlists...", pl.name),
-    );
-    let m3u8_files = markdown::write_m3u8_files(doc, &playlist_dl_dir, &downloaded_map)?;
+    let m3u8_count = if matches!(pass, DownloadPass::FailedOnly) && newly_downloaded == 0 {
+        0
+    } else {
+        let downloaded_map = collect_downloaded_paths(doc, &downloads_root, &manifest);
+        emit(
+            log_tx,
+            format!("[{}] Organizing .m3u8 playlists...", pl.name),
+        );
+        markdown::write_m3u8_files(doc, &playlist_dl_dir, &downloaded_map)?.len()
+    };
     let halted = if network_lost {
         Some("offline")
     } else if is_cancelled(cancel) {
@@ -1202,7 +1274,7 @@ fn finalize_downloads_and_m3u8(
     } else {
         None
     };
-    Ok((newly_downloaded, failed_now, m3u8_files.len(), halted))
+    Ok((newly_downloaded, failed_now, m3u8_count, halted))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1213,9 +1285,10 @@ fn sync_with_remote(
     ytdlp: &Path,
     ffmpeg_dir: Option<&Path>,
     remote: RemotePlaylist,
+    pass: DownloadPass,
     log_tx: Option<&Sender<SyncEvent>>,
     cancel: Option<&AtomicBool>,
-) -> Result<String, String> {
+) -> Result<(String, Option<(PlaylistDoc, TrackCache)>), String> {
     let (doc, mut track_cache, diff) = prepare_remote_sync(home, cfg, pl, remote, log_tx)?;
     let (newly_downloaded, failed_now, m3u8_count, halted) = finalize_downloads_and_m3u8(
         home,
@@ -1225,6 +1298,7 @@ fn sync_with_remote(
         &mut track_cache,
         ytdlp,
         ffmpeg_dir,
+        pass,
         log_tx,
         cancel,
     )?;
@@ -1233,7 +1307,7 @@ fn sync_with_remote(
         let msg = format!("[{}] Sync {reason} ({newly_downloaded} downloaded).", pl.name);
         emit(log_tx, &msg);
         cache::append_history(home, &msg);
-        return Ok(msg);
+        return Ok((msg, None));
     }
 
     let summary = format!(
@@ -1248,7 +1322,8 @@ fn sync_with_remote(
     );
     emit(log_tx, &summary);
     cache::append_history(home, &summary);
-    Ok(summary)
+    let deferred = matches!(pass, DownloadPass::FreshOnly).then_some((doc, track_cache));
+    Ok((summary, deferred))
 }
 
 fn restore_cached_titles(doc: &mut PlaylistDoc, track_cache: &TrackCache) {
@@ -1280,6 +1355,13 @@ struct PendingDownload {
     template: PathBuf,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DownloadPass {
+    All,
+    FreshOnly,
+    FailedOnly,
+}
+
 fn build_download_queue(
     doc: &PlaylistDoc,
     playlist_dl_dir: &Path,
@@ -1287,6 +1369,7 @@ fn build_download_queue(
     manifest: &Manifest,
     track_cache: &TrackCache,
     skip_ids: &HashSet<String>,
+    pass: DownloadPass,
 ) -> VecDeque<PendingDownload> {
     let mut fresh = Vec::new();
     let mut failed_retries = Vec::new();
@@ -1303,6 +1386,12 @@ fn build_download_queue(
         {
             continue;
         }
+        let is_failed = manifest.failed.contains_key(&track.id);
+        if (pass == DownloadPass::FreshOnly && is_failed)
+            || (pass == DownloadPass::FailedOnly && !is_failed)
+        {
+            continue;
+        }
         let template = build_clean_output_template(
             playlist_dl_dir,
             &track.title,
@@ -1316,7 +1405,7 @@ fn build_download_queue(
             uploader: track.uploader.clone(),
             template,
         };
-        if manifest.failed.contains_key(&track.id) {
+        if is_failed {
             failed_retries.push(item);
         } else {
             fresh.push(item);
@@ -1344,6 +1433,7 @@ fn download_missing_tracks(
     concurrency: usize,
     manifest: &mut Manifest,
     track_cache: &mut TrackCache,
+    pass: DownloadPass,
     log_tx: Option<&Sender<SyncEvent>>,
     cancel: Option<&AtomicBool>,
 ) -> (usize, usize, bool) {
@@ -1386,6 +1476,7 @@ fn download_missing_tracks(
         manifest,
         track_cache,
         &skip_ids,
+        pass,
     );
     if queue.is_empty() {
         if adopted_any {
@@ -1517,8 +1608,10 @@ fn download_missing_tracks(
                                         playlist_name,
                                         guard.track_cache,
                                     );
+                                    guard.manifest.failed.remove(&item.id);
+                                } else {
+                                    guard.manifest.failed.insert(item.id.clone(), err);
                                 }
-                                guard.manifest.failed.insert(item.id.clone(), err);
                                 guard.failed += 1;
                             }
                         }
@@ -1616,8 +1709,10 @@ pub fn download_one_track(
                 }
                 entry.unavailable = true;
                 let _ = cache::save_track_cache(home, playlist_name, &tc);
+                manifest.failed.remove(track_id);
+            } else {
+                manifest.failed.insert(track_id.to_string(), err.clone());
             }
-            manifest.failed.insert(track_id.to_string(), err.clone());
             let _ = cache::save_manifest(home, &manifest);
             Err(format!("[{playlist_name}] [failed] {track_title} ({track_id}): {err}"))
         }
@@ -2735,6 +2830,7 @@ mod tests {
             Path::new("yt-dlp"),
             None,
             remote,
+            DownloadPass::All,
             None,
             None,
         )
@@ -2773,9 +2869,38 @@ mod tests {
             &manifest,
             &tc,
             &HashSet::new(),
+            DownloadPass::All,
         );
         let ids: Vec<String> = queue.into_iter().map(|t| t.id).collect();
         assert_eq!(ids, vec!["test_vid_new1", "test_vid_new2", "test_vid_fail"]);
+
+        let fresh_only: Vec<String> = build_download_queue(
+            &doc,
+            Path::new("downloads"),
+            false,
+            &manifest,
+            &tc,
+            &HashSet::new(),
+            DownloadPass::FreshOnly,
+        )
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+        assert_eq!(fresh_only, vec!["test_vid_new1", "test_vid_new2"]);
+
+        let failed_only: Vec<String> = build_download_queue(
+            &doc,
+            Path::new("downloads"),
+            false,
+            &manifest,
+            &tc,
+            &HashSet::new(),
+            DownloadPass::FailedOnly,
+        )
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+        assert_eq!(failed_only, vec!["test_vid_fail"]);
     }
 
     #[test]
