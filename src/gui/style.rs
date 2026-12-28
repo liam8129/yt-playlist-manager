@@ -592,6 +592,26 @@ pub fn tooltip_box(p: Palette) -> container::Style {
     }
 }
 
+pub fn floating_toolbar_pill(p: Palette) -> container::Style {
+    // Match `background.a` to half of `shadow.color.a`: `iced_wgpu`'s `solid.wgsl` evaluates
+    // `smoothstep(-blur, blur, 0) == 0.5` at the rect edge, so matching eliminates the hard seam.
+    let _ = p;
+    container::Style {
+        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.75))),
+        border: Border {
+            radius: Radius::from(999.0),
+            width: 0.0,
+            color: Color::TRANSPARENT,
+        },
+        shadow: Shadow {
+            color: Color::BLACK,
+            offset: Vector::ZERO,
+            blur_radius: 18.0,
+        },
+        ..Default::default()
+    }
+}
+
 pub fn search_box(p: Palette) -> container::Style {
     container::Style {
         background: Some(Background::Color(subtle_control_bg(p))),

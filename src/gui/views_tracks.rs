@@ -592,7 +592,7 @@ fn view_playlist_main<'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(Padding {
-            top: 10.0,
+            top: 0.0,
             right: 18.0,
             bottom: 0.0,
             left: 8.0,
@@ -838,16 +838,27 @@ fn view_visual_tracks<'a>(
         }
     }
 
+    let is_scrolled = state.tracks_scroll_y > 8.0;
+    let toolbar_pill = container(playlist_toolbar_controls(state, p))
+        .padding(4)
+        .style(move |_| {
+            if is_scrolled {
+                style::floating_toolbar_pill(p)
+            } else {
+                container::Style::default()
+            }
+        });
+
     let header_row = row![
         space::horizontal(),
-        playlist_toolbar_controls(state, p),
+        iced::widget::opaque(toolbar_pill),
     ]
     .spacing(10)
     .align_y(Vertical::Center);
 
     let count_header = container(header_row).padding(Padding {
-        top: 0.0,
-        right: 14.0,
+        top: 6.0,
+        right: 10.0,
         bottom: 0.0,
         left: 0.0,
     });
@@ -860,7 +871,7 @@ fn view_visual_tracks<'a>(
     let list_el: Element<'_, Message> = match state.track_layout {
         TrackLayout::List => {
             let mut rows = Column::new().spacing(0).padding(Padding {
-                top: 0.0,
+                top: 52.0,
                 right: 14.0,
                 bottom: 14.0,
                 left: 0.0,
@@ -887,7 +898,7 @@ fn view_visual_tracks<'a>(
                 let item_stride = if show_reason { 88.0 } else { 62.0 };
                 let view_h = state.window_height.max(600.0);
                 let overscan = 6usize;
-                let mut vis_start = ((state.tracks_scroll_y - 22.0).max(0.0) / item_stride).floor() as usize;
+                let mut vis_start = ((state.tracks_scroll_y - 74.0).max(0.0) / item_stride).floor() as usize;
                 let vis_count = (view_h / item_stride).ceil() as usize + 2;
                 if vis_start >= matching.len() {
                     vis_start = 0;
@@ -986,7 +997,7 @@ fn view_visual_tracks<'a>(
         container(card)
             .width(Length::Fill)
             .padding(Padding {
-                top: 4.0,
+                top: 52.0,
                 right: 16.0,
                 bottom: 0.0,
                 left: 8.0,
@@ -997,12 +1008,8 @@ fn view_visual_tracks<'a>(
         container(space()).width(0).height(0).into()
     };
 
-    let body_layer = stack![list_el, moving_overlay_slot]
+    stack![list_el, count_header, moving_overlay_slot]
         .width(Length::Fill)
-        .height(Length::Fill);
-
-    column![count_header, body_layer]
-        .spacing(8)
         .height(Length::Fill)
         .into()
 }
@@ -1733,7 +1740,7 @@ fn view_track_grid<'a>(
     let (cols, card_w, thumb_h, grid_row_stride) = grid_layout_metrics(state, show_reason);
 
     let mut rows = Column::new().spacing(0).padding(Padding {
-        top: 2.0,
+        top: 54.0,
         right: 14.0,
         bottom: 14.0,
         left: 0.0,
@@ -1741,7 +1748,7 @@ fn view_track_grid<'a>(
 
     // Virtualize Grid rows around the viewport so large playlists open and scroll smoothly.
     let total_rows = matching.len().div_ceil(cols);
-    let mut vis_row = (state.tracks_scroll_y.max(0.0) / grid_row_stride).floor() as usize;
+    let mut vis_row = ((state.tracks_scroll_y - 54.0).max(0.0) / grid_row_stride).floor() as usize;
     if vis_row >= total_rows {
         vis_row = 0;
     }
@@ -2289,7 +2296,7 @@ fn view_raw_editor(state: &AppState, p: style::Palette) -> Element<'_, Message> 
         .align_y(Vertical::Center),
     )
     .padding(Padding {
-        top: 0.0,
+        top: 10.0,
         right: 14.0,
         bottom: 0.0,
         left: 0.0,
@@ -2834,7 +2841,7 @@ pub fn view_push_diff_modal<'a>(
         .align_y(Vertical::Center),
     )
     .padding(Padding {
-        top: 0.0,
+        top: 10.0,
         right: 14.0,
         bottom: 0.0,
         left: 0.0,
