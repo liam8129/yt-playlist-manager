@@ -930,7 +930,7 @@ fn view_delete_playlist_modal<'a>(
 ) -> Element<'a, Message> {
     let bullet = |line: String| text(format!("• {line}")).size(12).color(p.muted);
     let mut items = column![].spacing(4);
-    if !modal.external_md || modal.delete_external_md {
+    if modal.md_exists && (!modal.external_md || modal.delete_external_md) {
         items = items.push(bullet(format!("Markdown file: {}", modal.md_path)));
     }
     items = items
@@ -955,7 +955,7 @@ fn view_delete_playlist_modal<'a>(
     ]
     .spacing(12);
 
-    if modal.external_md {
+    if modal.external_md && modal.md_exists {
         content = content
             .push(
                 text(format!(

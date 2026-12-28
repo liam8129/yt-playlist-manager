@@ -1541,7 +1541,7 @@ fn view_compact_track_row<'a>(
     .on_press(Message::OpenSectionM3u8(m3u8_sec))
     .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered)));
 
-    let is_pending = !state.downloaded_ids.contains(&t.id) && !is_track_unavailable(pl, t);
+    let is_retryable = !state.downloaded_ids.contains(&t.id);
     let is_hovered = state.hovered_grid_track.as_deref() == Some(t.id.as_str());
     let track_url = format!("https://youtu.be/{}", t.id);
 
@@ -1605,7 +1605,7 @@ fn view_compact_track_row<'a>(
     let is_moving = state.moving_track.is_some();
     let is_dragging = state.drag_track.as_ref().is_some_and(|d| d.active);
     let reason_el = show_reason.then(|| {
-        let reason = track_failure_description(pl, &t.id);
+        let reason = track_failure_description(pl, &t.id, is_track_unavailable(pl, t));
         let body: Element<'_, Message> =
             if state.selected_failure_id.as_deref() == Some(t.id.as_str()) {
                 text_input("", &reason)
@@ -1677,7 +1677,7 @@ fn view_compact_track_row<'a>(
             entry.num,
             t.id.clone(),
             raw_title.to_string(),
-            is_pending,
+            is_retryable,
         ))
         .on_enter(Message::GridCardEnter(t.id.clone()))
         .on_exit(Message::GridCardExit(t.id.clone()));
@@ -1919,7 +1919,7 @@ fn view_grid_track_card<'a>(
         Some(StatusFilter::Pending) | Some(StatusFilter::Deleted)
     );
     let reason_el = show_reason.then(|| {
-        let reason = track_failure_description(pl, &t.id);
+        let reason = track_failure_description(pl, &t.id, is_track_unavailable(pl, t));
         let body: Element<'_, Message> =
             if state.selected_failure_id.as_deref() == Some(t.id.as_str()) {
                 text_input("", &reason)
@@ -1992,7 +1992,7 @@ fn view_grid_track_card<'a>(
         .padding(6)
         .style(move |_| style::grid_card_container(p, is_selected, is_hovered));
 
-    let is_pending = !state.downloaded_ids.contains(&t.id) && !is_track_unavailable(pl, t);
+    let is_retryable = !state.downloaded_ids.contains(&t.id);
     let track_url = format!("https://youtu.be/{}", t.id);
 
     let is_moving = state.moving_track.is_some();
@@ -2061,7 +2061,7 @@ fn view_grid_track_card<'a>(
             entry.num,
             t.id.clone(),
             raw_title.to_string(),
-            is_pending,
+            is_retryable,
         ))
         .on_enter(Message::GridCardEnter(t.id.clone()))
         .on_exit(Message::GridCardExit(t.id.clone()));
@@ -2088,9 +2088,10 @@ fn track_status(downloaded: bool, unavail: bool) -> StatusFilter {
     }
 }
 
-fn track_failure_description(pl: &super::LoadedPlaylist, id: &str) -> String {
+fn track_failure_description(pl: &super::LoadedPlaylist, id: &str, is_unavail: bool) -> String {
     match pl.failed_reasons.get(id) {
         Some(reason) if !reason.trim().is_empty() => format!("Download Failure: {reason}"),
+        _ if is_unavail => "Marked unavailable on YouTube.".to_string(),
         _ => "A download hasn't been attempted yet.".to_string(),
     }
 }

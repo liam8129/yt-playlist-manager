@@ -210,17 +210,21 @@ pub(super) fn drain_daemon_log(state: &mut AppState) -> Task<Message> {
         if line.trim().is_empty() {
             continue;
         }
-        let kind = if line.contains("error") || line.contains("Error") || line.contains("Failed") {
+        let lower = line.to_ascii_lowercase();
+        let kind = if lower.contains("[failed]")
+            || lower.contains("sync cycle error:")
+            || lower.contains("error:")
+            || lower.contains("failed:")
+            || lower.starts_with("failed ")
+        {
+            should_reload = true;
             style::LogKind::Error
         } else if line.contains("Downloaded:") {
             should_reload = true;
-            style::LogKind::Highlight
+            style::LogKind::Success
         } else {
             style::LogKind::Info
         };
-        if line.contains("Sync cycle error:") || line.contains("Failed downloading") {
-            should_reload = true;
-        }
         let track_id = line
             .rsplit_once('(')
             .and_then(|(_, tail)| tail.strip_suffix(')'))

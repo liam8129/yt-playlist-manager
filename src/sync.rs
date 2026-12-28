@@ -669,12 +669,18 @@ pub fn delete_playlist_data(
     let _ = cache::save_manifest(home, &manifest);
 
     let external = is_external_md(home, cfg, &md_path);
-    if delete_md && md_path.is_file() {
+    let md_existed = md_path.is_file();
+    if delete_md && md_existed {
         let _ = fs::remove_file(&md_path);
     }
     config::save(home, cfg)?;
 
-    let msg = if delete_md {
+    let msg = if !md_existed {
+        format!(
+            "Deleted '{}', downloads, cache, and thumbnails (.md file already missing).",
+            pl.name
+        )
+    } else if delete_md {
         format!(
             "Deleted '{}', downloads, cache, thumbnails, and .md file.",
             pl.name
@@ -1722,6 +1728,13 @@ pub fn download_one_track(
             manifest.tracks.insert(track_id.to_string(), rel);
             manifest.failed.remove(track_id);
             cache::save_manifest(home, &manifest)?;
+            let mut tc = cache::load_track_cache(home, playlist_name);
+            if let Some(entry) = tc.find_mut(track_id)
+                && entry.unavailable
+            {
+                entry.unavailable = false;
+                let _ = cache::save_track_cache(home, playlist_name, &tc);
+            }
             if let Some(pl_cfg) = cfg.playlists.iter().find(|p| p.name == playlist_name) {
                 let md_path = config::resolve_playlist_md_path(home, cfg, pl_cfg);
                 if let Ok(raw) = fs::read_to_string(&md_path) {

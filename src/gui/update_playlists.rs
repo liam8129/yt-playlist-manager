@@ -100,6 +100,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                 return Task::none();
             };
             let md_path = config::resolve_playlist_md_path(&state.home, &state.cfg, cfg_pl);
+            let md_exists = md_path.is_file();
             let dl_dir = config::resolve_playlist_downloads_dir(&state.home, &state.cfg, cfg_pl);
             let pl_dir = config::resolve_path(&state.home, &state.cfg.playlists_dir);
             let abs_md = fs::canonicalize(&md_path).unwrap_or_else(|_| md_path.clone());
@@ -109,6 +110,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                 playlist_idx: menu.playlist_idx,
                 name: cfg_pl.name.clone(),
                 md_path: md_path.display().to_string(),
+                md_exists,
                 downloads_dir: dl_dir.display().to_string(),
                 external_md: !inside,
                 delete_external_md: false,
@@ -134,7 +136,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             if state.busy {
                 return push_log(state, "Wait for current background job before deleting a playlist.");
             }
-            let delete_md = !modal.external_md || modal.delete_external_md;
+            let delete_md = modal.md_exists && (!modal.external_md || modal.delete_external_md);
             match sync::delete_playlist_data(&state.home, &mut state.cfg, modal.playlist_idx, delete_md) {
                 Ok(msg) => {
                     let was_active = state.active_pl == modal.playlist_idx;
@@ -512,7 +514,14 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                 Ok(video_id) => {
                     reload_all(state);
                     mark_track_downloaded(state, &video_id);
-                    Task::none()
+                    push_log_entry(
+                        state,
+                        LogLine {
+                            text: format!("Downloaded ({video_id})"),
+                            kind: style::LogKind::Success,
+                            track_id: Some(video_id),
+                        },
+                    )
                 }
                 Err(_) if was_cancelled => {
                     reload_all(state);

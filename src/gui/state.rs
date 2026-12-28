@@ -177,6 +177,7 @@ pub struct DeletePlaylistModal {
     pub playlist_idx: usize,
     pub name: String,
     pub md_path: String,
+    pub md_exists: bool,
     pub downloads_dir: String,
     pub external_md: bool,
     pub delete_external_md: bool,
