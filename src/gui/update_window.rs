@@ -567,23 +567,21 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
             let daemon_line = match &payload.daemon_status {
                 Some(st) if st.paused => push_log(
                     state,
-                    format!("Background daemon is paused (pid {})", st.pid),
+                    format!("Daemon paused (pid {})", st.pid),
                 ),
                 Some(st) => push_highlight(
                     state,
-                    format!("Background daemon running (pid {}, interval: {interval_mins}m)", st.pid),
+                    format!("Daemon running (pid {}, interval: {interval_mins}m)", st.pid),
                 ),
                 None => push_log(
                     state,
-                    "Background daemon is not running.",
+                    "Daemon is not running.",
                 ),
             };
             logs.push(daemon_line);
             logs.push(spawn_cached_thumbs_decode(state));
             logs.push(spawn_missing_covers(state));
-            if state.page == NavPage::PlaylistDetail {
-                logs.push(spawn_missing_thumbs(state));
-            }
+            logs.push(spawn_missing_thumbs(state));
             Task::batch(logs)
         }
         Message::CachedThumbsReady {

@@ -23,13 +23,13 @@ pub(super) fn trigger_daemon_sync(
     if !state.daemon_alive {
         return push_log(
             state,
-            "Background daemon is not running. Start the daemon first to sync.",
+            "Daemon is not running. Start it to sync.",
         );
     }
     if !state.daemon_running {
         return push_log(
             state,
-            "Background daemon is paused. Resume the daemon first to sync.",
+            "Daemon is paused. Resume it to sync.",
         );
     }
     let is_syncing = state.daemon_next_sync_epoch.is_none();
@@ -47,14 +47,14 @@ pub(super) fn trigger_daemon_sync(
     if !ok {
         return push_log(
             state,
-            "Failed signaling background daemon. Try restarting the daemon.",
+            "Could not reach daemon. Try restarting it.",
         );
     }
     let label = target.unwrap_or_else(|| "all playlists".to_string());
     let msg = if force && is_syncing {
         format!("Force syncing {label} (cancelling current sync)...")
     } else {
-        format!("Triggered daemon sync for {label}...")
+        format!("Syncing {label}...")
     };
     push_log(state, msg)
 }
@@ -553,21 +553,39 @@ pub(super) fn spawn_missing_covers(state: &mut AppState) -> Task<Message> {
 }
 
 pub(super) fn spawn_missing_thumbs(state: &mut AppState) -> Task<Message> {
-    let Some(pl) = state.playlists.get(state.active_pl) else {
+    if state.playlists.is_empty() {
         return Task::none();
-    };
-    let missing_ids: Vec<String> = pl
-        .doc
-        .all_tracks()
+    }
+    let mut seen = HashSet::new();
+    let mut missing_ids = Vec::with_capacity(6);
+    let order = state
+        .playlists
+        .get(state.active_pl)
         .into_iter()
-        .map(|t| t.id.clone())
-        .filter(|id| {
-            !state.track_thumbs.contains_key(id)
-                && !state.attempted_thumbs.contains(id)
-                && !pl.unavailable_ids.contains(id)
-        })
-        .take(16)
-        .collect();
+        .chain(
+            state
+                .playlists
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != state.active_pl)
+                .map(|(_, pl)| pl),
+        );
+    'outer: for pl in order {
+        for t in pl.doc.all_tracks() {
+            let id = &t.id;
+            if state.track_thumbs.contains_key(id)
+                || state.attempted_thumbs.contains(id)
+                || pl.unavailable_ids.contains(id)
+                || !seen.insert(id.clone())
+            {
+                continue;
+            }
+            missing_ids.push(id.clone());
+            if missing_ids.len() >= 6 {
+                break 'outer;
+            }
+        }
+    }
 
     if missing_ids.is_empty() {
         return Task::none();
@@ -579,20 +597,29 @@ pub(super) fn spawn_missing_thumbs(state: &mut AppState) -> Task<Message> {
     let home = state.home.clone();
     bg_task(
         move || {
-            let mut loaded = Vec::new();
-            for id in missing_ids {
-                if let Some(bytes) = sync::ensure_track_thumb(&home, &id) {
-                    if let Some((w, h, rgba, true)) = decode_track_rgba_ext(&bytes) {
-                        let path = home
-                            .join("cache")
-                            .join("thumbs")
-                            .join(format!("{}.jpg", sanitize_name(&id)));
-                        save_normalized_thumb_jpg(&path, w, h, &rgba);
-                    }
-                    loaded.push((id, bytes));
-                }
-            }
-            loaded
+            let home_ref = &home;
+            std::thread::scope(|s| {
+                let handles: Vec<_> = missing_ids
+                    .into_iter()
+                    .map(|id| {
+                        s.spawn(move || {
+                            let bytes = sync::ensure_track_thumb(home_ref, &id)?;
+                            if let Some((w, h, rgba, true)) = decode_track_rgba_ext(&bytes) {
+                                let path = home_ref
+                                    .join("cache")
+                                    .join("thumbs")
+                                    .join(format!("{}.jpg", sanitize_name(&id)));
+                                save_normalized_thumb_jpg(&path, w, h, &rgba);
+                            }
+                            Some((id, bytes))
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .filter_map(|h| h.join().ok().flatten())
+                    .collect()
+            })
         },
         Message::ThumbsLoaded,
     )

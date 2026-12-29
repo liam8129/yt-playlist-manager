@@ -459,13 +459,13 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             if !state.daemon_alive {
                 return push_log(
                     state,
-                    "Background daemon is not running. Start the daemon first to download tracks.",
+                    "Daemon is not running. Start it to download tracks.",
                 );
             }
             if !state.daemon_running {
                 return push_log(
                     state,
-                    "Background daemon is paused. Resume the daemon first to download tracks.",
+                    "Daemon is paused. Resume it to download tracks.",
                 );
             }
             if state.busy || state.updating_ytdlp {

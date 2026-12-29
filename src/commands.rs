@@ -186,7 +186,7 @@ pub fn run(
             };
             if daemon::status(home).is_some_and(|st| !st.paused) {
                 let _ = daemon::trigger_sync(home);
-                out.push(format!("Triggered background daemon to sync '{}'.", pl.name));
+                out.push(format!("Syncing '{}'.", pl.name));
             } else {
                 out.push(format!(
                     "Connected '{}'. Run `ypm daemon` to download tracks.",
@@ -238,12 +238,12 @@ pub fn run(
                 daemon::trigger_sync_target(home, target.as_deref())
             };
             if !ok {
-                return Err("Failed signaling background daemon.".to_string());
+                return Err("Could not reach daemon.".to_string());
             }
             let msg = if force {
-                "Force sync triggered on background daemon. Run `ypm console` to follow progress."
+                "Force syncing. Run `ypm console` to follow progress."
             } else {
-                "Sync triggered on background daemon. Run `ypm console` to follow progress."
+                "Sync started. Run `ypm console` to follow progress."
             };
             Ok(vec![msg.to_string()])
         }

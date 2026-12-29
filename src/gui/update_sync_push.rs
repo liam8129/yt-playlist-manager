@@ -81,7 +81,7 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                     }
                     state.daemon_starting = true;
                     let home = state.home.clone();
-                    let log = push_log(state, "Starting background daemon...");
+                    let log = push_log(state, "Starting daemon...");
                     let spawn = bg_task(move || daemon::spawn_detached(&home), Message::DaemonStarted);
                     Task::batch([log, spawn])
                 }

@@ -226,10 +226,22 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         "daemon" => Ok(Command::Daemon),
         "pause" => Ok(Command::Pause),
         "resume" => Ok(Command::Resume),
-        "stop" => Ok(Command::Stop {
-            gui: rest.iter().any(|a| a == "--gui"),
-            all: rest.iter().any(|a| a == "--all"),
-        }),
+        "stop" => {
+            let mut gui = false;
+            let mut all = false;
+            for arg in rest {
+                match arg.as_str() {
+                    "--gui" => gui = true,
+                    "--all" => all = true,
+                    other => {
+                        return Err(format!(
+                            "Unknown flag '{other}' for `ypm stop`. Usage: ypm stop [--gui] [--all]"
+                        ));
+                    }
+                }
+            }
+            Ok(Command::Stop { gui, all })
+        }
         "status" => Ok(Command::Status),
         "clear" => Ok(Command::Clear),
         "reload" => Ok(Command::Reload),
@@ -506,7 +518,7 @@ pub fn format_help(topic: Option<&str>, color: bool) -> String {
                 let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("ypm resume", color));
             }
             "stop" => {
-                let _ = writeln!(out, "Stop the running background daemon (or GUI/tray)\n");
+                let _ = writeln!(out, "Stop the daemon (or GUI/tray)\n");
                 let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("ypm stop [OPTIONS]", color));
                 let _ = writeln!(out, "\n{}", style_hdr("Options:", color));
                 write_entries(
@@ -521,7 +533,7 @@ pub fn format_help(topic: Option<&str>, color: bool) -> String {
                 );
             }
             "status" => {
-                let _ = writeln!(out, "Show background daemon state, PID, and log path\n");
+                let _ = writeln!(out, "Show daemon and GUI status\n");
                 let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("ypm status", color));
             }
             "list" | "ls" => {
@@ -584,8 +596,8 @@ pub fn format_help(topic: Option<&str>, color: bool) -> String {
             ("daemon", "Start the background sync daemon"),
             ("pause", "Pause background syncing"),
             ("resume", "Resume background syncing"),
-            ("stop", "Stop the background daemon"),
-            ("status", "Show background daemon status"),
+            ("stop", "Stop the daemon"),
+            ("status", "Show daemon and GUI status"),
             ("console", "Open interactive console with live output"),
             ("install", "Install missing dependencies"),
             ("check", "Verify yt-dlp, ffmpeg, Firefox, and JS runtime"),
@@ -638,6 +650,7 @@ mod tests {
                 all: false,
             }
         );
+        assert!(parse_args(&vec_args(&["ypm", "stop", "-all"])).is_err());
         assert_eq!(
             parse_args(&vec_args(&["ypm", "stop", "--all"])).unwrap(),
             Command::Stop {

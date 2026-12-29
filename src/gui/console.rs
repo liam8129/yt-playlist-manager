@@ -360,12 +360,12 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
             if !state.daemon_alive {
                 push_log(
                     state,
-                    "Background daemon is not running. Start the daemon first to sync.",
+                    "Daemon is not running. Start it to sync.",
                 )
             } else if !state.daemon_running {
                 push_log(
                     state,
-                    "Background daemon is paused. Resume the daemon first to sync.",
+                    "Daemon is paused. Resume it to sync.",
                 )
             } else {
                 trigger_daemon_sync(state, target, force)
@@ -452,7 +452,7 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
             if !state.daemon_alive {
                 push_log(
                     state,
-                    "Background daemon is not running. Click Daemon to start it.",
+                    "Daemon is not running. Click Daemon to start it.",
                 )
             } else if state.daemon_running {
                 update(state, Message::DaemonAction(super::state::DaemonAction::Pause))
@@ -464,7 +464,7 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
             if !state.daemon_alive {
                 push_log(
                     state,
-                    "Background daemon is not running. Click Daemon to start it.",
+                    "Daemon is not running. Click Daemon to start it.",
                 )
             } else if !state.daemon_running {
                 update(state, Message::DaemonAction(super::state::DaemonAction::Resume))
