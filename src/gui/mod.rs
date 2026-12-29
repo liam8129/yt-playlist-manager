@@ -42,11 +42,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const INSTANCE_PORT_FILE: &str = "cache/gui.port";
-
 /// Signals an already-running GUI instance on loopback to focus its window.
 fn try_focus_existing_instance(home: &Path) -> bool {
-    let Ok(raw) = std::fs::read_to_string(home.join(INSTANCE_PORT_FILE)) else {
+    let Ok(raw) = std::fs::read_to_string(home.join(daemon::GUI_PORT_FILE)) else {
         return false;
     };
     let Ok(port) = raw.trim().parse::<u16>() else {
@@ -60,15 +58,20 @@ fn try_focus_existing_instance(home: &Path) -> bool {
     stream.write_all(b"FOCUS\n").is_ok()
 }
 
-/// Binds an ephemeral loopback port and records it so later launches wake this window.
-fn start_instance_listener(home: &Path, focus_requested: Arc<AtomicBool>) -> Option<PathBuf> {
+/// Binds an ephemeral loopback port and records it so CLI status/stop and relaunches talk to this window.
+fn start_instance_listener(
+    home: &Path,
+    focus_requested: Arc<AtomicBool>,
+    quit_requested: Arc<AtomicBool>,
+) -> Option<PathBuf> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
     let port = listener.local_addr().ok()?.port();
-    let port_file = home.join(INSTANCE_PORT_FILE);
+    let port_file = home.join(daemon::GUI_PORT_FILE);
     if let Some(parent) = port_file.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     std::fs::write(&port_file, port.to_string()).ok()?;
+    let pid = std::process::id();
     std::thread::spawn(move || {
         for incoming in listener.incoming() {
             let Ok(mut stream) = incoming else {
@@ -76,10 +79,19 @@ fn start_instance_listener(home: &Path, focus_requested: Arc<AtomicBool>) -> Opt
             };
             let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
             let mut buf = [0u8; 32];
-            if let Ok(n) = stream.read(&mut buf)
-                && buf[..n].starts_with(b"FOCUS")
-            {
-                focus_requested.store(true, Ordering::Relaxed);
+            if let Ok(n) = stream.read(&mut buf) {
+                let cmd = String::from_utf8_lossy(&buf[..n]).trim().to_ascii_uppercase();
+                match cmd.as_str() {
+                    "FOCUS" => focus_requested.store(true, Ordering::Relaxed),
+                    "STATUS" => {
+                        let _ = stream.write_all(format!("OK {pid}\n").as_bytes());
+                    }
+                    "STOP" => {
+                        quit_requested.store(true, Ordering::Relaxed);
+                        let _ = stream.write_all(b"OK stopping\n");
+                    }
+                    _ => {}
+                }
             }
         }
     });
@@ -102,15 +114,29 @@ pub fn run(home: &Path, cfg: &Config) -> Result<(), String> {
     let home = home.to_path_buf();
     let cfg = cfg.clone();
     let focus_requested = Arc::new(AtomicBool::new(false));
-    let instance_port_file = start_instance_listener(&home, Arc::clone(&focus_requested));
+    let quit_requested = Arc::new(AtomicBool::new(false));
+    let instance_port_file = start_instance_listener(
+        &home,
+        Arc::clone(&focus_requested),
+        Arc::clone(&quit_requested),
+    );
 
     let (sf_bytes, default_font) = detect_san_francisco_font();
     let consolas_bytes = detect_consolas_font();
     tray::init();
 
     let boot_focus = Arc::clone(&focus_requested);
+    let boot_quit = Arc::clone(&quit_requested);
     let mut app = iced::daemon(
-        move || boot(home.clone(), cfg.clone(), started_at, Arc::clone(&boot_focus)),
+        move || {
+            boot(
+                home.clone(),
+                cfg.clone(),
+                started_at,
+                Arc::clone(&boot_focus),
+                Arc::clone(&boot_quit),
+            )
+        },
         update,
         views::view_window,
     )
@@ -293,6 +319,7 @@ fn boot(
     cfg: Config,
     started_at: Instant,
     focus_requested: Arc<AtomicBool>,
+    quit_requested: Arc<AtomicBool>,
 ) -> (AppState, Task<Message>) {
     let logo_handle = image::Handle::from_bytes(include_bytes!("../../assets/logos/ypm-logo.png").to_vec());
     let icons = Icons::load();
@@ -542,6 +569,7 @@ fn boot(
         push_warning: None,
         sync_cancel: None,
         focus_requested,
+        quit_requested,
         hidden_to_tray: false,
         tool_report: tools::ToolReport {
             ytdlp: None,
@@ -652,6 +680,7 @@ mod tests {
             crate::config::Config::default(),
             std::time::Instant::now(),
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         );
         state.boot_loading = false;
         state.deps_prompt_dismissed = true;
@@ -703,6 +732,7 @@ mod tests {
             dir.clone(),
             crate::config::Config::default(),
             std::time::Instant::now(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         );
         state.boot_loading = false;
@@ -795,7 +825,7 @@ mod tests {
     fn instance_lock_ignores_stale_port_and_focuses_live_listener() {
         let dir = std::env::temp_dir().join(format!("ypm_inst_lock_{}", std::process::id()));
         let _ = std::fs::create_dir_all(dir.join("cache"));
-        let port_file = dir.join(super::INSTANCE_PORT_FILE);
+        let port_file = dir.join(crate::daemon::GUI_PORT_FILE);
 
         // Bind then drop to grab an unused port for the stale-file check.
         let dead_port = std::net::TcpListener::bind(("127.0.0.1", 0))
@@ -807,8 +837,14 @@ mod tests {
         assert!(!super::try_focus_existing_instance(&dir));
 
         let focus = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let created = super::start_instance_listener(&dir, std::sync::Arc::clone(&focus));
+        let quit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let created = super::start_instance_listener(
+            &dir,
+            std::sync::Arc::clone(&focus),
+            std::sync::Arc::clone(&quit),
+        );
         assert_eq!(created.as_deref(), Some(port_file.as_path()));
+        assert_eq!(crate::daemon::gui_status(&dir), Some(std::process::id()));
         assert!(super::try_focus_existing_instance(&dir));
 
         for _ in 0..40 {
@@ -828,6 +864,7 @@ mod tests {
             dir.clone(),
             crate::config::Config::default(),
             std::time::Instant::now(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         );
         state.page = super::NavPage::Settings;

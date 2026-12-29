@@ -179,6 +179,14 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             Task::none()
         }
         Message::Tick => {
+            if state.quit_requested.swap(false, Ordering::Relaxed) {
+                flush_gui_state(state);
+                super::tray::shutdown();
+                if let Some(cw) = state.console_window.take() {
+                    return Task::batch([window::close(cw), iced::exit()]);
+                }
+                return iced::exit();
+            }
             refresh_active_file_missing(state);
             let mut task = if state.hidden_to_tray {
                 Task::none()
@@ -245,6 +253,7 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                 } else {
                     state.daemon_alive = false;
                     state.daemon_next_sync_epoch = None;
+                    super::tray::sync_daemon_state(false, state.daemon_running);
                 }
             }
             task

@@ -5,7 +5,7 @@ use super::persist;
 use super::state::{AppState, LogLine, Message, NavPage, SettingsForm};
 use super::style;
 use super::update;
-use super::workers::{spawn_cached_thumbs_decode, spawn_media_backfill, trigger_daemon_sync};
+use super::workers::{bg_task, spawn_cached_thumbs_decode, spawn_media_backfill, trigger_daemon_sync};
 use crate::cache;
 use crate::cli::{self, Command};
 use crate::commands;
@@ -222,6 +222,11 @@ pub(super) fn drain_daemon_log(state: &mut AppState) -> Task<Message> {
         } else if line.contains("Downloaded:") {
             should_reload = true;
             style::LogKind::Success
+        } else if line.starts_with("Scheduled sync started")
+            || line.starts_with("Manual sync started")
+            || line.starts_with("Resuming scheduled sync")
+        {
+            style::LogKind::Highlight
         } else {
             style::LogKind::Info
         };
@@ -366,6 +371,82 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
                 trigger_daemon_sync(state, target, force)
             }
         }
+        Command::Connect { url, source } => {
+            let cleaned = url.trim().trim_matches(|c| c == '"' || c == '\'').trim().to_string();
+            if cleaned.is_empty() {
+                push_err(state, "Enter a playlist URL or valid .md file path.")
+            } else if state.busy {
+                push_err(state, "A sync or connect job is already running.")
+            } else {
+                let is_local_md = sync::looks_like_local_md_input(&cleaned);
+                let chosen_mode = source.unwrap_or(config::SourceOfTruth::Remote);
+                let needs_remote = !is_local_md || chosen_mode != config::SourceOfTruth::Local;
+                if needs_remote && state.updating_ytdlp {
+                    push_err(state, "Checking yt-dlp updates - please wait a moment and try again.")
+                } else {
+                    state.busy = true;
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    state.live_log_rx = Some(rx);
+                    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    state.sync_cancel = Some(cancel.clone());
+                    let home = state.home.clone();
+                    let mut cfg = state.cfg.clone();
+                    let start_log = push_log(state, format!("Connecting {cleaned}..."));
+                    let work = bg_task(
+                        move || {
+                            if is_local_md && chosen_mode == config::SourceOfTruth::Local {
+                                let (mut pl, msg) = sync::register_existing_md(
+                                    &home,
+                                    &mut cfg,
+                                    Path::new(&cleaned),
+                                )?;
+                                let target_url = sync::normalize_playlist_url(&pl.url);
+                                if let Some(entry) = cfg
+                                    .playlists
+                                    .iter_mut()
+                                    .find(|p| sync::normalize_playlist_url(&p.url) == target_url)
+                                {
+                                    entry.source_of_truth = chosen_mode;
+                                    pl.source_of_truth = chosen_mode;
+                                }
+                                config::save(&home, &cfg)?;
+                                Ok((pl, msg))
+                            } else if is_local_md {
+                                sync::connect_local_md(
+                                    &home,
+                                    &mut cfg,
+                                    Path::new(&cleaned),
+                                    chosen_mode,
+                                    Some(&tx),
+                                    Some(&cancel),
+                                )
+                            } else {
+                                let (mut pl, msg) = sync::connect_url_only(
+                                    &home,
+                                    &mut cfg,
+                                    &cleaned,
+                                    Some(&tx),
+                                    Some(&cancel),
+                                )?;
+                                if chosen_mode != config::SourceOfTruth::Remote {
+                                    let target_url = sync::normalize_playlist_url(&pl.url);
+                                    if let Some(entry) = cfg.playlists.iter_mut().find(|p| {
+                                        sync::normalize_playlist_url(&p.url) == target_url
+                                    }) {
+                                        entry.source_of_truth = chosen_mode;
+                                        pl.source_of_truth = chosen_mode;
+                                    }
+                                    config::save(&home, &cfg)?;
+                                }
+                                Ok((pl, msg))
+                            }
+                        },
+                        Message::ConnectFinished,
+                    );
+                    Task::batch([start_log, work])
+                }
+            }
+        }
         Command::Reload => reload_config_and_state(state),
         Command::Pause => {
             if !state.daemon_alive {
@@ -414,7 +495,7 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
         other => {
             let reload_after = matches!(
                 other,
-                Command::Connect { .. } | Command::Delete { .. } | Command::Migrate { .. }
+                Command::Delete { .. } | Command::Migrate { .. }
             );
             let is_check = matches!(other, Command::Check);
             let result = commands::run(&state.home, &mut state.cfg, other, false, true);

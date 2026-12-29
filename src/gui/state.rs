@@ -496,6 +496,7 @@ pub struct AppState {
     pub push_warning: Option<String>,
     pub sync_cancel: Option<Arc<AtomicBool>>,
     pub focus_requested: Arc<AtomicBool>,
+    pub quit_requested: Arc<AtomicBool>,
     pub hidden_to_tray: bool,
     pub tool_report: tools::ToolReport,
     pub missing_tools: Vec<&'static str>,

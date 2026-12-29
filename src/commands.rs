@@ -82,27 +82,42 @@ pub fn run(
             daemon::set_paused(home, false)?;
             Ok(vec!["Daemon resumed.".to_string()])
         }
-        Command::Stop => {
-            if daemon::stop(home)? {
-                Ok(vec!["Daemon stopped.".to_string()])
-            } else {
-                Ok(vec!["Daemon is not running.".to_string()])
+        Command::Stop { gui, all } => {
+            let stop_daemon = all || !gui;
+            let stop_gui = all || gui;
+            let mut out = Vec::new();
+            if stop_daemon {
+                if daemon::stop(home)? {
+                    out.push("Daemon stopped.".to_string());
+                } else {
+                    out.push("Daemon is not running.".to_string());
+                }
             }
+            if stop_gui {
+                if daemon::stop_gui(home)? {
+                    out.push("GUI stopped.".to_string());
+                } else {
+                    out.push("GUI is not running.".to_string());
+                }
+            }
+            Ok(out)
         }
-        Command::Status => Ok(vec![match daemon::status(home) {
-            Some(st) if st.paused => format!(
-                "Daemon is paused (pid {}). Log: {}",
-                st.pid,
-                daemon::log_file_path(home).display()
-            ),
-            Some(st) => format!(
-                "Daemon is running (pid {}). Log: {}",
-                st.pid,
-                daemon::log_file_path(home).display()
-            ),
-            None => "Daemon is not running.".to_string(),
-        }]),
-        Command::List => Ok(format_playlist_list(home, cfg, color)),
+        Command::Status => {
+            let daemon_line = match daemon::status(home) {
+                Some(st) if st.paused => format!("Daemon is paused (pid {}).", st.pid),
+                Some(st) => format!("Daemon is running (pid {}).", st.pid),
+                None => "Daemon is not running.".to_string(),
+            };
+            let gui_line = match daemon::gui_status(home) {
+                Some(pid) => format!("GUI is running (pid {pid})."),
+                None => "GUI is not running.".to_string(),
+            };
+            Ok(vec![daemon_line, gui_line])
+        }
+        Command::List { playlist, filter } => match playlist {
+            Some(name) => format_playlist_tracks(home, cfg, &name, filter.as_deref(), color),
+            None => Ok(format_playlist_list(home, cfg, color)),
+        },
         Command::Install {
             target,
             force_local,
@@ -398,6 +413,175 @@ pub fn dev_help_lines() -> Vec<String> {
     ]
 }
 
+fn classify_track_status(
+    t: &markdown::Track,
+    manifest: &cache::Manifest,
+    downloads_root: &Path,
+    archived_ids: &std::collections::HashSet<&str>,
+    unavail_ids: &std::collections::HashSet<&str>,
+) -> &'static str {
+    let is_dl = manifest
+        .tracks
+        .get(&t.id)
+        .is_some_and(|rel| downloads_root.join(rel).is_file());
+    let is_unavail = archived_ids.contains(t.id.as_str())
+        || unavail_ids.contains(t.id.as_str())
+        || sync::is_unavailable_title(&t.title)
+        || manifest
+            .failed
+            .get(&t.id)
+            .is_some_and(|err| sync::is_unavailable_error(err));
+    if is_dl && is_unavail {
+        "archived"
+    } else if is_dl {
+        "downloaded"
+    } else if is_unavail {
+        "unavailable"
+    } else {
+        "pending"
+    }
+}
+
+fn format_playlist_tracks(
+    home: &Path,
+    cfg: &mut Config,
+    playlist_name: &str,
+    filter: Option<&str>,
+    color: bool,
+) -> Result<Vec<String>, String> {
+    let _ = sync::discover_folder_playlists(home, cfg);
+    let pl = config::find_playlist(cfg, playlist_name)
+        .ok_or_else(|| format!("No playlist matching '{playlist_name}' found in config.toml."))?;
+    let md = config::resolve_playlist_md_path(home, cfg, pl);
+    let raw = std::fs::read_to_string(&md).map_err(|_| {
+        format!(
+            "Playlist file not found for '{}' at {}.",
+            pl.name,
+            md.display()
+        )
+    })?;
+    let doc = markdown::parse(&raw, &pl.name, &pl.url);
+    let tc = cache::load_track_cache(home, &pl.name);
+    let manifest = cache::load_manifest(home);
+    let downloads_root = config::resolve_path(home, &cfg.downloads_dir);
+    let archived_ids: std::collections::HashSet<&str> = tc
+        .tracks
+        .iter()
+        .filter(|t| t.archived)
+        .map(|t| t.id.as_str())
+        .collect();
+    let unavail_ids: std::collections::HashSet<&str> = tc
+        .tracks
+        .iter()
+        .filter(|t| t.unavailable)
+        .map(|t| t.id.as_str())
+        .collect();
+
+    let all = doc.all_tracks();
+    let raw_filter = filter.map(str::trim).filter(|s| !s.is_empty());
+    let (label, rows): (String, Vec<(&markdown::Track, &'static str)>) = match raw_filter {
+        None => (
+            "All".to_string(),
+            all.into_iter()
+                .map(|t| (t, classify_track_status(t, &manifest, &downloads_root, &archived_ids, &unavail_ids)))
+                .collect(),
+        ),
+        Some(f) if f.eq_ignore_ascii_case("all") => (
+            "All".to_string(),
+            all.into_iter()
+                .map(|t| (t, classify_track_status(t, &manifest, &downloads_root, &archived_ids, &unavail_ids)))
+                .collect(),
+        ),
+        Some(f)
+            if matches!(
+                f.to_ascii_lowercase().as_str(),
+                "downloaded" | "pending" | "unavailable" | "archived"
+            ) =>
+        {
+            let want = f.to_ascii_lowercase();
+            let pretty = match want.as_str() {
+                "downloaded" => "Downloaded",
+                "pending" => "Pending",
+                "unavailable" => "Unavailable",
+                _ => "Archived",
+            };
+            let matched = all
+                .into_iter()
+                .filter_map(|t| {
+                    let st = classify_track_status(t, &manifest, &downloads_root, &archived_ids, &unavail_ids);
+                    (st == want).then_some((t, st))
+                })
+                .collect();
+            (pretty.to_string(), matched)
+        }
+        Some(f) => {
+            let Some(sec) = doc.sections.iter().find(|s| s.title.eq_ignore_ascii_case(f)) else {
+                let mut avail = vec!["all", "downloaded", "pending", "unavailable", "archived"]
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>();
+                for s in &doc.sections {
+                    avail.push(s.title.clone());
+                }
+                return Err(format!(
+                    "No section or status '{f}' in '{}'. Available: {}",
+                    pl.name,
+                    avail.join(", ")
+                ));
+            };
+            let matched = sec
+                .tracks
+                .iter()
+                .map(|t| (t, classify_track_status(t, &manifest, &downloads_root, &archived_ids, &unavail_ids)))
+                .collect();
+            (sec.title.clone(), matched)
+        }
+    };
+
+    let paint = |text: &str, code: &str| {
+        if color {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
+    };
+    let count = rows.len();
+    let track_word = if count == 1 { "track" } else { "tracks" };
+    let legend = format!(
+        "  {} downloaded · {} unavailable · {} pending · {} archived",
+        paint("[D]", "32"),
+        paint("[U]", "31"),
+        paint("[P]", "33"),
+        paint("[A]", "90"),
+    );
+    let mut lines = vec![
+        String::new(),
+        format!("{}  [{label}] · {count} {track_word}", paint(&pl.name, "1")),
+        legend,
+    ];
+    if rows.is_empty() {
+        lines.push("  (no matching tracks)".to_string());
+    } else {
+        let num_w = count.to_string().len();
+        for (i, (t, st)) in rows.iter().enumerate() {
+            let title = if t.uploader.trim().is_empty() {
+                t.title.clone()
+            } else {
+                format!("{} {}", t.title, paint(&format!("- {}", t.uploader), "90"))
+            };
+            let badge = match *st {
+                "downloaded" => paint("[D]", "32"),
+                "unavailable" => paint("[U]", "31"),
+                "pending" => paint("[P]", "33"),
+                _ => paint("[A]", "90"),
+            };
+            lines.push(format!("  {:>num_w$}. {title} {badge}", i + 1));
+        }
+    }
+    lines.push(String::new());
+    Ok(lines)
+}
+
 fn format_playlist_list(home: &Path, cfg: &mut Config, color: bool) -> Vec<String> {
     let _ = sync::discover_folder_playlists(home, cfg);
     if cfg.playlists.is_empty() {
@@ -447,25 +631,11 @@ fn format_playlist_list(home: &Path, cfg: &mut Config, color: bool) -> Vec<Strin
             let (mut downloaded, mut unavailable, mut pending, mut archived) =
                 (0usize, 0usize, 0usize, 0usize);
             for t in tracks {
-                let is_dl = manifest
-                    .tracks
-                    .get(&t.id)
-                    .is_some_and(|rel| downloads_root.join(rel).is_file());
-                let is_unavail = archived_ids.contains(t.id.as_str())
-                    || unavail_ids.contains(t.id.as_str())
-                    || sync::is_unavailable_title(&t.title)
-                    || manifest
-                        .failed
-                        .get(&t.id)
-                        .is_some_and(|err| sync::is_unavailable_error(err));
-                if is_dl && is_unavail {
-                    archived += 1;
-                } else if is_dl {
-                    downloaded += 1;
-                } else if is_unavail {
-                    unavailable += 1;
-                } else {
-                    pending += 1;
+                match classify_track_status(t, &manifest, &downloads_root, &archived_ids, &unavail_ids) {
+                    "archived" => archived += 1,
+                    "downloaded" => downloaded += 1,
+                    "unavailable" => unavailable += 1,
+                    _ => pending += 1,
                 }
             }
             lines.push(format!(

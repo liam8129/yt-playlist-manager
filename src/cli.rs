@@ -33,12 +33,18 @@ pub enum Command {
     Daemon,
     Pause,
     Resume,
-    Stop,
+    Stop {
+        gui: bool,
+        all: bool,
+    },
     Status,
     Console {
         log_path: Option<String>,
     },
-    List,
+    List {
+        playlist: Option<String>,
+        filter: Option<String>,
+    },
     Push {
         target: String,
         dry_run: bool,
@@ -220,7 +226,10 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         "daemon" => Ok(Command::Daemon),
         "pause" => Ok(Command::Pause),
         "resume" => Ok(Command::Resume),
-        "stop" => Ok(Command::Stop),
+        "stop" => Ok(Command::Stop {
+            gui: rest.iter().any(|a| a == "--gui"),
+            all: rest.iter().any(|a| a == "--all"),
+        }),
         "status" => Ok(Command::Status),
         "clear" => Ok(Command::Clear),
         "reload" => Ok(Command::Reload),
@@ -245,7 +254,10 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         "console" => Ok(Command::Console {
             log_path: flag_value(rest, "--log").map(str::to_string),
         }),
-        "list" | "ls" => Ok(Command::List),
+        "list" | "ls" => Ok(Command::List {
+            playlist: pos.first().map(|s| (*s).to_string()),
+            filter: pos.get(1).map(|s| (*s).to_string()),
+        }),
         "gui" => Ok(Command::Gui),
         "connect" => {
             let Some(&url) = pos.first() else {
@@ -494,16 +506,32 @@ pub fn format_help(topic: Option<&str>, color: bool) -> String {
                 let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("ypm resume", color));
             }
             "stop" => {
-                let _ = writeln!(out, "Stop the running background daemon\n");
-                let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("ypm stop", color));
+                let _ = writeln!(out, "Stop the running background daemon (or GUI/tray)\n");
+                let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("ypm stop [OPTIONS]", color));
+                let _ = writeln!(out, "\n{}", style_hdr("Options:", color));
+                write_entries(
+                    &mut out,
+                    &[
+                        ("--gui", "Stop only the GUI/tray (leave daemon running)"),
+                        ("--all", "Stop both the daemon and the GUI/tray"),
+                        ("-h, --help", "Print help"),
+                    ],
+                    12,
+                    color,
+                );
             }
             "status" => {
                 let _ = writeln!(out, "Show background daemon state, PID, and log path\n");
                 let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("ypm status", color));
             }
             "list" | "ls" => {
-                let _ = writeln!(out, "List configured playlists, modes, and paths\n");
-                let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("ypm list", color));
+                let _ = writeln!(out, "List configured playlists, or list tracks for one playlist\n");
+                let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("ypm list [playlist] [section|status]", color));
+                let _ = writeln!(
+                    out,
+                    "\n{}",
+                    style_desc("Status filters: all, downloaded, pending, unavailable, archived", color)
+                );
             }
             "check" | "doctor" => {
                 let _ = writeln!(out, "Verify yt-dlp, ffmpeg, Firefox, and JS runtime\n");
@@ -596,7 +624,27 @@ mod tests {
         assert_eq!(parse_args(&vec_args(&["ypm", "daemon"])).unwrap(), Command::Daemon);
         assert_eq!(parse_args(&vec_args(&["ypm", "pause"])).unwrap(), Command::Pause);
         assert_eq!(parse_args(&vec_args(&["ypm", "resume"])).unwrap(), Command::Resume);
-        assert_eq!(parse_args(&vec_args(&["ypm", "stop"])).unwrap(), Command::Stop);
+        assert_eq!(
+            parse_args(&vec_args(&["ypm", "stop"])).unwrap(),
+            Command::Stop {
+                gui: false,
+                all: false,
+            }
+        );
+        assert_eq!(
+            parse_args(&vec_args(&["ypm", "stop", "--gui"])).unwrap(),
+            Command::Stop {
+                gui: true,
+                all: false,
+            }
+        );
+        assert_eq!(
+            parse_args(&vec_args(&["ypm", "stop", "--all"])).unwrap(),
+            Command::Stop {
+                gui: false,
+                all: true,
+            }
+        );
         assert_eq!(parse_args(&vec_args(&["ypm", "status"])).unwrap(), Command::Status);
         assert_eq!(
             parse_args(&vec_args(&["ypm", "console", "--log", "test.log"])).unwrap(),
@@ -604,7 +652,20 @@ mod tests {
                 log_path: Some("test.log".to_string())
             }
         );
-        assert_eq!(parse_args(&vec_args(&["ypm", "list"])).unwrap(), Command::List);
+        assert_eq!(
+            parse_args(&vec_args(&["ypm", "list"])).unwrap(),
+            Command::List {
+                playlist: None,
+                filter: None,
+            }
+        );
+        assert_eq!(
+            parse_args(&vec_args(&["ypm", "list", "Sample List", "pending"])).unwrap(),
+            Command::List {
+                playlist: Some("Sample List".to_string()),
+                filter: Some("pending".to_string()),
+            }
+        );
     }
 
     #[test]
@@ -711,7 +772,13 @@ mod tests {
         assert_eq!(parse_line("reload").unwrap(), Command::Reload);
         assert_eq!(parse_line("quit").unwrap(), Command::Exit);
         assert_eq!(parse_line("ypm").unwrap(), Command::Help(None));
-        assert_eq!(parse_line("ypm list").unwrap(), Command::List);
+        assert_eq!(
+            parse_line("ypm list").unwrap(),
+            Command::List {
+                playlist: None,
+                filter: None,
+            }
+        );
         assert_eq!(
             parse_line("/dev refresh-images \"Sample Mix\"").unwrap(),
             Command::Dev {

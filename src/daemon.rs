@@ -28,8 +28,14 @@ pub fn paused_flag_path(home: &Path) -> PathBuf {
     home.join("cache").join("daemon.paused")
 }
 
+pub const GUI_PORT_FILE: &str = "cache/gui.port";
+
 pub fn port_file_path(home: &Path) -> PathBuf {
     home.join("cache").join("daemon.port")
+}
+
+pub fn gui_port_file_path(home: &Path) -> PathBuf {
+    home.join(GUI_PORT_FILE)
 }
 
 pub fn log_file_path(home: &Path) -> PathBuf {
@@ -58,8 +64,8 @@ pub fn set_paused(home: &Path, paused: bool) -> Result<(), String> {
     }
 }
 
-fn send_control(home: &Path, cmd: &str) -> Option<String> {
-    let raw = fs::read_to_string(port_file_path(home)).ok()?;
+fn send_port_control(port_file: &Path, cmd: &str) -> Option<String> {
+    let raw = fs::read_to_string(port_file).ok()?;
     let port = raw.trim().parse::<u16>().ok()?;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(250)).ok()?;
@@ -69,6 +75,38 @@ fn send_control(home: &Path, cmd: &str) -> Option<String> {
     let mut reply = String::new();
     let _ = stream.read_to_string(&mut reply).ok()?;
     Some(reply.trim().to_string())
+}
+
+fn send_control(home: &Path, cmd: &str) -> Option<String> {
+    send_port_control(&port_file_path(home), cmd)
+}
+
+/// Queries the running GUI instance over loopback; ignores stale port files.
+pub fn gui_status(home: &Path) -> Option<u32> {
+    let reply = send_port_control(&gui_port_file_path(home), "STATUS")?;
+    let mut parts = reply.split_whitespace();
+    if parts.next()? != "OK" {
+        return None;
+    }
+    parts.next()?.parse::<u32>().ok()
+}
+
+/// Requests a clean shutdown of the running GUI/tray process. Returns `Ok(false)` if none is running.
+pub fn stop_gui(home: &Path) -> Result<bool, String> {
+    let port_file = gui_port_file_path(home);
+    if gui_status(home).is_none() {
+        let _ = fs::remove_file(port_file);
+        return Ok(false);
+    }
+    let _ = send_port_control(&port_file, "STOP");
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline {
+        if gui_status(home).is_none() {
+            return Ok(true);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err("Timed out waiting for GUI to exit.".to_string())
 }
 
 /// Queries the running background daemon over loopback; ignores stale port files.
@@ -388,12 +426,14 @@ pub fn run(home: &Path, foreground: bool) -> Result<(), String> {
     let mut last_update_check: Option<Instant> = None;
     let mut was_paused = false;
     let mut resume_full_sync = false;
+    let mut resuming_now = false;
     let mut paused_remaining: Option<Duration> = None;
 
     while !stop_flag.load(Ordering::Relaxed) {
         if is_paused(home) {
             next_sync_epoch.store(0, Ordering::Relaxed);
             resume_full_sync = false;
+            resuming_now = false;
             if !was_paused {
                 log_daemon(&log_path, foreground, "Daemon paused; waiting...");
                 was_paused = true;
@@ -443,43 +483,60 @@ pub fn run(home: &Path, foreground: bool) -> Result<(), String> {
         }
 
         if cfg.playlists.is_empty() {
+            resuming_now = false;
             log_daemon(&log_path, foreground, "No playlists configured; waiting...");
-        } else if foreground {
-            let (tx, rx) = mpsc::channel::<SyncEvent>();
-            let log_bg = log_path.clone();
-            let writer = thread::spawn(move || {
-                for ev in rx {
-                    let line = match ev {
-                        SyncEvent::Log(l) => l,
-                        SyncEvent::TrackDownloading { text, .. } => text,
-                        SyncEvent::TrackFailed { text } => text,
-                        SyncEvent::NetworkLost => {
-                            "Internet connection lost - waiting to reconnect...".to_string()
-                        }
-                        SyncEvent::MetadataSynced | SyncEvent::TrackDownloaded { .. } => continue,
-                    };
-                    append_log(&log_bg, &line);
+        } else {
+            let now_epoch = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let now_str = cache::format_local_time(now_epoch);
+            let start_msg = match &target_opt {
+                Some(name) => format!("Manual sync started for '{name}' at {now_str}"),
+                None if resuming_now => format!("Resuming scheduled sync at {now_str}"),
+                None => format!("Scheduled sync started at {now_str}"),
+            };
+            resuming_now = false;
+            log_daemon(&log_path, foreground, &start_msg);
+            if foreground {
+                let (tx, rx) = mpsc::channel::<SyncEvent>();
+                let log_bg = log_path.clone();
+                let writer = thread::spawn(move || {
+                    for ev in rx {
+                        let line = match ev {
+                            SyncEvent::Log(l) => l,
+                            SyncEvent::TrackDownloading { text, .. } => text,
+                            SyncEvent::TrackFailed { text } => text,
+                            SyncEvent::NetworkLost => {
+                                "Internet connection lost - waiting to reconnect...".to_string()
+                            }
+                            SyncEvent::MetadataSynced | SyncEvent::TrackDownloaded { .. } => {
+                                continue;
+                            }
+                        };
+                        append_log(&log_bg, &line);
+                    }
+                });
+                if let Err(err) = sync::sync_all_with_logs(
+                    home,
+                    &cfg,
+                    target_opt.as_deref(),
+                    Some(&tx),
+                    Some(&sync_cancel),
+                ) {
+                    log_daemon(&log_path, foreground, &format!("Sync cycle error: {err}"));
                 }
-            });
-            if let Err(err) = sync::sync_all_with_logs(
+                drop(tx);
+                let _ = writer.join();
+            } else if let Err(err) = sync::sync_all_with_logs(
                 home,
                 &cfg,
                 target_opt.as_deref(),
-                Some(&tx),
+                None,
                 Some(&sync_cancel),
             ) {
                 log_daemon(&log_path, foreground, &format!("Sync cycle error: {err}"));
             }
-            drop(tx);
-            let _ = writer.join();
-        } else if let Err(err) = sync::sync_all_with_logs(
-            home,
-            &cfg,
-            target_opt.as_deref(),
-            None,
-            Some(&sync_cancel),
-        ) {
-            log_daemon(&log_path, foreground, &format!("Sync cycle error: {err}"));
         }
 
         let has_wake = wake_target.lock().is_ok_and(|w| w.is_some());
@@ -496,7 +553,7 @@ pub fn run(home: &Path, foreground: bool) -> Result<(), String> {
         }
         if resume_full_sync {
             resume_full_sync = false;
-            log_daemon(&log_path, foreground, "Resuming scheduled sync...");
+            resuming_now = true;
             continue;
         }
 

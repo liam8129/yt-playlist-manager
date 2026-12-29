@@ -339,7 +339,7 @@ fn handle_command(home: &Path, term: &Mutex<TermState>, raw: &str, tailing_daemo
         }
         Command::Console { .. } => emit_out(term, "Already inside ypm console."),
         other => {
-            let is_lifecycle = matches!(other, Command::Stop | Command::Pause | Command::Resume);
+            let is_lifecycle = matches!(other, Command::Stop { .. } | Command::Pause | Command::Resume);
             let daemon_was_alive = is_lifecycle && tailing_daemon && daemon::status(home).is_some();
             let Ok(mut cfg) = config::load_or_create(home) else {
                 emit_out(term, "error: Failed loading config.toml.");

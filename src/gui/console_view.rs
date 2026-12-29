@@ -146,7 +146,7 @@ where
                         raw_line,
                         self.font,
                         base_color,
-                        self.palette.text,
+                        self.palette,
                     );
                     let para = if spans.is_empty() {
                         Renderer::Paragraph::with_text(Text {
@@ -394,12 +394,12 @@ fn hit_log_pos<P: text::Paragraph>(lines: &[CachedLogLine<P>], pt: Point) -> Log
     LogPos { line: idx, byte }
 }
 
-/// Parses `\x1b[0m`, `\x1b[1m`, and `\x1b[1;4m` SGR codes into clean text + styled iced spans.
+/// Parses ANSI SGR codes (`0`, `1`, `4`, `31`, `32`, `33`, `90`) into clean text + styled iced spans.
 fn parse_ansi_spans(
     raw: &str,
     base_font: Font,
     base_color: Color,
-    bold_color: Color,
+    palette: style::Palette,
 ) -> (String, Vec<text::Span<'static, (), Font>>) {
     if !raw.contains('\x1b') {
         return (raw.to_string(), Vec::new());
@@ -409,16 +409,22 @@ fn parse_ansi_spans(
     let mut seg = String::new();
     let mut bold = false;
     let mut underline = false;
+    let mut fg_override: Option<Color> = None;
     let bold_font = Font {
         weight: iced::font::Weight::Bold,
         ..base_font
     };
-    let flush = |seg: &mut String, spans: &mut Vec<text::Span<'static, (), Font>>, bold: bool, underline: bool| {
+    let flush = |seg: &mut String,
+                 spans: &mut Vec<text::Span<'static, (), Font>>,
+                 bold: bool,
+                 underline: bool,
+                 fg_override: Option<Color>| {
         if seg.is_empty() {
             return;
         }
+        let color = fg_override.unwrap_or(if bold { palette.text } else { base_color });
         let mut span = text::Span::new(std::mem::take(seg))
-            .color(if bold { bold_color } else { base_color })
+            .color(color)
             .font(if bold { bold_font } else { base_font });
         if underline {
             span = span.underline(true);
@@ -437,15 +443,20 @@ fn parse_ansi_spans(
                 }
                 code.push(c);
             }
-            flush(&mut seg, &mut spans, bold, underline);
+            flush(&mut seg, &mut spans, bold, underline, fg_override);
             for part in code.split(';') {
                 match part {
                     "" | "0" => {
                         bold = false;
                         underline = false;
+                        fg_override = None;
                     }
                     "1" => bold = true,
                     "4" => underline = true,
+                    "31" => fg_override = Some(palette.red_text),
+                    "32" => fg_override = Some(palette.green_text),
+                    "33" => fg_override = Some(palette.yellow_text),
+                    "90" => fg_override = Some(palette.dim),
                     _ => {}
                 }
             }
@@ -454,7 +465,7 @@ fn parse_ansi_spans(
         clean.push(ch);
         seg.push(ch);
     }
-    flush(&mut seg, &mut spans, bold, underline);
+    flush(&mut seg, &mut spans, bold, underline, fg_override);
     (clean, spans)
 }
 
