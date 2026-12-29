@@ -17,6 +17,10 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::CloseDeletePlaylistModal
         | Message::ToggleDeleteExternalMd(..)
         | Message::ConfirmDeletePlaylist
+        | Message::OpenRebuildPlaylistModal
+        | Message::CloseRebuildPlaylistModal
+        | Message::ConfirmRebuildPlaylist
+        | Message::RebuildPlaylistFinished(..)
         | Message::SelectSection(..)
         | Message::SelectStatusFilter(..)
         | Message::TogglePlaylistSettings

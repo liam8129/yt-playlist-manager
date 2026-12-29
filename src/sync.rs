@@ -1194,6 +1194,97 @@ fn prepare_remote_sync(
     Ok((doc, track_cache, diff))
 }
 
+/// Rebuilds a missing playlist `.md` file from its remote URL and resets `md_file` to `playlists/<name>.md`.
+/// Custom sections and unpushed local additions cannot be recovered; existing downloads stay matched by ID.
+pub fn rebuild_playlist_md(
+    home: &Path,
+    cfg: &mut Config,
+    playlist_idx: usize,
+) -> Result<(PlaylistConfig, String), String> {
+    let pl = cfg
+        .playlists
+        .get(playlist_idx)
+        .ok_or_else(|| "Playlist no longer exists in config.toml.".to_string())?
+        .clone();
+    if pl.url.trim().is_empty() {
+        return Err(format!(
+            "Playlist '{}' has no remote URL to rebuild from.",
+            pl.name
+        ));
+    }
+    let ytdlp = require_ytdlp(home, cfg)?;
+    let remote = fetch_remote_playlist(&ytdlp, &cfg.cookies_from_browser, &pl.url, None)?;
+
+    let mut track_cache = cache::load_track_cache(home, &pl.name);
+    let mut doc = PlaylistDoc {
+        title: if pl.name.trim().is_empty() {
+            remote.title.clone()
+        } else {
+            pl.name.clone()
+        },
+        url: pl.url.clone(),
+        root_tracks: remote
+            .tracks
+            .iter()
+            .map(|t| markdown::Track {
+                id: t.id.clone(),
+                title: t.title.clone(),
+                uploader: t.uploader.clone(),
+            })
+            .collect(),
+        sections: Vec::new(),
+    };
+
+    track_cache.playlist_id = remote.id;
+    track_cache.title = remote.title;
+    track_cache.owner_name = remote.owner_name;
+    track_cache.owner_url = remote.owner_url;
+    if remote.remote_count.is_some() {
+        track_cache.remote_count = remote.remote_count;
+    }
+    cache::upsert_remote_tracks(&mut track_cache, &remote.tracks);
+    for (id, dur) in remote.durations {
+        if let Some(entry) = track_cache.find_mut(&id) {
+            entry.duration = dur;
+        }
+    }
+    for (id, cid) in remote.channel_ids {
+        if let Some(entry) = track_cache.find_mut(&id) {
+            entry.channel_id = cid;
+        }
+    }
+    restore_cached_titles(&mut doc, &track_cache);
+
+    let playlists_dir = config::resolve_path(home, &cfg.playlists_dir);
+    fs::create_dir_all(&playlists_dir)
+        .map_err(|e| format!("Failed creating {}: {e}", playlists_dir.display()))?;
+    let md_path = playlists_dir.join(format!("{}.md", sanitize_name(&pl.name)));
+    let serialized = markdown::serialize(&doc);
+    fs::write(&md_path, serialized)
+        .map_err(|e| format!("Failed writing {}: {e}", md_path.display()))?;
+
+    cache_playlist_images(
+        home,
+        &pl.name,
+        &pl.url,
+        &remote.avatar_url,
+        &remote.cover_url,
+        &mut track_cache,
+    );
+    cache::save_track_cache(home, &pl.name, &track_cache)?;
+
+    cfg.playlists[playlist_idx].md_file.clear();
+    config::save(home, cfg)?;
+    let updated = cfg.playlists[playlist_idx].clone();
+    let msg = format!(
+        "Rebuilt '{}' from YouTube ({} track(s)) -> {}",
+        updated.name,
+        doc.root_tracks.len(),
+        md_path.display()
+    );
+    Ok((updated, msg))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sync_local_only(
     home: &Path,

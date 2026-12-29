@@ -56,7 +56,10 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             select_playlist_view(state, idx, Some(sec_idx))
         }
         Message::PlaylistPressDown(idx, name) => {
-            if state.playlist_context_menu.is_some() || state.delete_playlist_modal.is_some() {
+            if state.playlist_context_menu.is_some()
+                || state.delete_playlist_modal.is_some()
+                || state.rebuild_playlist_modal.is_some()
+            {
                 return Task::none();
             }
             state.drag_playlist = Some(DragPlaylist {
@@ -121,6 +124,13 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
         }
         Message::CloseDeletePlaylistModal => {
             state.delete_playlist_modal = None;
+            if !state
+                .rebuild_playlist_modal
+                .as_ref()
+                .is_some_and(|m| m.rebuilding)
+            {
+                state.rebuild_playlist_modal = None;
+            }
             state.migrate_paths_modal = None;
             Task::none()
         }
@@ -129,6 +139,87 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                 m.delete_external_md = val;
             }
             Task::none()
+        }
+        Message::OpenRebuildPlaylistModal => {
+            let idx = state.active_pl;
+            let Some(pl) = state.cfg.playlists.get(idx) else {
+                return Task::none();
+            };
+            let target_md = config::resolve_path(&state.home, &state.cfg.playlists_dir)
+                .join(format!("{}.md", config::sanitize_name(&pl.name)));
+            state.rebuild_playlist_modal = Some(RebuildPlaylistModal {
+                playlist_idx: idx,
+                name: pl.name.clone(),
+                target_md_path: target_md.display().to_string(),
+                rebuilding: false,
+                error: None,
+            });
+            Task::none()
+        }
+        Message::CloseRebuildPlaylistModal => {
+            if state
+                .rebuild_playlist_modal
+                .as_ref()
+                .is_some_and(|m| m.rebuilding)
+            {
+                return Task::none();
+            }
+            state.rebuild_playlist_modal = None;
+            Task::none()
+        }
+        Message::ConfirmRebuildPlaylist => {
+            if state.busy || state.updating_ytdlp {
+                if let Some(m) = &mut state.rebuild_playlist_modal {
+                    m.error = Some(
+                        "Wait for the current background job to finish before rebuilding."
+                            .to_string(),
+                    );
+                }
+                return Task::none();
+            }
+            let Some(modal) = &mut state.rebuild_playlist_modal else {
+                return Task::none();
+            };
+            if modal.rebuilding {
+                return Task::none();
+            }
+            modal.rebuilding = true;
+            modal.error = None;
+            let idx = modal.playlist_idx;
+            let name = modal.name.clone();
+            state.busy = true;
+            let home = state.home.clone();
+            let mut cfg = state.cfg.clone();
+            let log = push_log(state, format!("Rebuilding '{name}' from YouTube..."));
+            let work = bg_task(
+                move || sync::rebuild_playlist_md(&home, &mut cfg, idx),
+                Message::RebuildPlaylistFinished,
+            );
+            Task::batch([log, work])
+        }
+        Message::RebuildPlaylistFinished(res) => {
+            state.busy = false;
+            match res {
+                Ok((pl, msg)) => {
+                    state.rebuild_playlist_modal = None;
+                    reload_all(state);
+                    let target_url = sync::normalize_playlist_url(&pl.url);
+                    let target_idx = state
+                        .playlists
+                        .iter()
+                        .position(|p| sync::normalize_playlist_url(&p.url) == target_url)
+                        .unwrap_or(state.active_pl);
+                    let select = select_playlist_view(state, target_idx, None);
+                    Task::batch([select, spawn_media_backfill(state), push_highlight(state, msg)])
+                }
+                Err(err) => {
+                    if let Some(m) = &mut state.rebuild_playlist_modal {
+                        m.rebuilding = false;
+                        m.error = Some(err.clone());
+                    }
+                    push_err(state, format!("Rebuild error: {err}"))
+                }
+            }
         }
         Message::ConfirmDeletePlaylist => {
             let Some(modal) = state.delete_playlist_modal.take() else {
@@ -613,6 +704,13 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             state.playlist_context_menu = None;
             state.daemon_menu = None;
             state.delete_playlist_modal = None;
+            if !state
+                .rebuild_playlist_modal
+                .as_ref()
+                .is_some_and(|m| m.rebuilding)
+            {
+                state.rebuild_playlist_modal = None;
+            }
             state.drag_playlist = None;
             state.drag_playlist_target = None;
             state.moving_track = None;

@@ -185,6 +185,15 @@ pub struct DeletePlaylistModal {
 }
 
 #[derive(Debug, Clone)]
+pub struct RebuildPlaylistModal {
+    pub playlist_idx: usize,
+    pub name: String,
+    pub target_md_path: String,
+    pub rebuilding: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct DragPlaylist {
     pub playlist_idx: usize,
     pub name: String,
@@ -413,6 +422,7 @@ pub struct AppState {
     pub playlist_context_menu: Option<PlaylistContextMenu>,
     pub daemon_menu: Option<(f32, f32)>,
     pub delete_playlist_modal: Option<DeletePlaylistModal>,
+    pub rebuild_playlist_modal: Option<RebuildPlaylistModal>,
     pub migrate_paths_modal: Option<MigratePathsModal>,
     pub drag_playlist: Option<DragPlaylist>,
     pub drag_playlist_target: Option<usize>,
@@ -560,6 +570,10 @@ pub enum Message {
     CloseDeletePlaylistModal,
     ToggleDeleteExternalMd(bool),
     ConfirmDeletePlaylist,
+    OpenRebuildPlaylistModal,
+    CloseRebuildPlaylistModal,
+    ConfirmRebuildPlaylist,
+    RebuildPlaylistFinished(Result<(config::PlaylistConfig, String), String>),
     SelectSection(Option<usize>),
     SelectStatusFilter(StatusFilter),
     NavBack,

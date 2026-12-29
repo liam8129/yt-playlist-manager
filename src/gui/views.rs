@@ -59,6 +59,7 @@ pub fn view_window(state: &AppState, win_id: window::Id) -> Element<'_, Message>
         let no_slot = || -> Element<'_, Message> { container(space()).width(0).height(0).into() };
         let has_modal = state.add_song_modal.is_some()
             || state.delete_playlist_modal.is_some()
+            || state.rebuild_playlist_modal.is_some()
             || state.migrate_paths_modal.is_some();
 
         let drag_slot: Element<'_, Message> = if !has_modal {
@@ -149,8 +150,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
     let full_modal = state.add_song_modal.is_some()
         || state.delete_playlist_modal.is_some()
+        || state.rebuild_playlist_modal.is_some()
         || state.migrate_paths_modal.is_some();
-    let other_modal = state.add_song_modal.is_some() || state.delete_playlist_modal.is_some();
+    let other_modal = state.add_song_modal.is_some()
+        || state.delete_playlist_modal.is_some()
+        || state.rebuild_playlist_modal.is_some();
     let pl_settings_pl = (state.page == NavPage::PlaylistDetail
         && state.is_active_pl_settings_open()
         && !other_modal)
@@ -237,6 +241,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             views_tracks::view_add_song_modal(state, modal)
         } else if let Some(modal) = &state.delete_playlist_modal {
             view_delete_playlist_modal(state, p, modal)
+        } else if let Some(modal) = &state.rebuild_playlist_modal {
+            view_rebuild_playlist_modal(p, modal)
         } else if let Some(modal) = &state.migrate_paths_modal {
             view_migrate_paths_modal(p, modal)
         } else {
@@ -987,6 +993,70 @@ fn view_delete_playlist_modal<'a>(
                 .padding([7, 16])
                 .on_press(Message::ConfirmDeletePlaylist)
                 .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
+        ]
+        .spacing(8),
+    );
+
+    opaque(
+        container(content)
+            .width(440)
+            .padding(20)
+            .style(move |_| style::modal_card(p)),
+    )
+    .into()
+}
+
+fn view_rebuild_playlist_modal<'a>(
+    p: style::Palette,
+    modal: &'a super::RebuildPlaylistModal,
+) -> Element<'a, Message> {
+    let bullet = |line: String| text(format!("• {line}")).size(12).color(p.muted);
+    let items = column![
+        bullet(format!("Creates a new Markdown file: {}", modal.target_md_path)),
+        bullet("Sections and organization of the playlist will be lost".to_string()),
+        bullet("Local changes that were not pushed to YouTube will be excluded".to_string()),
+        bullet("Existing downloads will be kept and synced with the rebuild automatically".to_string()),
+    ]
+    .spacing(4);
+
+    let mut content = column![
+        text("Rebuild Playlist")
+            .size(18)
+            .font(style::bold_font())
+            .color(p.text),
+        text(format!(
+            "Rebuild '{}' from its YouTube playlist URL instead of a local file?",
+            modal.name
+        ))
+        .size(12.5)
+        .color(p.text),
+        items,
+    ]
+    .spacing(12);
+
+    if let Some(err) = &modal.error {
+        content = content.push(text(err).size(12).color(p.red_text));
+    }
+
+    content = content.push(
+        row![
+            space::horizontal(),
+            button(text("Cancel").size(12).color(p.muted))
+                .padding([7, 14])
+                .on_press_maybe((!modal.rebuilding).then_some(Message::CloseRebuildPlaylistModal))
+                .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+            button(
+                text(if modal.rebuilding {
+                    "Rebuilding..."
+                } else {
+                    "Rebuild Playlist"
+                })
+                .size(12)
+                .color(p.primary_text),
+            )
+            .padding([7, 16])
+            .on_press_maybe((!modal.rebuilding).then_some(Message::ConfirmRebuildPlaylist))
+            .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
         ]
         .spacing(8),
     );

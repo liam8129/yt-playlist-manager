@@ -52,17 +52,13 @@ fn view_missing_file_banner<'a>(
     state: &'a AppState,
     p: style::Palette,
 ) -> Element<'a, Message> {
-    let body = column![
-        text("Playlist file not found").size(12.5).color(p.red_text),
-        text("Playlist file not found, may have been moved or deleted. Functions are unavailable until file is located.")
-            .size(11.0)
-            .color(p.muted),
+    let banner_btn = |icon: &'a iced::widget::svg::Handle, label: &'a str, msg: Message| {
         container(
             button(
                 container(
                     row![
-                        super::tint_svg(&state.icons.folder, 13.0, p.text),
-                        text("Locate Playlist File").size(11.5).color(p.text),
+                        super::tint_svg(icon, 13.0, p.text),
+                        text(label).size(11.5).color(p.text),
                     ]
                     .spacing(6)
                     .align_y(Vertical::Center),
@@ -72,7 +68,7 @@ fn view_missing_file_banner<'a>(
             )
             .height(22)
             .padding([0, 8])
-            .on_press(Message::PickPlaylistFile)
+            .on_press(msg)
             .style(move |_, s| {
                 style::segment_button(p, false, matches!(s, button::Status::Hovered))
             }),
@@ -80,7 +76,25 @@ fn view_missing_file_banner<'a>(
         .height(28)
         .padding(2)
         .center_y(28)
-        .style(move |_| style::search_box(p)),
+        .style(move |_| style::search_box(p))
+    };
+
+    let body = column![
+        text("Playlist file not found").size(12.5).color(p.red_text),
+        text("Playlist file not found, may have been moved or deleted. Functions are unavailable until file is located or rebuilt.")
+            .size(11.0)
+            .color(p.muted),
+        container(
+            row![
+                banner_btn(&state.icons.folder, "Locate", Message::PickPlaylistFile),
+                text("Or").size(11.0).color(p.dim),
+                banner_btn(&state.icons.wrench, "Rebuild", Message::OpenRebuildPlaylistModal),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center),
+        )
+        .width(Length::Fill)
+        .center_x(Length::Fill),
     ]
     .spacing(6)
     .width(Length::Fill);
