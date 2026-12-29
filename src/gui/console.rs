@@ -472,6 +472,39 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
                 push_log(state, "Already running.")
             }
         }
+        Command::Stop { gui, all } => {
+            let stop_daemon = all || !gui;
+            let stop_gui = all || gui;
+            if stop_daemon && stop_gui {
+                let home = state.home.clone();
+                let start_log = push_log(state, "Stopping daemon and GUI...");
+                let work = bg_task(
+                    move || {
+                        let mut lines = Vec::new();
+                        if crate::daemon::stop(&home)? {
+                            lines.push("Daemon stopped.".to_string());
+                        } else {
+                            lines.push("Daemon is not running.".to_string());
+                        }
+                        Ok(lines)
+                    },
+                    |result| Message::ConsoleCmdFinished {
+                        result,
+                        reload_after: false,
+                        is_check: false,
+                        quit_after: true,
+                    },
+                );
+                Task::batch([start_log, work])
+            } else if stop_gui {
+                super::update_window::handle_window(
+                    state,
+                    Message::TrayAction(super::tray::TrayAction::Quit, std::time::Instant::now()),
+                )
+            } else {
+                update(state, Message::DaemonAction(super::state::DaemonAction::Stop))
+            }
+        }
         Command::Clear => {
             state.logs.clear();
             state.console_rev = state.console_rev.wrapping_add(1);
@@ -495,30 +528,20 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
         other => {
             let reload_after = matches!(
                 other,
-                Command::Delete { .. } | Command::Migrate { .. }
+                Command::Delete { .. } | Command::Migrate { .. } | Command::Push { .. }
             );
-            let is_check = matches!(other, Command::Check);
-            let result = commands::run(&state.home, &mut state.cfg, other, false, true);
-            if is_check {
-                refresh_tool_state(state);
-            }
-            match result {
-                Ok(lines) => {
-                    let mut tasks = Vec::new();
-                    for line in lines {
-                        if !line.is_empty() {
-                            tasks.push(push_log(state, line));
-                        }
-                    }
-                    if reload_after {
-                        reload_all(state);
-                        sync_raw_editor_if_visible(state);
-                        tasks.push(spawn_cached_thumbs_decode(state));
-                    }
-                    Task::batch(tasks)
-                }
-                Err(err) => push_err(state, err),
-            }
+            let is_check = matches!(other, Command::Check | Command::Install { .. });
+            let home = state.home.clone();
+            let mut cfg = state.cfg.clone();
+            bg_task(
+                move || commands::run(&home, &mut cfg, other, false, true),
+                move |result| Message::ConsoleCmdFinished {
+                    result,
+                    reload_after,
+                    is_check,
+                    quit_after: false,
+                },
+            )
         }
     };
     Task::batch([echo, res_task])

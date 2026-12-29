@@ -406,6 +406,42 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
                 }
             }
         },
+        Message::ConsoleCmdFinished {
+            result,
+            reload_after,
+            is_check,
+            quit_after,
+        } => {
+            if is_check {
+                refresh_tool_state(state);
+            }
+            let out_task = match result {
+                Ok(lines) => {
+                    let mut tasks = Vec::new();
+                    for line in lines {
+                        if !line.is_empty() {
+                            tasks.push(push_log(state, line));
+                        }
+                    }
+                    if reload_after {
+                        reload_all(state);
+                        sync_raw_editor_if_visible(state);
+                        tasks.push(spawn_cached_thumbs_decode(state));
+                    }
+                    Task::batch(tasks)
+                }
+                Err(err) => push_err(state, err),
+            };
+            if quit_after {
+                flush_gui_state(state);
+                super::tray::shutdown();
+                if let Some(cw) = state.console_window.take() {
+                    return Task::batch([out_task, window::close(cw), iced::exit()]);
+                }
+                return Task::batch([out_task, iced::exit()]);
+            }
+            out_task
+        }
         Message::TrayShown(clicked_at) => {
             push_highlight(
                 state,

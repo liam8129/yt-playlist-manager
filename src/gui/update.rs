@@ -177,6 +177,7 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::CloseWindow(..)
         | Message::TrayAction(..)
         | Message::TrayShown(..)
+        | Message::ConsoleCmdFinished { .. }
         | Message::StartWindowResize(..)
         | Message::StopDrag
         | Message::BootReady(..)

@@ -663,6 +663,12 @@ pub enum Message {
     ScrollSettingsBy(f32),
     ConsoleInputChanged(String),
     SubmitConsoleCommand,
+    ConsoleCmdFinished {
+        result: Result<Vec<String>, String>,
+        reload_after: bool,
+        is_check: bool,
+        quit_after: bool,
+    },
     ConsoleHistoryStep(isize),
     ConsoleHistoryApply(isize, bool),
     EditBrowser(String),
