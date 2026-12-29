@@ -1677,9 +1677,9 @@ fn view_settings_dependencies_card<'a>(
     p: style::Palette,
 ) -> Element<'a, Message> {
     let r = &state.tool_report;
-    let subtitle = if r.ytdlp.is_none() || r.ffmpeg.is_none() {
+    let subtitle = if r.ytdlp.is_none() || r.ffmpeg.is_none() || r.js_runtime.is_none() {
         super::copy::DEPS_MISSING_REQUIRED
-    } else if r.firefox.is_none() || r.js_runtime.is_none() {
+    } else if r.firefox.is_none() {
         super::copy::DEPS_MISSING_OPTIONAL
     } else {
         super::copy::DEPS_ALL_READY
@@ -1717,10 +1717,10 @@ fn view_settings_dependencies_card<'a>(
 pub fn view_missing_dependencies_page<'a>(state: &'a AppState) -> Element<'a, Message> {
     let p = state.palette();
     let r = &state.tool_report;
-    let missing_required = r.ytdlp.is_none() || r.ffmpeg.is_none();
+    let missing_required = r.ytdlp.is_none() || r.ffmpeg.is_none() || r.js_runtime.is_none();
 
     let subtitle = if missing_required {
-        "yt-dlp and ffmpeg are required to fetch playlists and convert audio. Firefox is recommended for YouTube cookie authentication."
+        "yt-dlp, ffmpeg, and a JavaScript runtime are required to fetch playlists and convert audio. Firefox is recommended for YouTube cookie authentication."
     } else {
         "Required tools are ready. Firefox is recommended so yt-dlp can read signed-in YouTube cookies reliably."
     };
@@ -1775,7 +1775,7 @@ fn view_deps_list<'a>(
                 "quickjs" => (&state.icons.quickjs, "https://bellard.org/quickjs/"),
                 _ => (&state.icons.javascript, "https://deno.com/"),
             };
-            (format!("Found ({rt})"), icon, url)
+            (format!("({rt}) Installed"), icon, url)
         }
         None => ("Missing".to_string(), &state.icons.javascript, "https://deno.com/"),
     };
@@ -1804,6 +1804,17 @@ fn view_deps_list<'a>(
         rule::horizontal(1).style(move |_| style::divider_rule(p)),
         dep_status_row(
             p,
+            "JavaScript Runtime",
+            super::copy::DEP_JS_DESC,
+            js_icon,
+            js_url,
+            r.js_runtime.is_some(),
+            true,
+            Some(js_badge),
+        ),
+        rule::horizontal(1).style(move |_| style::divider_rule(p)),
+        dep_status_row(
+            p,
             "Firefox",
             super::copy::DEP_FIREFOX_DESC,
             &state.icons.firefox,
@@ -1811,17 +1822,6 @@ fn view_deps_list<'a>(
             r.firefox.is_some(),
             false,
             None,
-        ),
-        rule::horizontal(1).style(move |_| style::divider_rule(p)),
-        dep_status_row(
-            p,
-            "JavaScript Runtime",
-            super::copy::DEP_JS_DESC,
-            js_icon,
-            js_url,
-            r.js_runtime.is_some(),
-            false,
-            Some(js_badge),
         ),
     ]
     .spacing(8);
@@ -1849,9 +1849,8 @@ fn view_deps_actions<'a>(
     onboarding: bool,
 ) -> Element<'a, Message> {
     let r = &state.tool_report;
-    let missing_required = r.ytdlp.is_none() || r.ffmpeg.is_none();
+    let missing_required = r.ytdlp.is_none() || r.ffmpeg.is_none() || r.js_runtime.is_none();
     let missing_firefox = r.firefox.is_none();
-    let missing_js = r.js_runtime.is_none();
     let busy = state.installing_deps || state.installing_firefox || state.installing_js_runtime;
     let mut actions = Row::new().spacing(10).align_y(Vertical::Center);
 
@@ -1893,31 +1892,6 @@ fn view_deps_actions<'a>(
             .style(move |_, s| {
                 let hov = matches!(s, button::Status::Hovered);
                 if missing_required {
-                    style::soft_button(p, hov)
-                } else {
-                    style::primary_button(p, hov)
-                }
-            }),
-        );
-    }
-
-    if missing_js {
-        let label = if state.installing_js_runtime {
-            "Downloading Deno..."
-        } else {
-            "Install Deno"
-        };
-        actions = actions.push(
-            button(text(label).size(12.5).color(if missing_required || missing_firefox {
-                p.text
-            } else {
-                p.primary_text
-            }))
-            .padding([8, 16])
-            .on_press_maybe((!busy).then_some(Message::InstallJsRuntime))
-            .style(move |_, s| {
-                let hov = matches!(s, button::Status::Hovered);
-                if missing_required || missing_firefox {
                     style::soft_button(p, hov)
                 } else {
                     style::primary_button(p, hov)

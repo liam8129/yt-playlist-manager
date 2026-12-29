@@ -541,8 +541,10 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             state.deps_error = None;
             let initial = if state.tool_report.ytdlp.is_none() {
                 "Downloading yt-dlp..."
-            } else {
+            } else if state.tool_report.ffmpeg.is_none() {
                 "Downloading ffmpeg..."
+            } else {
+                "Downloading Deno..."
             };
             state.deps_status = Some(initial.to_string());
             let (tx, rx) = mpsc::channel();

@@ -515,6 +515,9 @@ pub(super) fn missing_tools_from_report(report: &tools::ToolReport) -> Vec<&'sta
     if report.ffmpeg.is_none() {
         missing.push("ffmpeg");
     }
+    if report.js_runtime.is_none() {
+        missing.push("js runtime");
+    }
     missing
 }
 

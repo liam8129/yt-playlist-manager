@@ -573,6 +573,13 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
                 };
                 logs.push(task);
             }
+            logs.push(match &state.tool_report.js_runtime {
+                Some((rt, p)) => push_highlight(
+                    state,
+                    format!("Init check [js runtime]: ready -> {} ({rt})", p.display()),
+                ),
+                None => push_err(state, "Init check [js runtime]: missing"),
+            });
             if !payload.discovered.is_empty() {
                 logs.push(push_highlight(
                     state,

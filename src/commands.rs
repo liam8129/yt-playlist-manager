@@ -127,13 +127,12 @@ pub fn run(
             let res = match target {
                 InstallTarget::All => {
                     let req_msg = tools::install_required_tools(home, cfg, Some(&tx), force_local)?;
-                    let js_msg = tools::install_js_runtime(home, Some(&tx), force_local)?;
                     let fx_msg = match tools::find_firefox() {
                         Some(p) => format!("Firefox already installed ({})", p.display()),
                         None => "Firefox not found (optional; run `ypm install firefox` to install)."
                             .to_string(),
                     };
-                    Ok(format!("{req_msg}\n{js_msg}\n{fx_msg}"))
+                    Ok(format!("{req_msg}\n{fx_msg}"))
                 }
                 InstallTarget::Required => {
                     tools::install_required_tools(home, cfg, Some(&tx), force_local)

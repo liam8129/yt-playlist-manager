@@ -57,7 +57,7 @@ pub fn format_report(home: &Path, cfg: &Config) -> Vec<String> {
         },
     ];
 
-    if report.ytdlp.is_none() || report.ffmpeg.is_none() {
+    if report.ytdlp.is_none() || report.ffmpeg.is_none() || report.js_runtime.is_none() {
         lines.push(format!(
             "\nMissing CLI tools can be placed in {} or installed on your system PATH.",
             home.join("tools").display()
@@ -991,7 +991,7 @@ fn test_hides_system_tool(_tool: &str) -> bool {
     false
 }
 
-/// Downloads missing required CLI tools (`yt-dlp`, `ffmpeg`) into `<home>/tools`.
+/// Downloads missing required CLI tools (`yt-dlp`, `ffmpeg`, `deno`) into `<home>/tools`.
 pub fn install_required_tools(
     home: &Path,
     cfg: &Config,
@@ -1019,6 +1019,11 @@ pub fn install_required_tools(
     } else {
         find_binary(home, &cfg.ffmpeg_path).is_none()
     };
+    let need_js = if force_local {
+        !has_local(&["deno.exe", "deno"])
+    } else {
+        find_js_runtime(Some(home), &cfg.js_runtime_path).is_none()
+    };
 
     let mut installed = Vec::new();
     if need_ytdlp {
@@ -1033,11 +1038,15 @@ pub fn install_required_tools(
         emit(format!("Installed ffmpeg -> {}", path.display()));
         installed.push("ffmpeg");
     }
+    if need_js {
+        install_js_runtime(home, log, force_local)?;
+        installed.push("deno");
+    }
 
     if installed.is_empty() {
-        Ok("Required tools already installed (yt-dlp, ffmpeg)".to_string())
+        Ok("Required tools already installed (yt-dlp, ffmpeg, js runtime)".to_string())
     } else {
-        Ok(format!("Installed {}", installed.join(" and ")))
+        Ok(format!("Installed {}", installed.join(", ")))
     }
 }
 

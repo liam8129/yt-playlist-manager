@@ -52,12 +52,12 @@ pub const THEME_PRESETS_DESC: &str = "Save and switch between different color co
 pub const DEPS_MISSING_REQUIRED: &str =
     "Required tools are missing. Download them here or set custom paths in Paths & Tools";
 pub const DEPS_MISSING_OPTIONAL: &str =
-    "Required tools are ready. Firefox and a JS runtime are recommended.";
+    "Required tools are ready. Firefox is recommended.";
 pub const DEPS_ALL_READY: &str = "All required and recommended dependencies are installed.";
 pub const DEP_YTDLP_DESC: &str = "Required · Fetch playlists & audio";
 pub const DEP_FFMPEG_DESC: &str = "Required · Extract audio & embed metadata/artwork";
 pub const DEP_FIREFOX_DESC: &str = "Recommended · Signed-in 18+ YouTube cookies & pushes";
-pub const DEP_JS_DESC: &str = "Recommended · Solves YouTube formats (Deno, Node, Bun, QuickJS)";
+pub const DEP_JS_DESC: &str = "Required · Solves YouTube formats (Deno, Node, Bun, QuickJS)";
 pub const PLAYLIST_VISIBILITY_TIP: &str =
     "Tip: Use Public or Unlisted playlists. Private playlists require Firefox signed into the owning account.";
 
