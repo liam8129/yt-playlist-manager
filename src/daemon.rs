@@ -492,9 +492,9 @@ pub fn run(home: &Path, foreground: bool) -> Result<(), String> {
                 .as_secs();
             let now_str = cache::format_local_time(now_epoch);
             let start_msg = match &target_opt {
-                Some(name) => format!("Manual sync started for '{name}' at {now_str}"),
-                None if resuming_now => format!("Resuming scheduled sync at {now_str}"),
-                None => format!("Scheduled sync started at {now_str}"),
+                Some(name) => format!("Manual pull started for '{name}' at {now_str}"),
+                None if resuming_now => format!("Resuming scheduled pull at {now_str}"),
+                None => format!("Scheduled pull started at {now_str}"),
             };
             resuming_now = false;
             log_daemon(&log_path, foreground, &start_msg);

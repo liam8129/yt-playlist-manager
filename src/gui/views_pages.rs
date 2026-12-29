@@ -1694,7 +1694,7 @@ fn view_settings_dependencies_card<'a>(
     .spacing(10);
 
     if let Some(status) = &state.deps_status {
-        card_content = card_content.push(text(status).size(12).color(p.yellow_text));
+        card_content = card_content.push(text(status).size(12).color(p.muted));
     }
     if let Some(err) = &state.deps_error {
         card_content = card_content.push(text(err).size(12).color(p.red_text));
@@ -1731,7 +1731,6 @@ pub fn view_missing_dependencies_page<'a>(state: &'a AppState) -> Element<'a, Me
         .style(move |_| style::panel(p, p.tray_bg, 10.0));
 
     let mut card = column![
-        text(":(").size(52).color(p.text),
         text("Missing dependencies").size(20).color(p.text),
         container(text(subtitle).size(12).color(p.muted).align_x(Horizontal::Center))
             .max_width(440),
@@ -1742,7 +1741,7 @@ pub fn view_missing_dependencies_page<'a>(state: &'a AppState) -> Element<'a, Me
     .align_x(Horizontal::Center);
 
     if let Some(status) = &state.deps_status {
-        card = card.push(text(status).size(12).color(p.yellow_text));
+        card = card.push(text(status).size(12).color(p.muted));
     }
     if let Some(err) = &state.deps_error {
         card = card.push(

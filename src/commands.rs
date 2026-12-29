@@ -214,10 +214,10 @@ pub fn run(
             }
             match daemon::status(home) {
                 None => {
-                    return Err("Daemon is not running. Run `ypm daemon` first to sync.".to_string());
+                    return Err("Daemon is not running. Run `ypm daemon` first to pull.".to_string());
                 }
                 Some(st) if st.paused => {
-                    return Err("Daemon is paused. Run `ypm resume` first to sync.".to_string());
+                    return Err("Daemon is paused. Run `ypm resume` first to pull.".to_string());
                 }
                 Some(_) => {}
             }
@@ -225,7 +225,7 @@ pub fn run(
                 && let Some(pid) = sync::active_sync_pid(home)
             {
                 return Err(format!(
-                    "Another sync is already running (pid {pid}). Wait for it to finish or pass --force."
+                    "Another pull is already running (pid {pid}). Wait for it to finish or pass --force."
                 ));
             }
             if wait {
@@ -241,9 +241,9 @@ pub fn run(
                 return Err("Could not reach daemon.".to_string());
             }
             let msg = if force {
-                "Force syncing. Run `ypm console` to follow progress."
+                "Force pulling. Run `ypm console` to follow progress."
             } else {
-                "Sync started. Run `ypm console` to follow progress."
+                "Pull started. Run `ypm console` to follow progress."
             };
             Ok(vec![msg.to_string()])
         }
@@ -397,6 +397,29 @@ pub fn run(
                 }
                 Ok(out)
             }
+            Some("dump-ytdlp") => {
+                let target = param
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "Usage: /dev dump-ytdlp <playlist|url>".to_string())?;
+                let (label, url) = resolve_dump_target(cfg, target)?;
+                let path = sync::dump_ytdlp_playlist_json(home, cfg, &label, &url)?;
+                Ok(vec![format!("Wrote yt-dlp JSON dump to {}", path.display())])
+            }
+            Some("dump-innertube") => {
+                let target = param
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "Usage: /dev dump-innertube <playlist|url>".to_string())?;
+                let (label, url) = resolve_dump_target(cfg, target)?;
+                let path = push::dump_innertube_playlist_json(home, cfg, &label, &url)?;
+                Ok(vec![format!(
+                    "Wrote InnerTube JSON dump to {}",
+                    path.display()
+                )])
+            }
             Some("sandbox" | "innertube") => {
                 Err("This /dev subcommand is only available in the GUI console.".to_string())
             }
@@ -405,11 +428,27 @@ pub fn run(
     }
 }
 
+fn resolve_dump_target(cfg: &config::Config, target: &str) -> Result<(String, String), String> {
+    if let Some(pl) = config::find_playlist(cfg, target) {
+        return Ok((pl.name.clone(), pl.url.clone()));
+    }
+    if target.contains("list=") || target.starts_with("http://") || target.starts_with("https://") {
+        let url = sync::normalize_playlist_url(target);
+        let label = markdown::extract_playlist_id(&url).unwrap_or_else(|| "playlist".to_string());
+        return Ok((label, url));
+    }
+    Err(format!(
+        "Playlist '{target}' not found. Pass a configured playlist name or playlist URL."
+    ))
+}
+
 pub fn dev_help_lines() -> Vec<String> {
     vec![
-        "/dev refresh-images [playlist] - refresh covers, avatars, and track thumbnails".to_string(),
-        "/dev sandbox [reset]           - toggle test user (GUI only)".to_string(),
-        "/dev innertube                 - toggle fake Push failure (GUI only)".to_string(),
+        "/dev refresh-images [playlist]    - refresh covers, avatars, and track thumbnails".to_string(),
+        "/dev dump-ytdlp <playlist|url>    - save raw yt-dlp playlist JSON to cache/logs".to_string(),
+        "/dev dump-innertube <playlist|url> - save raw InnerTube playlist JSON to cache/logs".to_string(),
+        "/dev sandbox [reset]              - toggle test user (GUI only)".to_string(),
+        "/dev innertube                    - toggle fake Push failure (GUI only)".to_string(),
     ]
 }
 

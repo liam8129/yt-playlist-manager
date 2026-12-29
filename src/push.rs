@@ -150,11 +150,11 @@ pub fn run(home: &Path, cfg: &Config, target: &str, dry_run: bool, yes: bool) ->
     Ok(())
 }
 
-/// Computes planned deletions, additions, and reorder moves without modifying the remote playlist,
-/// and caches the live remote snapshot to `<home>/cache`.
+/// Computes planned deletions, additions, and reorder moves without modifying the remote playlist
+/// or mutating track archive state.
 pub fn preview(home: &Path, cfg: &Config, target: &str) -> Result<PushPreview, String> {
     let ctx = prepare_context(home, cfg, target, None)?;
-    save_push_snapshot(home, target, &ctx.remote_items);
+    record_push_check_meta(home, target, ctx.remote_items.len());
     Ok(build_preview(&ctx))
 }
 
@@ -181,7 +181,7 @@ pub fn preview_from_snapshot(
         .collect();
     let remote_items: Vec<RemoteItem> = snapshot
         .iter()
-        .filter(|item| !item.archived)
+        .filter(|item| item.on_remote && !item.archived)
         .enumerate()
         .map(|(i, item)| RemoteItem {
             video_id: item.id.clone(),
@@ -236,6 +236,16 @@ pub fn execute_with_logs(
         ),
     );
     Ok(summary)
+}
+
+fn record_push_check_meta(home: &Path, target: &str, remote_count: usize) {
+    let mut tc = crate::cache::load_track_cache(home, target);
+    tc.remote_count = Some(remote_count);
+    tc.push_checked_at_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let _ = crate::cache::save_track_cache(home, target, &tc);
 }
 
 fn save_push_snapshot(home: &Path, target: &str, items: &[RemoteItem]) {
@@ -1069,6 +1079,83 @@ fn fetch_remote_items(
     Ok((all_items, is_editable, can_reorder))
 }
 
+/// Fetches raw InnerTube `browse` JSON (plus continuation pages) and writes it to `cache/logs/dump_innertube_<label>.json`.
+pub fn dump_innertube_playlist_json(
+    home: &Path,
+    cfg: &Config,
+    label: &str,
+    url: &str,
+) -> Result<PathBuf, String> {
+    let playlist_id = markdown::extract_playlist_id(url)
+        .ok_or_else(|| format!("Could not extract playlist ID from '{url}'"))?;
+    let session = init_session(home, cfg, &playlist_id)?;
+    let payload = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": session.client_ver
+            }
+        },
+        "browseId": format!("VL{playlist_id}"),
+        "params": "wgYCCAA="
+    });
+    let initial = innertube_post(&session, "browse", &payload)?;
+    let mut continuations = Vec::new();
+    let mut contents = find_playlist_video_list(&initial)
+        .and_then(|pl| pl.get("contents"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    loop {
+        let next_tok = contents.iter().find_map(|c| {
+            c.get("continuationItemRenderer")
+                .and_then(find_continuation_token)
+        });
+        let Some(tok) = next_tok else {
+            break;
+        };
+        let next_payload = json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": session.client_ver
+                }
+            },
+            "continuation": tok
+        });
+        let page = innertube_post(&session, "browse", &next_payload)?;
+        contents.clear();
+        if let Some(actions) = page.get("onResponseReceivedActions").and_then(Value::as_array) {
+            for act in actions {
+                if let Some(items) = act
+                    .get("appendContinuationItemsAction")
+                    .and_then(|a| a.get("continuationItems"))
+                    .and_then(Value::as_array)
+                {
+                    contents.extend(items.iter().cloned());
+                }
+            }
+        }
+        continuations.push(page);
+    }
+
+    let combined = json!({
+        "initial": initial,
+        "continuations": continuations,
+    });
+    let body = serde_json::to_string_pretty(&combined)
+        .map_err(|e| format!("Failed serializing InnerTube dump: {e}"))?;
+    let dir = home.join("cache").join("logs");
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed creating {}: {e}", dir.display()))?;
+    let path = dir.join(format!(
+        "dump_innertube_{}.json",
+        config::sanitize_name(label)
+    ));
+    fs::write(&path, body).map_err(|e| format!("Failed writing {}: {e}", path.display()))?;
+    Ok(path)
+}
+
 fn extract_renderer_title(renderer: &Value, fallback: &str) -> String {
     renderer
         .get("title")
@@ -1468,6 +1555,33 @@ mod tests {
         assert!(preview.diff_lines.iter().any(|r| r.kind == DiffKind::Delete && r.old_num == Some(2)));
         assert!(preview.diff_lines.iter().any(|r| r.kind == DiffKind::Move && r.old_num == Some(8) && r.new_num == Some(5)));
         assert!(preview.diff_lines.iter().any(|r| r.kind == DiffKind::Add && r.new_num == Some(8)));
+    }
+
+    #[test]
+    fn preview_from_snapshot_treats_local_only_tracks_as_additions() {
+        let snapshot = vec![
+            crate::cache::CachedTrack {
+                id: "v1".to_string(),
+                title: "Remote Track".to_string(),
+                on_remote: true,
+                ..Default::default()
+            },
+            crate::cache::CachedTrack {
+                id: "v_local".to_string(),
+                title: "Local Track".to_string(),
+                on_remote: false,
+                ..Default::default()
+            },
+        ];
+        let doc = markdown::parse(
+            "# Mix\n* [Remote Track](https://youtu.be/v1)\n* [Local Track](https://youtu.be/v_local)\n",
+            "Mix",
+            "",
+        );
+        let plan = preview_from_snapshot("Mix", &snapshot, &doc);
+        assert!(plan.to_delete.is_empty());
+        assert_eq!(plan.to_add.len(), 1);
+        assert_eq!(plan.to_add[0].id, "v_local");
     }
 
     #[test]

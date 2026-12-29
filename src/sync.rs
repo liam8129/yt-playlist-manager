@@ -1148,16 +1148,6 @@ fn prepare_remote_sync(
         track_cache.remote_count = remote.remote_count;
     }
     cache::upsert_remote_tracks(&mut track_cache, &remote.tracks);
-    // Keep brand-new unpushed local additions unarchived until pushed upstream.
-    if let Some(base) = prev_base {
-        for t in doc.all_tracks() {
-            if !base.contains(t.id.as_str()) && !prev_archived.contains(&t.id)
-                && let Some(entry) = track_cache.find_mut(&t.id)
-            {
-                entry.archived = false;
-            }
-        }
-    }
     if cfg.archive_missing {
         diff.archived = doc
             .all_tracks()
@@ -2257,6 +2247,32 @@ fn fetch_remote_playlist(
     let out = run_ytdlp_with_cookie_fallback(ytdlp, browser, &args, cancel)?;
     let json_text = String::from_utf8_lossy(&out.stdout);
     parse_ytdlp_playlist_json(&json_text, url)
+}
+
+/// Fetches raw `yt-dlp --flat-playlist -J` output and writes it to `cache/logs/dump_ytdlp_<label>.json`.
+pub fn dump_ytdlp_playlist_json(
+    home: &Path,
+    cfg: &Config,
+    label: &str,
+    url: &str,
+) -> Result<PathBuf, String> {
+    let ytdlp = require_ytdlp(home, cfg)?;
+    let out = run_ytdlp_with_cookie_fallback(
+        &ytdlp,
+        &cfg.cookies_from_browser,
+        &["--flat-playlist", "-J", url],
+        None,
+    )?;
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let body = match serde_json::from_str::<Value>(&raw) {
+        Ok(val) => serde_json::to_string_pretty(&val).unwrap_or_else(|_| raw.into_owned()),
+        Err(_) => raw.into_owned(),
+    };
+    let dir = home.join("cache").join("logs");
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed creating {}: {e}", dir.display()))?;
+    let path = dir.join(format!("dump_ytdlp_{}.json", sanitize_name(label)));
+    fs::write(&path, body).map_err(|e| format!("Failed writing {}: {e}", path.display()))?;
+    Ok(path)
 }
 
 enum CmdOutcome {

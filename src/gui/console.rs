@@ -222,9 +222,9 @@ pub(super) fn drain_daemon_log(state: &mut AppState) -> Task<Message> {
         } else if line.contains("Downloaded:") {
             should_reload = true;
             style::LogKind::Success
-        } else if line.starts_with("Scheduled sync started")
-            || line.starts_with("Manual sync started")
-            || line.starts_with("Resuming scheduled sync")
+        } else if line.starts_with("Scheduled pull started")
+            || line.starts_with("Manual pull started")
+            || line.starts_with("Resuming scheduled pull")
         {
             style::LogKind::Highlight
         } else {
@@ -360,12 +360,12 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
             if !state.daemon_alive {
                 push_log(
                     state,
-                    "Daemon is not running. Start it to sync.",
+                    "Daemon is not running. Start it to pull.",
                 )
             } else if !state.daemon_running {
                 push_log(
                     state,
-                    "Daemon is paused. Resume it to sync.",
+                    "Daemon is paused. Resume it to pull.",
                 )
             } else {
                 trigger_daemon_sync(state, target, force)
@@ -678,6 +678,25 @@ fn run_dev_command(state: &mut AppState, sub: Option<&str>, param: Option<&str>)
                 state.push_warning = None;
                 push_highlight(state, "Simulated InnerTube failure DISABLED")
             }
+        }
+        Some(cmd_name @ ("dump-ytdlp" | "dump-innertube")) => {
+            let cmd = Command::Dev {
+                sub: Some(cmd_name.to_string()),
+                param: param.map(str::to_string),
+            };
+            let home = state.home.clone();
+            let mut cfg = state.cfg.clone();
+            let start_log = push_log(state, format!("Running /dev {cmd_name}..."));
+            let work = bg_task(
+                move || commands::run(&home, &mut cfg, cmd, false, true),
+                |result| Message::ConsoleCmdFinished {
+                    result,
+                    reload_after: false,
+                    is_check: false,
+                    quit_after: false,
+                },
+            );
+            Task::batch([start_log, work])
         }
         Some("refresh-images") => {
             let cmd = Command::Dev {

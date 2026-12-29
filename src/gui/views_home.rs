@@ -4,7 +4,8 @@ use super::style;
 use super::{AppState, Message, NavPage};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, button, column, container, image, row, rule, scrollable, space, text, text_input,
+    Column, Row, button, column, container, image, row, rule, scrollable, space, svg, text,
+    text_input,
 };
 use iced::{ContentFit, Element, Length, Padding};
 
@@ -41,13 +42,14 @@ pub fn view_playlists_home(state: &AppState) -> Element<'_, Message> {
     let body: Element<'_, Message> = if state.playlists.is_empty() {
         container(
             column![
-                text("No playlists connected yet.").size(15).color(p.muted),
-                button(text("+ Add Playlist").size(12.5).color(p.primary_text))
-                    .padding([8, 16])
+                svg(state.icons.error_icon.clone()).width(140).height(140),
+                text("No playlists connected yet.").size(24).color(p.muted),
+                button(text("+ Add Playlist").size(16).color(p.primary_text))
+                    .padding([11, 24])
                     .on_press(Message::SelectPage(NavPage::AddPlaylist))
                     .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
             ]
-            .spacing(12)
+            .spacing(18)
             .align_x(Horizontal::Center),
         )
         .width(Length::Fill)

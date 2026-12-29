@@ -41,6 +41,7 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::PlaceMovingTrack(..)
         | Message::RetryDownloadFromMenu
         | Message::RetryDownloadFinished(..)
+        | Message::QueueTrackForPushFromMenu
         | Message::DeleteTrackFromMenu
         | Message::CancelInteractive
         | Message::OpenAddSongModal(..)

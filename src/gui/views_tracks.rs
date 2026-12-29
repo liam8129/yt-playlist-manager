@@ -260,7 +260,7 @@ fn view_sections_pane<'a>(
             centered_mgmt_btn(
                 p,
                 Some(&state.icons.sync),
-                "Force Sync",
+                "Force Pull",
                 (!missing_file && !state.busy && !state.updating_ytdlp).then_some(Message::RunSync),
             )
         };
@@ -1579,12 +1579,12 @@ fn view_compact_track_row<'a>(
 
     let show_reason = matches!(
         state.active_status,
-        Some(StatusFilter::Pending) | Some(StatusFilter::Deleted)
+        Some(StatusFilter::Pending) | Some(StatusFilter::Deleted) | Some(StatusFilter::Archived)
     );
     let is_moving = state.moving_track.is_some();
     let is_dragging = state.drag_track.as_ref().is_some_and(|d| d.active);
     let reason_el = show_reason.then(|| {
-        let reason = track_failure_description(pl, &t.id, is_track_unavailable(pl, t));
+        let reason = track_failure_description(pl, t);
         let body: Element<'_, Message> =
             if state.selected_failure_id.as_deref() == Some(t.id.as_str()) {
                 text_input("", &reason)
@@ -1895,10 +1895,10 @@ fn view_grid_track_card<'a>(
 
     let show_reason = matches!(
         state.active_status,
-        Some(StatusFilter::Pending) | Some(StatusFilter::Deleted)
+        Some(StatusFilter::Pending) | Some(StatusFilter::Deleted) | Some(StatusFilter::Archived)
     );
     let reason_el = show_reason.then(|| {
-        let reason = track_failure_description(pl, &t.id, is_track_unavailable(pl, t));
+        let reason = track_failure_description(pl, t);
         let body: Element<'_, Message> =
             if state.selected_failure_id.as_deref() == Some(t.id.as_str()) {
                 text_input("", &reason)
@@ -2067,10 +2067,17 @@ fn track_status(downloaded: bool, unavail: bool) -> StatusFilter {
     }
 }
 
-fn track_failure_description(pl: &super::LoadedPlaylist, id: &str, is_unavail: bool) -> String {
-    match pl.failed_reasons.get(id) {
+fn track_failure_description(pl: &super::LoadedPlaylist, t: &crate::markdown::Track) -> String {
+    match pl.failed_reasons.get(&t.id) {
         Some(reason) if !reason.trim().is_empty() => format!("Download Failure: {reason}"),
-        _ if is_unavail => "Marked unavailable on YouTube.".to_string(),
+        _ if pl.unavailable_ids.contains(&t.id)
+            || crate::sync::is_unavailable_title(&t.title) =>
+        {
+            "Privated or unavailable on YouTube.".to_string()
+        }
+        _ if pl.archived_ids.contains(&t.id) => {
+            "Removed from playlist, or privated/unavailable on YouTube.".to_string()
+        }
         _ => "A download hasn't been attempted yet.".to_string(),
     }
 }
@@ -2149,22 +2156,33 @@ fn line_numbered_scroll<'a>(
     gutter: Element<'a, Message>,
     code_layer: Element<'a, Message>,
     on_scroll: Option<ScrollTarget>,
+    framed: bool,
 ) -> Element<'a, Message> {
     // Single `Direction::Both` scrollable keeps the horizontal scrollbar anchored to the pane bottom.
-    let inner_card = container(
-        row![gutter, code_layer]
-            .width(Length::Shrink)
-            .align_y(Vertical::Top),
-    )
-    .width(Length::Shrink)
-    .clip(true)
-    .style(move |_| style::panel(p, p.tray_bg, 8.0));
+    let inner_card = if framed {
+        container(
+            row![gutter, code_layer]
+                .width(Length::Shrink)
+                .align_y(Vertical::Top),
+        )
+        .width(Length::Shrink)
+        .clip(true)
+        .style(move |_| style::panel(p, p.tray_bg, 8.0))
+    } else {
+        container(
+            row![gutter, code_layer]
+                .width(Length::Shrink)
+                .align_y(Vertical::Top),
+        )
+        .width(Length::Shrink)
+        .style(move |_| style::pane_bg(p.tray_bg))
+    };
 
     // Put horizontal margin outside `sc` so the horizontal scrollbar ends flush with `inner_card`.
     let mut sc = scrollable(container(inner_card).width(Length::Shrink).padding(Padding {
         top: 0.0,
         right: 0.0,
-        bottom: 10.0,
+        bottom: if framed { 10.0 } else { 0.0 },
         left: 0.0,
     }))
     .id(scroll_id)
@@ -2184,7 +2202,7 @@ fn line_numbered_scroll<'a>(
         .height(Length::Fill)
         .padding(Padding {
             top: 0.0,
-            right: 14.0,
+            right: if framed { 14.0 } else { 0.0 },
             bottom: 0.0,
             left: 0.0,
         })
@@ -2273,6 +2291,7 @@ fn view_raw_editor(state: &AppState, p: style::Palette) -> Element<'_, Message> 
         gutter.into(),
         code_layer,
         Some(ScrollTarget::Raw),
+        true,
     );
 
     let raw_hint = container(
@@ -2315,14 +2334,18 @@ pub fn view_track_context_menu<'a>(
         .playlists
         .get(menu.playlist_idx)
         .is_some_and(|pl| pl.file_missing || !pl.md_path.is_file());
+    let can_queue_push = !missing_file
+        && state.playlists.get(menu.playlist_idx).is_some_and(|pl| {
+            pl.archived_ids.contains(&menu.id)
+                && crate::config::find_playlist(&state.cfg, &pl.name)
+                    .is_some_and(|c| c.source_of_truth != crate::config::SourceOfTruth::Remote)
+        });
+    let item_count = 1
+        + usize::from(!missing_file) * 2
+        + usize::from(menu.is_pending && !missing_file)
+        + usize::from(can_queue_push);
     let menu_w = 184.0;
-    let menu_h = if missing_file {
-        if menu.is_pending { 86.0 } else { 52.0 }
-    } else if menu.is_pending {
-        150.0
-    } else {
-        116.0
-    };
+    let menu_h = (item_count as f32) * 32.0 + 18.0;
     let x = menu.x.clamp(8.0, (state.window_width - menu_w - 12.0).max(8.0));
     let y = menu.y.clamp(8.0, (state.window_height - menu_h - 12.0).max(8.0));
 
@@ -2358,6 +2381,23 @@ pub fn view_track_context_menu<'a>(
             .width(Length::Fill)
             .padding([6, 10])
             .on_press(Message::RetryDownloadFromMenu)
+            .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
+        );
+    }
+
+    if can_queue_push {
+        items = items.push(
+            button(
+                row![
+                    super::tint_svg(&state.icons.plus, 13.0, p.green_text),
+                    text("Queue for Push").size(12.5).color(p.text),
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center),
+            )
+            .width(Length::Fill)
+            .padding([6, 10])
+            .on_press(Message::QueueTrackForPushFromMenu)
             .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
         );
     }
@@ -2848,6 +2888,11 @@ pub fn view_push_diff_modal<'a>(
         "Ready to inspect diff".to_string()
     };
 
+    let is_both_mode = state
+        .playlists
+        .get(state.active_pl)
+        .and_then(|pl| crate::config::find_playlist(&state.cfg, &pl.name))
+        .is_some_and(|c| c.source_of_truth == crate::config::SourceOfTruth::Both);
     let top_bar = container(
         row![
             container(
@@ -2951,18 +2996,38 @@ pub fn view_push_diff_modal<'a>(
     }
     stat_row = stat_row.push(diffstat_squares(adds, dels, moves, p));
 
-    let file_header = container(
-        row![
-            text(file_label).size(12.5).font(mono).color(p.text),
-            space::horizontal(),
-            stat_row,
-        ]
+    let mut file_header_row = row![text(file_label).size(12.5).font(mono).color(p.text)]
         .spacing(12)
-        .align_y(Vertical::Center),
-    )
-    .width(Length::Fill)
-    .padding([9, 14])
-    .style(move |_| style::pane_bg(p.tray_bg));
+        .align_y(Vertical::Center);
+    if is_both_mode {
+        file_header_row = file_header_row.push(
+            container(
+                text(super::copy::PUSH_BOTH_HINT)
+                    .size(11)
+                    .color(p.dim)
+                    .wrapping(text::Wrapping::None),
+            )
+            .clip(true),
+        );
+    }
+    file_header_row = file_header_row.push(space::horizontal()).push(stat_row);
+
+    let file_header = container(file_header_row)
+        .width(Length::Fill)
+        .padding([9, 14])
+        .style(move |_| iced::widget::container::Style {
+            background: Some(iced::Background::Color(p.tray_bg)),
+            border: iced::Border {
+                radius: iced::border::Radius {
+                    top_left: 7.0,
+                    top_right: 7.0,
+                    bottom_left: 0.0,
+                    bottom_right: 0.0,
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        });
 
     let diff_body: Element<'_, Message> = if let Some(pr) = &modal.preview {
         if pr.diff_lines.is_empty() {
@@ -2984,7 +3049,7 @@ pub fn view_push_diff_modal<'a>(
                 .max()
                 .unwrap_or(0);
             let (rail_w, sections_w) = state.clamped_pane_widths();
-            let avail_w = (state.window_width - rail_w - sections_w - 150.0).max(400.0);
+            let avail_w = (state.window_width - rail_w - sections_w - 86.0).max(400.0);
             // Explicit width prevents Iced `stack!` inside horizontal scroll from collapsing `bg_stripes` + `diff_editor` to 0px.
             let diff_w = (max_chars as f32 * 7.6 + 40.0).max(avail_w);
 
@@ -3069,6 +3134,7 @@ pub fn view_push_diff_modal<'a>(
                 gutter.into(),
                 code_layer,
                 None,
+                false,
             )
         }
     } else if modal.loading {
@@ -3093,16 +3159,28 @@ pub fn view_push_diff_modal<'a>(
             container(diff_body)
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .style(move |_| style::pane_bg(p.console_dark_bg)),
+                .style(move |_| iced::widget::container::Style {
+                    background: Some(iced::Background::Color(p.tray_bg)),
+                    border: iced::Border {
+                        radius: iced::border::Radius {
+                            top_left: 0.0,
+                            top_right: 0.0,
+                            bottom_left: 7.0,
+                            bottom_right: 7.0,
+                        },
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
         ]
         .width(Length::Fill)
         .height(Length::Fill),
     )
     .width(Length::Fill)
     .height(Length::Fill)
-    .clip(true)
+    .padding(1)
     .style(move |_| iced::widget::container::Style {
-        background: Some(iced::Background::Color(p.console_dark_bg)),
+        background: Some(iced::Background::Color(p.tray_bg)),
         border: iced::Border {
             radius: iced::border::Radius::from(8.0),
             width: 1.0,

@@ -23,13 +23,13 @@ pub(super) fn trigger_daemon_sync(
     if !state.daemon_alive {
         return push_log(
             state,
-            "Daemon is not running. Start it to sync.",
+            "Daemon is not running. Start it to pull.",
         );
     }
     if !state.daemon_running {
         return push_log(
             state,
-            "Daemon is paused. Resume it to sync.",
+            "Daemon is paused. Resume it to pull.",
         );
     }
     let is_syncing = state.daemon_next_sync_epoch.is_none();
@@ -52,9 +52,9 @@ pub(super) fn trigger_daemon_sync(
     }
     let label = target.unwrap_or_else(|| "all playlists".to_string());
     let msg = if force && is_syncing {
-        format!("Force syncing {label} (cancelling current sync)...")
+        format!("Force pulling {label} (cancelling current pull)...")
     } else {
-        format!("Syncing {label}...")
+        format!("Pulling {label}...")
     };
     push_log(state, msg)
 }

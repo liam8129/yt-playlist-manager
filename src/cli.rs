@@ -286,7 +286,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
                 source,
             })
         }
-        "sync" => Ok(Command::Sync {
+        "pull" => Ok(Command::Sync {
             target: pos.first().map(|s| (*s).to_string()),
             wait: rest.iter().any(|a| a == "--wait"),
             force: rest.iter().any(|a| a == "--force" || a == "-f"),
@@ -411,15 +411,15 @@ pub fn format_help(topic: Option<&str>, color: bool) -> String {
                     color,
                 );
             }
-            "sync" => {
+            "pull" => {
                 let _ = writeln!(out, "Pull remote changes, update .md, and download missing audio\n");
-                let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("ypm sync [playlist] [OPTIONS]", color));
+                let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("ypm pull [playlist] [OPTIONS]", color));
                 let _ = writeln!(out, "\n{}", style_hdr("Options:", color));
                 write_entries(
                     &mut out,
                     &[
-                        ("-f, --force", "Cancel any running sync and start immediately"),
-                        ("--wait", "Run in foreground and wait until sync finishes"),
+                        ("-f, --force", "Cancel any running pull and start immediately"),
+                        ("--wait", "Run in foreground and wait until pull finishes"),
                         ("-h, --help", "Print help"),
                     ],
                     13,
@@ -587,7 +587,7 @@ pub fn format_help(topic: Option<&str>, color: bool) -> String {
         &mut out,
         &[
             ("connect", "Link a remote playlist or local .md file"),
-            ("sync", "Pull remote changes and download missing audio"),
+            ("pull", "Pull remote changes and download missing audio"),
             ("push", "Push local .md edits upstream"),
             ("delete", "Delete a playlist and its local data"),
             ("migrate", "Move global or playlist folders safely"),
@@ -705,7 +705,7 @@ mod tests {
             }
         );
         assert_eq!(
-            parse_args(&vec_args(&["ypm", "sync"])).unwrap(),
+            parse_args(&vec_args(&["ypm", "pull"])).unwrap(),
             Command::Sync {
                 target: None,
                 wait: false,
@@ -713,7 +713,7 @@ mod tests {
             }
         );
         assert_eq!(
-            parse_args(&vec_args(&["ypm", "sync", "Sample List", "--wait"])).unwrap(),
+            parse_args(&vec_args(&["ypm", "pull", "Sample List", "--wait"])).unwrap(),
             Command::Sync {
                 target: Some("Sample List".to_string()),
                 wait: true,
@@ -721,13 +721,14 @@ mod tests {
             }
         );
         assert_eq!(
-            parse_args(&vec_args(&["ypm", "sync", "Sample List", "--force"])).unwrap(),
+            parse_args(&vec_args(&["ypm", "pull", "Sample List", "--force"])).unwrap(),
             Command::Sync {
                 target: Some("Sample List".to_string()),
                 wait: false,
                 force: true,
             }
         );
+        assert!(parse_args(&vec_args(&["ypm", "sync"])).is_err());
         assert_eq!(
             parse_args(&vec_args(&["ypm", "push", "Sample List", "--dry-run", "-y"])).unwrap(),
             Command::Push {
@@ -799,7 +800,7 @@ mod tests {
                 param: Some("Sample Mix".to_string()),
             }
         );
-        assert!(parse_line("sync \"unclosed").is_err());
+        assert!(parse_line("pull \"unclosed").is_err());
     }
 
     #[test]

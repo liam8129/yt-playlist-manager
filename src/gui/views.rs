@@ -1552,11 +1552,11 @@ fn console_inner(
         "Daemon paused".to_string()
     } else if let Some(epoch) = state.daemon_next_sync_epoch {
         format!(
-            "Next scheduled sync at {}",
+            "Next scheduled pull at {}",
             crate::cache::format_local_time(epoch)
         )
     } else {
-        "Syncing...".to_string()
+        "Pulling...".to_string()
     };
 
     let title_area = row![

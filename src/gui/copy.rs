@@ -67,3 +67,5 @@ pub const ADD_PLAYLIST_SUBTITLE: &str =
 pub const ADD_PLAYLIST_VISIBILITY_TIP: &str =
     "Use Public or Unlisted playlists. Private playlists require signing into the owning account in Firefox.";
 pub const ADD_PLAYLIST_DROP_ACTIVE: &str = "Drop .md playlist file to load";
+pub const PUSH_BOTH_HINT: &str =
+    "Unpulled remote changes will be overwritten by local copy.";

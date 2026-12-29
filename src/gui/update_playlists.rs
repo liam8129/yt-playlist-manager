@@ -453,6 +453,33 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                 &moving.title,
             )
         }
+        Message::QueueTrackForPushFromMenu => {
+            let Some(menu) = state.context_menu.take() else {
+                return Task::none();
+            };
+            let Some(pl) = state.playlists.get_mut(menu.playlist_idx) else {
+                return Task::none();
+            };
+            let pl_name = pl.name.clone();
+            let mut tc = cache::load_track_cache(&state.home, &pl_name);
+            let entry = tc.ensure_mut(&menu.id);
+            entry.archived = false;
+            entry.unavailable = false;
+            entry.on_remote = false;
+            if let Err(err) = cache::save_track_cache(&state.home, &pl_name, &tc) {
+                return push_err(state, format!("Failed saving track cache: {err}"));
+            }
+            pl.archived_ids.remove(&menu.id);
+            pl.unavailable_ids.remove(&menu.id);
+            pl.cached_tracks = tc.tracks;
+            if menu.playlist_idx == state.active_pl {
+                state.push_preview = None;
+            }
+            push_highlight(
+                state,
+                format!("Queued '{}' for push in '{pl_name}'.", menu.title),
+            )
+        }
         Message::RetryDownloadFromMenu => {
             let Some(menu) = state.context_menu.take() else {
                 return Task::none();
@@ -687,15 +714,15 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                     entry.duration = dur;
                     entry.archived = false;
                     entry.unavailable = false;
+                    entry.on_remote = false;
                     pl.archived_ids.remove(&remote_track.id);
-                    if let Some(cnt) = tc.remote_count.as_mut() {
-                        *cnt += 1;
-                    }
-                    pl.remote_count = tc.remote_count;
+                    pl.unavailable_ids.remove(&remote_track.id);
                     let _ = cache::save_track_cache(&state.home, &pl.name, &tc);
+                    pl.cached_tracks = tc.tracks;
                     log_msg = format!("Added '{}' to '{}'", remote_track.title, pl.name);
                 }
                 if pl_idx == state.active_pl {
+                    state.push_preview = None;
                     sync_raw_editor_if_visible(state);
                 }
                 if let Some(bytes) = thumb {
@@ -1091,12 +1118,29 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                     ])
                 }
                 Err(err) => {
-                    state.connect_error = Some(err.clone());
+                    state.connect_error = Some(friendly_connect_error(&err));
                     let e = push_err(state, format!("Connect error: {err}"));
                     Task::batch([drain, e])
                 }
             }
         }
         _ => unreachable!("routed by update.rs"),
+    }
+}
+
+fn friendly_connect_error(err: &str) -> String {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("http error 404")
+        || lower.contains("404: not found")
+        || lower.contains("playlist does not exist")
+        || lower.contains("unsupported url")
+        || lower.contains("incomplete youtube id")
+        || lower.contains("not a valid url")
+    {
+        "Invalid playlist URL. Make sure the correct link was copied.".to_string()
+    } else if lower.contains("yt-dlp failed") || err.lines().count() > 2 {
+        "Failed to connect playlist. Check the console for details.".to_string()
+    } else {
+        err.to_string()
     }
 }

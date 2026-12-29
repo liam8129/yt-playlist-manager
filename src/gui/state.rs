@@ -307,6 +307,7 @@ pub struct Icons {
     pub update: svg::Handle,
     pub edit: svg::Handle,
     pub bolt: svg::Handle,
+    pub error_icon: svg::Handle,
 }
 
 impl Icons {
@@ -366,6 +367,7 @@ impl Icons {
             update: svg::Handle::from_memory(include_bytes!("../../assets/icons/update-icon.svg").as_slice()),
             edit: svg::Handle::from_memory(include_bytes!("../../assets/icons/edit-icon.svg").as_slice()),
             bolt: svg::Handle::from_memory(include_bytes!("../../assets/icons/bolt-icon.svg").as_slice()),
+            error_icon: svg::Handle::from_memory(include_bytes!("../../assets/icons/error-icon.svg").as_slice()),
         }
     }
 }
@@ -581,6 +583,7 @@ pub enum Message {
     PlaceMovingTrack(Option<usize>, usize),
     RetryDownloadFromMenu,
     RetryDownloadFinished(Result<String, String>),
+    QueueTrackForPushFromMenu,
     DeleteTrackFromMenu,
     CancelInteractive,
     OpenAddSongModal(Option<usize>, usize, String),

@@ -64,6 +64,8 @@ pub struct CachedTrack {
     pub archived: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub unavailable: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub on_remote: bool,
 }
 
 impl TrackCache {
@@ -86,11 +88,11 @@ impl TrackCache {
         self.tracks.last_mut().expect("just pushed track")
     }
 
-    /// Returns non-archived video IDs in exact remote playlist order.
+    /// Returns non-archived video IDs seen on the remote playlist, in remote order.
     pub fn active_remote_ids(&self) -> Vec<String> {
         self.tracks
             .iter()
-            .filter(|t| !t.archived)
+            .filter(|t| t.on_remote && !t.archived)
             .map(|t| t.id.clone())
             .collect()
     }
@@ -210,12 +212,15 @@ pub fn upsert_remote_tracks(cache: &mut TrackCache, remote: &[RemoteTrack]) {
             entry.unavailable = false;
         }
         entry.archived = false;
+        entry.on_remote = true;
         next.push(entry);
     }
 
     for (id, mut old) in by_id {
         if !seen.contains(&id) {
-            old.archived = true;
+            if old.on_remote {
+                old.archived = true;
+            }
             next.push(old);
         }
     }
@@ -504,6 +509,7 @@ mod tests {
                 duration: Some(180),
                 archived: false,
                 unavailable: false,
+                on_remote: true,
             }],
             ..Default::default()
         };
@@ -524,16 +530,28 @@ mod tests {
                 CachedTrack {
                     id: "test_vid_001".to_string(),
                     duration: Some(215),
+                    on_remote: true,
                     ..Default::default()
                 },
                 CachedTrack {
                     id: "test_vid_002".to_string(),
                     title: "Old Track".to_string(),
+                    on_remote: true,
+                    ..Default::default()
+                },
+                CachedTrack {
+                    id: "test_vid_local".to_string(),
+                    title: "Local Addition".to_string(),
+                    on_remote: false,
                     ..Default::default()
                 },
             ],
             ..Default::default()
         };
+        assert_eq!(
+            cache.active_remote_ids(),
+            vec!["test_vid_001", "test_vid_002"]
+        );
 
         let remote = vec![RemoteTrack {
             id: "test_vid_001".to_string(),
@@ -546,7 +564,11 @@ mod tests {
         assert_eq!(first.title, "Updated Raw Title");
         assert_eq!(first.duration, Some(215));
         assert!(!first.archived);
+        assert!(first.on_remote);
         assert!(cache.find("test_vid_002").unwrap().archived);
+        // Local-only additions stay unarchived so Push Review can see them.
+        assert!(!cache.find("test_vid_local").unwrap().archived);
+        assert!(!cache.find("test_vid_local").unwrap().on_remote);
     }
 
     #[test]
