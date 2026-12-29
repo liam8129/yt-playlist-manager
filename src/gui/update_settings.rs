@@ -216,10 +216,7 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
         }
         Message::SubmitConsoleCommand => {
             let raw = std::mem::take(&mut state.console_input);
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() && state.console_history.last().map(String::as_str) != Some(trimmed) {
-                state.console_history.push(trimmed.to_string());
-            }
+            crate::cache::push_command_history(&state.home, &mut state.console_history, &raw);
             state.console_history_idx = None;
             state.console_history_draft.clear();
             state.console_at_bottom = true;

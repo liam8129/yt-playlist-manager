@@ -118,7 +118,7 @@ pub fn run(home: &Path, override_log: Option<PathBuf>) -> Result<(), String> {
         st.redraw_prompt();
     }
 
-    let mut history: Vec<String> = Vec::new();
+    let mut history: Vec<String> = crate::cache::load_command_history(home);
     let mut hist_pos: Option<usize> = None;
 
     if !is_tty {
@@ -229,7 +229,7 @@ pub fn run(home: &Path, override_log: Option<PathBuf>) -> Result<(), String> {
                     hist_pos = None;
                     if !cmd.is_empty() {
                         if history.last().is_none_or(|h| h != &cmd) {
-                            history.push(cmd.clone());
+                            crate::cache::push_command_history(home, &mut history, &cmd);
                         }
                         if !handle_command(home, &term, &cmd, !has_override_log) {
                             break;

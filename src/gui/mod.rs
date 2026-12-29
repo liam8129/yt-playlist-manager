@@ -440,6 +440,7 @@ fn boot(
     let initial_daemon_log_pos = std::fs::metadata(daemon::log_file_path(&home))
         .map(|m| m.len())
         .unwrap_or(0);
+    let initial_console_history = crate::cache::load_command_history(&home);
     let mut state = AppState {
         settings: SettingsForm::from_config(&home, &cfg, &gui_cfg),
         color_picker_target: None,
@@ -608,7 +609,7 @@ fn boot(
         pl_settings_scroll_id: Id::unique(),
         logs: init_logs,
         console_input: String::new(),
-        console_history: Vec::new(),
+        console_history: initial_console_history,
         console_history_idx: None,
         console_history_draft: String::new(),
         show_pane_borders: start_pane_borders,

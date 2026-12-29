@@ -392,6 +392,52 @@ pub fn format_utc_timestamp(epoch_secs: u64) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{min:02}:{sec:02}Z")
 }
 
+pub const COMMAND_HISTORY_CAP: usize = 500;
+
+pub fn command_history_path(home: &Path) -> PathBuf {
+    home.join("cache").join("console_history.txt")
+}
+
+/// Loads saved console command history (oldest first, capped at `COMMAND_HISTORY_CAP`).
+pub fn load_command_history(home: &Path) -> Vec<String> {
+    let Ok(raw) = fs::read_to_string(command_history_path(home)) else {
+        return Vec::new();
+    };
+    let mut lines: Vec<String> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if lines.len() > COMMAND_HISTORY_CAP {
+        let excess = lines.len() - COMMAND_HISTORY_CAP;
+        lines.drain(0..excess);
+    }
+    lines
+}
+
+/// Appends a command to `history` and persists it to `cache/console_history.txt`.
+pub fn push_command_history(home: &Path, history: &mut Vec<String>, cmd: &str) {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() || history.last().map(String::as_str) == Some(trimmed) {
+        return;
+    }
+    history.push(trimmed.to_string());
+    let path = command_history_path(home);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if history.len() > COMMAND_HISTORY_CAP {
+        let excess = history.len() - COMMAND_HISTORY_CAP;
+        history.drain(0..excess);
+        let mut body: String = history.join("\n");
+        body.push('\n');
+        let _ = fs::write(&path, body);
+    } else if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{trimmed}");
+    }
+}
+
 fn write_pretty_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -411,6 +457,29 @@ mod tests {
         let dir = env::temp_dir().join(format!("ypm_cache_test_{tag}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn persists_and_caps_command_history() {
+        let home = temp_home("cmd_history");
+        let mut hist = load_command_history(&home);
+        assert!(hist.is_empty());
+
+        push_command_history(&home, &mut hist, "  list  ");
+        push_command_history(&home, &mut hist, "list");
+        push_command_history(&home, &mut hist, "   ");
+        push_command_history(&home, &mut hist, "status");
+        assert_eq!(hist, vec!["list", "status"]);
+        assert_eq!(load_command_history(&home), vec!["list", "status"]);
+
+        for i in 0..(COMMAND_HISTORY_CAP + 10) {
+            push_command_history(&home, &mut hist, &format!("cmd-{i}"));
+        }
+        let reloaded = load_command_history(&home);
+        assert_eq!(reloaded.len(), COMMAND_HISTORY_CAP);
+        assert_eq!(reloaded.last().map(String::as_str), Some("cmd-509"));
+
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
