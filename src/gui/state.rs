@@ -606,6 +606,12 @@ pub enum Message {
     RawRedo,
     RawEditCmd(raw_editor::RawEditCmd),
     SaveRawIfRaw,
+    RawMetadataFinished {
+        pl_idx: usize,
+        md_path: PathBuf,
+        fetched: Vec<(crate::markdown::RemoteTrack, Option<u64>, Option<Vec<u8>>)>,
+        errors: Vec<(String, String)>,
+    },
     VisualUndo,
     VisualRedo,
     ConnectUrlChanged(String),

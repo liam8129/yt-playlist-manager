@@ -53,6 +53,7 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::RawRedo
         | Message::RawEditCmd(..)
         | Message::SaveRawIfRaw
+        | Message::RawMetadataFinished { .. }
         | Message::ConnectUrlChanged(..)
         | Message::SetConnectSourceOfTruth(..)
         | Message::PickConnectMdFile

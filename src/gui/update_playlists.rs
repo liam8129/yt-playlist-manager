@@ -15,6 +15,7 @@ use crate::sync;
 use crate::tools;
 use iced::widget::{image, operation};
 use iced::Task;
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -793,6 +794,102 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             } else {
                 Task::none()
             }
+        }
+        Message::RawMetadataFinished {
+            pl_idx,
+            md_path,
+            fetched,
+            errors,
+        } => {
+            let mut tasks = Vec::new();
+            let mut meta_map: HashMap<String, (String, String)> = HashMap::new();
+            let Some((pl_name, pl_url, path_matches)) = state
+                .playlists
+                .get(pl_idx)
+                .map(|p| (p.name.clone(), p.url.clone(), p.md_path == md_path))
+            else {
+                return Task::none();
+            };
+
+            if !fetched.is_empty() && path_matches {
+                let mut tc = cache::load_track_cache(&state.home, &pl_name);
+                for (track, dur, thumb) in fetched {
+                    meta_map.insert(
+                        track.id.clone(),
+                        (track.title.clone(), track.uploader.clone()),
+                    );
+                    let entry = tc.ensure_mut(&track.id);
+                    entry.title = track.title.clone();
+                    if !track.uploader.is_empty() {
+                        entry.uploader = track.uploader.clone();
+                    }
+                    if dur.is_some() {
+                        entry.duration = dur;
+                    }
+                    if let Some(pl) = state.playlists.get_mut(pl_idx) {
+                        pl.durations.insert(track.id.clone(), dur);
+                        if !track.uploader.is_empty() {
+                            pl.uploaders
+                                .insert(track.id.clone(), track.uploader.clone());
+                        }
+                    }
+                    if let Some(bytes) = thumb
+                        && let Some((w, h, rgba)) = decode_track_rgba(&bytes)
+                    {
+                        state
+                            .track_thumbs
+                            .insert(track.id, image::Handle::from_rgba(w, h, rgba));
+                    }
+                }
+                let _ = cache::save_track_cache(&state.home, &pl_name, &tc);
+
+                let editing_dirty = pl_idx == state.active_pl
+                    && state.page == NavPage::PlaylistDetail
+                    && state.mode == ViewMode::Raw
+                    && state.raw_dirty;
+                if editing_dirty {
+                    tasks.push(push_log(
+                        state,
+                        format!(
+                            "Cached metadata for {} link(s); save again to format.",
+                            meta_map.len()
+                        ),
+                    ));
+                } else if let Ok(disk_raw) = fs::read_to_string(&md_path) {
+                    let formatted = markdown::format_raw_track_lines(&disk_raw, &meta_map);
+                    if formatted != disk_raw {
+                        if let Err(err) = fs::write(&md_path, &formatted) {
+                            tasks.push(push_err(
+                                state,
+                                format!("Failed updating {}: {err}", md_path.display()),
+                            ));
+                        } else {
+                            if let Some(pl) = state.playlists.get_mut(pl_idx) {
+                                pl.doc = markdown::parse(&formatted, &pl_name, &pl_url);
+                                pl.raw_md = formatted;
+                            }
+                            if pl_idx == state.active_pl {
+                                sync_raw_editor_if_visible(state);
+                            }
+                            tasks.push(push_highlight(
+                                state,
+                                format!(
+                                    "Formatted {} link(s) with metadata in '{pl_name}'.",
+                                    meta_map.len()
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+
+            for (id, err) in errors {
+                tasks.push(push_err(
+                    state,
+                    format!("Metadata lookup failed for {id}: {err}"),
+                ));
+            }
+            Task::batch(tasks)
         }
         Message::ConnectUrlChanged(u) => {
             state.connect_url = u;

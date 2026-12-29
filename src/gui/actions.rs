@@ -9,8 +9,8 @@ use super::state::{
 use super::style;
 use super::views_tracks;
 use super::workers::{
-    load_workspace_data, read_cached_avatar, read_cached_image, spawn_cached_thumbs_decode,
-    spawn_missing_thumbs,
+    bg_task, load_workspace_data, read_cached_avatar, read_cached_image,
+    spawn_cached_thumbs_decode, spawn_missing_thumbs,
 };
 use crate::cache;
 use crate::config;
@@ -19,6 +19,7 @@ use crate::sync;
 use crate::tools;
 use iced::widget::{Id, operation, text_editor};
 use iced::Task;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -396,29 +397,101 @@ pub(super) fn normalize_tool_setting(home: &Path, raw: &str, default_name: &str)
 }
 
 pub(super) fn save_raw_md(state: &mut AppState) -> Task<Message> {
-    let Some(pl) = state.playlists.get_mut(state.active_pl) else {
+    let pl_idx = state.active_pl;
+    let Some((pl_name, pl_url, md_path, file_missing)) = state
+        .playlists
+        .get(pl_idx)
+        .map(|pl| (pl.name.clone(), pl.url.clone(), pl.md_path.clone(), pl.file_missing))
+    else {
         return Task::none();
     };
-    if pl.file_missing || !pl.md_path.is_file() {
+    if file_missing || !md_path.is_file() {
         return push_err(
             state,
             "Cannot save playlist while its .md file is missing.",
         );
     }
-    let text = state.raw_editor.text();
-    if let Some(parent) = pl.md_path.parent() {
+    let orig_text = state.raw_editor.text();
+    let needs_ids = markdown::track_ids_needing_format(&orig_text);
+    let mut cached_meta: HashMap<String, (String, String)> = HashMap::new();
+    let mut missing_ids = Vec::new();
+    if !needs_ids.is_empty() {
+        let tc = cache::load_track_cache(&state.home, &pl_name);
+        for id in &needs_ids {
+            if let Some(entry) = tc.find(id)
+                && !markdown::needs_metadata(&entry.title, id)
+                && !sync::is_unavailable_title(&entry.title)
+            {
+                cached_meta.insert(id.clone(), (entry.title.clone(), entry.uploader.clone()));
+            } else {
+                missing_ids.push(id.clone());
+            }
+        }
+    }
+    let text = if needs_ids.is_empty() {
+        orig_text.clone()
+    } else {
+        markdown::format_raw_track_lines(&orig_text, &cached_meta)
+    };
+    if let Some(parent) = md_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if let Err(err) = fs::write(&pl.md_path, &text) {
-        let path_str = pl.md_path.display().to_string();
+    if let Err(err) = fs::write(&md_path, &text) {
+        let path_str = md_path.display().to_string();
         return push_err(state, format!("Failed saving {path_str}: {err}"));
     }
-    pl.doc = markdown::parse(&text, &pl.name, &pl.url);
-    state.raw_history.set_baseline(&text);
-    pl.raw_md = text;
-    let saved_path = pl.md_path.display().to_string();
-    state.raw_dirty = false;
-    push_highlight(state, format!("Saved {saved_path}"))
+    let formatted_changed = text != orig_text;
+    if let Some(pl) = state.playlists.get_mut(pl_idx) {
+        pl.doc = markdown::parse(&text, &pl_name, &pl_url);
+        pl.raw_md = text.clone();
+    }
+    if formatted_changed {
+        sync_raw_editor_from_active(state);
+    } else {
+        state.raw_history.set_baseline(&text);
+        state.raw_dirty = false;
+    }
+
+    let saved_path = md_path.display().to_string();
+    if missing_ids.is_empty() {
+        let msg = if formatted_changed {
+            format!("Saved {saved_path} (formatted {} link(s)).", needs_ids.len())
+        } else {
+            format!("Saved {saved_path}")
+        };
+        return push_highlight(state, msg);
+    }
+
+    let count = missing_ids.len();
+    let log_task = push_highlight(
+        state,
+        format!("Saved {saved_path}. Fetching metadata for {count} new link(s)..."),
+    );
+    let home = state.home.clone();
+    let cfg = state.cfg.clone();
+    let fetch_task = bg_task(
+        move || {
+            let mut fetched = Vec::new();
+            let mut errors = Vec::new();
+            for id in missing_ids {
+                match sync::fetch_single_track_info(&home, &cfg, &id) {
+                    Ok((track, dur)) => {
+                        let thumb = sync::ensure_track_thumb(&home, &id);
+                        fetched.push((track, dur, thumb));
+                    }
+                    Err(err) => errors.push((id, err)),
+                }
+            }
+            (fetched, errors)
+        },
+        move |(fetched, errors)| Message::RawMetadataFinished {
+            pl_idx,
+            md_path,
+            fetched,
+            errors,
+        },
+    );
+    Task::batch([log_task, fetch_task])
 }
 
 pub(super) fn normalize_setting_dir(home: &Path, raw: &str, default_rel: &str) -> PathBuf {

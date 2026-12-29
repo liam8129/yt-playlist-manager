@@ -1115,7 +1115,7 @@ fn prepare_remote_sync(
     };
     // Preserve any real titles/uploaders already recorded in `.md` before syncing remote placeholders.
     for t in doc.all_tracks() {
-        if !is_unavailable_title(&t.title) {
+        if !markdown::needs_metadata(&t.title, &t.id) && !is_unavailable_title(&t.title) {
             let entry = track_cache.ensure_mut(&t.id);
             if entry.title.trim().is_empty() || is_unavailable_title(&entry.title) {
                 entry.title = t.title.clone();
@@ -1179,6 +1179,7 @@ fn prepare_remote_sync(
         }
     }
     restore_cached_titles(&mut doc, &track_cache);
+    hydrate_missing_track_metadata(home, cfg, &pl.name, &mut doc, &mut track_cache, log_tx, None);
 
     let serialized = markdown::serialize(&doc);
     let needs_write = !md_path.is_file() || fs::read_to_string(&md_path).ok().as_deref() != Some(&serialized);
@@ -1231,6 +1232,23 @@ fn sync_local_only(
     let mut doc = markdown::parse(&raw, &pl.name, &pl.url);
     let mut track_cache = cache::load_track_cache(home, &pl.name);
     restore_cached_titles(&mut doc, &track_cache);
+    let hydrated = hydrate_missing_track_metadata(
+        home,
+        cfg,
+        &pl.name,
+        &mut doc,
+        &mut track_cache,
+        log_tx,
+        cancel,
+    );
+    if hydrated {
+        let _ = cache::save_track_cache(home, &pl.name, &track_cache);
+    }
+    let serialized = markdown::serialize(&doc);
+    if serialized != raw {
+        fs::write(&md_path, serialized)
+            .map_err(|e| format!("Failed writing {}: {e}", md_path.display()))?;
+    }
     let (newly_downloaded, failed_now, m3u8_count, halted) = finalize_downloads_and_m3u8(
         home,
         cfg,
@@ -1370,7 +1388,7 @@ fn restore_cached_titles(doc: &mut PlaylistDoc, track_cache: &TrackCache) {
     let restore = |tracks: &mut Vec<markdown::Track>| {
         for t in tracks.iter_mut() {
             if let Some(cached) = track_cache.find(&t.id) {
-                if is_unavailable_title(&t.title)
+                if (markdown::needs_metadata(&t.title, &t.id) || is_unavailable_title(&t.title))
                     && !cached.title.trim().is_empty()
                     && !is_unavailable_title(&cached.title)
                 {
@@ -1386,6 +1404,72 @@ fn restore_cached_titles(doc: &mut PlaylistDoc, track_cache: &TrackCache) {
     for sec in &mut doc.sections {
         restore(&mut sec.tracks);
     }
+}
+
+/// Fetches metadata for tracks still missing a real title (e.g. raw pasted video URLs).
+fn hydrate_missing_track_metadata(
+    home: &Path,
+    cfg: &Config,
+    playlist_name: &str,
+    doc: &mut PlaylistDoc,
+    track_cache: &mut TrackCache,
+    log_tx: Option<&Sender<SyncEvent>>,
+    cancel: Option<&AtomicBool>,
+) -> bool {
+    let mut seen = HashSet::new();
+    let missing_ids: Vec<String> = doc
+        .all_tracks()
+        .into_iter()
+        .filter(|t| markdown::needs_metadata(&t.title, &t.id) && seen.insert(t.id.clone()))
+        .map(|t| t.id.clone())
+        .collect();
+    if missing_ids.is_empty() {
+        return false;
+    }
+
+    let mut updated = false;
+    for id in missing_ids {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            break;
+        }
+        emit(
+            log_tx,
+            format!("[{playlist_name}] Fetching metadata for {id}..."),
+        );
+        match fetch_single_track_info(home, cfg, &id) {
+            Ok((info, dur)) => {
+                let entry = track_cache.ensure_mut(&id);
+                entry.title = info.title.clone();
+                if !info.uploader.is_empty() {
+                    entry.uploader = info.uploader.clone();
+                }
+                if dur.is_some() {
+                    entry.duration = dur;
+                }
+                let _ = ensure_track_thumb(home, &id);
+                let apply = |tracks: &mut Vec<markdown::Track>| {
+                    for t in tracks.iter_mut().filter(|t| t.id == id) {
+                        t.title = info.title.clone();
+                        if t.uploader.trim().is_empty() && !info.uploader.is_empty() {
+                            t.uploader = info.uploader.clone();
+                        }
+                    }
+                };
+                apply(&mut doc.root_tracks);
+                for sec in &mut doc.sections {
+                    apply(&mut sec.tracks);
+                }
+                updated = true;
+            }
+            Err(err) => {
+                emit(
+                    log_tx,
+                    format!("[{playlist_name}] Metadata lookup failed for {id}: {err}"),
+                );
+            }
+        }
+    }
+    updated
 }
 
 struct PendingDownload {

@@ -354,33 +354,122 @@ fn parse_header_link(raw: &str) -> (String, Option<String>) {
 }
 
 fn parse_track_line(line: &str) -> Option<Track> {
-    let rest = line
+    let trimmed = line.trim();
+    let (has_bullet, rest) = match trimmed
         .strip_prefix("* ")
-        .or_else(|| line.strip_prefix("- "))?
-        .trim();
-    if !rest.starts_with('[') {
-        return None;
+        .or_else(|| trimmed.strip_prefix("- "))
+    {
+        Some(s) => (true, s.trim()),
+        None => (false, trimmed),
+    };
+
+    if has_bullet && rest.starts_with('[') {
+        // use rfind("](") so titles containing brackets still split cleanly at the link
+        let mid = rest.rfind("](")?;
+        let title = rest[1..mid].trim().to_string();
+        let after_link = &rest[mid + 2..];
+        let end_paren = after_link.find(')')?;
+        let url = &after_link[..end_paren];
+        let id = extract_video_id(url)?;
+
+        let mut tail = after_link[end_paren + 1..].trim();
+        if let Some(stripped) = tail.strip_prefix('|') {
+            tail = stripped.trim();
+        }
+        return Some(Track {
+            id,
+            title,
+            uploader: tail.to_string(),
+        });
     }
 
-    // use rfind("](") so titles containing brackets still split cleanly at the link
-    let mid = rest.rfind("](")?;
-    let title = rest[1..mid].trim().to_string();
-    let after_link = &rest[mid + 2..];
-    let end_paren = after_link.find(')')?;
-    let url = &after_link[..end_paren];
-    let id = extract_video_id(url)?;
-
-    let mut tail = after_link[end_paren + 1..].trim();
-    if let Some(stripped) = tail.strip_prefix('|') {
-        tail = stripped.trim();
+    if looks_like_video_url(rest) {
+        let id = extract_video_id(rest)?;
+        return Some(Track {
+            id,
+            title: String::new(),
+            uploader: String::new(),
+        });
     }
-    let uploader = tail.to_string();
 
-    Some(Track {
-        id,
-        title,
-        uploader,
-    })
+    None
+}
+
+fn looks_like_video_url(s: &str) -> bool {
+    !s.contains(char::is_whitespace)
+        && (s.starts_with("http://")
+            || s.starts_with("https://")
+            || s.starts_with("www.")
+            || s.starts_with("youtu.be/"))
+}
+
+/// Returns true when a track title is blank or still just its raw video ID.
+pub fn needs_metadata(title: &str, id: &str) -> bool {
+    let t = title.trim();
+    t.is_empty() || t == id
+}
+
+/// Returns unique video IDs from bare URLs, empty links, or ID-only tracks in document order.
+pub fn track_ids_needing_format(text: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim_start_matches('\u{feff}').trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(track) = parse_track_line(line)
+            && needs_metadata(&track.title, &track.id)
+            && seen.insert(track.id.clone())
+        {
+            ids.push(track.id);
+        }
+    }
+    ids
+}
+
+/// Replaces bare/bulleted/empty-title video URL lines in-place using `meta` (`id -> (title, uploader)`).
+/// Headers, comments, blank lines, and already-titled tracks stay untouched.
+pub fn format_raw_track_lines(text: &str, meta: &HashMap<String, (String, String)>) -> String {
+    let line_ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let had_trailing_nl = text.ends_with('\n');
+    let mut out = Vec::new();
+
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim_start_matches('\u{feff}').trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            out.push(raw_line.to_string());
+            continue;
+        }
+        let Some(mut track) = parse_track_line(trimmed) else {
+            out.push(raw_line.to_string());
+            continue;
+        };
+        if !needs_metadata(&track.title, &track.id) {
+            out.push(raw_line.to_string());
+            continue;
+        }
+        if let Some((title, uploader)) = meta.get(&track.id)
+            && !title.trim().is_empty()
+        {
+            track.title = title.trim().to_string();
+            if track.uploader.trim().is_empty() {
+                track.uploader = uploader.trim().to_string();
+            }
+        }
+        let is_already_link = trimmed.starts_with("* [") || trimmed.starts_with("- [");
+        if !needs_metadata(&track.title, &track.id) || !is_already_link {
+            out.push(format_track_line(&track));
+        } else {
+            out.push(raw_line.to_string());
+        }
+    }
+
+    let mut joined = out.join(line_ending);
+    if had_trailing_nl && !text.is_empty() {
+        joined.push_str(line_ending);
+    }
+    joined
 }
 
 fn format_track_line(track: &Track) -> String {
@@ -457,12 +546,6 @@ pub fn parse_song_id(raw: &str) -> Option<String> {
     if let Some(id) = extract_video_id(trimmed) {
         return Some(id);
     }
-    if let Some(pos) = trimmed.find("/shorts/") {
-        let id = trimmed[pos + 8..].split(['?', '&', '/']).next()?.trim();
-        if !id.is_empty() {
-            return Some(id.to_string());
-        }
-    }
     if !trimmed.contains(['/', '?', '&', ' ', ':'])
         && trimmed
             .chars()
@@ -476,6 +559,12 @@ pub fn parse_song_id(raw: &str) -> Option<String> {
 fn extract_video_id(url: &str) -> Option<String> {
     if let Some(pos) = url.find("youtu.be/") {
         let id = url[pos + 9..].split(['?', '&', '/']).next()?.trim();
+        if !id.is_empty() {
+            return Some(id.to_string());
+        }
+    }
+    if let Some(pos) = url.find("/shorts/") {
+        let id = url[pos + 8..].split(['?', '&', '/']).next()?.trim();
         if !id.is_empty() {
             return Some(id.to_string());
         }
@@ -688,5 +777,44 @@ mod tests {
         assert!(ids.contains(&"v_local".to_string()));
         assert!(ids.contains(&"v_remote".to_string()));
         assert!(!ids.contains(&"v_deleted".to_string()));
+    }
+
+    #[test]
+    fn parses_and_formats_bare_video_urls_in_place() {
+        let raw = "\
+# [Sample Mix](https://example.com/playlist?list=TEST_01)
+* [Existing Track](https://youtu.be/test_vid_001) | Artist One
+https://example.com/watch?v=test_vid_002
+- https://youtu.be/test_vid_003?si=abc
+* [](https://example.com/shorts/test_vid_004)
+Not a link https://youtu.be/test_vid_005
+https://example.com/playlist?list=TEST_01
+";
+        let doc = parse(raw, "Sample Mix", "");
+        let ids: Vec<&str> = doc.all_tracks().iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["test_vid_001", "test_vid_002", "test_vid_003", "test_vid_004"]
+        );
+        assert_eq!(
+            track_ids_needing_format(raw),
+            vec!["test_vid_002", "test_vid_003", "test_vid_004"]
+        );
+
+        let mut meta = HashMap::new();
+        meta.insert(
+            "test_vid_002".to_string(),
+            ("Sample Two".to_string(), "Creator Two".to_string()),
+        );
+        meta.insert(
+            "test_vid_004".to_string(),
+            ("Sample Four".to_string(), String::new()),
+        );
+        let formatted = format_raw_track_lines(raw, &meta);
+        assert!(formatted.contains("* [Existing Track](https://youtu.be/test_vid_001) | Artist One"));
+        assert!(formatted.contains("* [Sample Two](https://youtu.be/test_vid_002) | Creator Two"));
+        assert!(formatted.contains("* [](https://youtu.be/test_vid_003)"));
+        assert!(formatted.contains("* [Sample Four](https://youtu.be/test_vid_004)"));
+        assert!(formatted.contains("Not a link https://youtu.be/test_vid_005"));
     }
 }
