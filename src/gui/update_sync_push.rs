@@ -550,15 +550,6 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
         }
         Message::OpenPushModal => {
             state.set_active_pl_settings_open(false);
-            if state
-                .cfg
-                .playlists
-                .get(state.active_pl)
-                .is_some_and(|c| c.source_of_truth == config::SourceOfTruth::Remote)
-            {
-                state.push_modal = None;
-                return Task::none();
-            }
             if state.push_modal.is_some() {
                 state.push_modal = None;
                 return Task::none();

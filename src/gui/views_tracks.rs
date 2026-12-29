@@ -228,6 +228,9 @@ fn view_sections_pane<'a>(
     if missing_file {
         header_col = header_col.push(view_missing_file_banner(state, p));
     }
+    header_col = header_col.push(
+        container(playlist_toolbar_controls(state, p)).width(Length::Fill),
+    );
 
     let tools_toggle = button(
         row![
@@ -719,8 +722,9 @@ pub fn playlist_toolbar_controls<'a>(
     .center_y(28)
     .style(move |_| style::search_box(p));
 
-    row![layout_toggle, mode_toggle, push_pill]
+    row![push_pill, layout_toggle, mode_toggle]
         .spacing(6)
+        .width(Length::Fill)
         .align_y(Vertical::Center)
         .into()
 }
@@ -857,31 +861,6 @@ fn view_visual_tracks<'a>(
         }
     }
 
-    let is_scrolled = state.tracks_scroll_y > 8.0;
-    let toolbar_pill = container(playlist_toolbar_controls(state, p))
-        .padding(4)
-        .style(move |_| {
-            if is_scrolled {
-                style::floating_toolbar_pill(p)
-            } else {
-                container::Style::default()
-            }
-        });
-
-    let header_row = row![
-        space::horizontal(),
-        iced::widget::opaque(toolbar_pill),
-    ]
-    .spacing(10)
-    .align_y(Vertical::Center);
-
-    let count_header = container(header_row).padding(Padding {
-        top: 6.0,
-        right: 10.0,
-        bottom: 0.0,
-        left: 0.0,
-    });
-
     let show_reason = matches!(
         state.active_status,
         Some(StatusFilter::Pending) | Some(StatusFilter::Deleted)
@@ -890,7 +869,7 @@ fn view_visual_tracks<'a>(
     let list_el: Element<'_, Message> = match state.track_layout {
         TrackLayout::List => {
             let mut rows = Column::new().spacing(0).padding(Padding {
-                top: 52.0,
+                top: 10.0,
                 right: 14.0,
                 bottom: 14.0,
                 left: 0.0,
@@ -917,7 +896,7 @@ fn view_visual_tracks<'a>(
                 let item_stride = if show_reason { 88.0 } else { 62.0 };
                 let view_h = state.window_height.max(600.0);
                 let overscan = 6usize;
-                let mut vis_start = ((state.tracks_scroll_y - 74.0).max(0.0) / item_stride).floor() as usize;
+                let mut vis_start = ((state.tracks_scroll_y - 32.0).max(0.0) / item_stride).floor() as usize;
                 let vis_count = (view_h / item_stride).ceil() as usize + 2;
                 if vis_start >= matching.len() {
                     vis_start = 0;
@@ -1016,7 +995,7 @@ fn view_visual_tracks<'a>(
         container(card)
             .width(Length::Fill)
             .padding(Padding {
-                top: 52.0,
+                top: 10.0,
                 right: 16.0,
                 bottom: 0.0,
                 left: 8.0,
@@ -1027,7 +1006,7 @@ fn view_visual_tracks<'a>(
         container(space()).width(0).height(0).into()
     };
 
-    stack![list_el, count_header, moving_overlay_slot]
+    stack![list_el, moving_overlay_slot]
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
@@ -1759,7 +1738,7 @@ fn view_track_grid<'a>(
     let (cols, card_w, thumb_h, grid_row_stride) = grid_layout_metrics(state, show_reason);
 
     let mut rows = Column::new().spacing(0).padding(Padding {
-        top: 54.0,
+        top: 12.0,
         right: 14.0,
         bottom: 14.0,
         left: 0.0,
@@ -1767,7 +1746,7 @@ fn view_track_grid<'a>(
 
     // Virtualize Grid rows around the viewport so large playlists open and scroll smoothly.
     let total_rows = matching.len().div_ceil(cols);
-    let mut vis_row = ((state.tracks_scroll_y - 54.0).max(0.0) / grid_row_stride).floor() as usize;
+    let mut vis_row = ((state.tracks_scroll_y - 12.0).max(0.0) / grid_row_stride).floor() as usize;
     if vis_row >= total_rows {
         vis_row = 0;
     }
@@ -2310,7 +2289,6 @@ fn view_raw_editor(state: &AppState, p: style::Palette) -> Element<'_, Message> 
             )
             .clip(true),
             space::horizontal(),
-            playlist_toolbar_controls(state, p),
         ]
         .spacing(10)
         .align_y(Vertical::Center),
@@ -2529,7 +2507,7 @@ pub fn push_status_pill<'a>(state: &'a AppState, p: style::Palette) -> Element<'
         .get(state.active_pl)
         .is_some_and(|cfg_pl| cfg_pl.source_of_truth == crate::config::SourceOfTruth::Remote);
     let (push_icon, dot_color) = if is_read_only {
-        (&state.icons.git_pr_closed, p.dim)
+        (&state.icons.git_pr_closed, p.text)
     } else if state.push_executing {
         (&state.icons.git_pr, p.yellow_text)
     } else if pl.file_missing || !pl.md_path.is_file() {
@@ -2553,7 +2531,7 @@ pub fn push_status_pill<'a>(state: &'a AppState, p: style::Palette) -> Element<'
         content_row = content_row.push(
             text("Read-only")
                 .size(11.5)
-                .color(p.dim)
+                .color(p.text)
                 .wrapping(text::Wrapping::None),
         );
     } else if state.push_executing {
@@ -2565,7 +2543,7 @@ pub fn push_status_pill<'a>(state: &'a AppState, p: style::Palette) -> Element<'
         );
     } else if pl.file_missing || !pl.md_path.is_file() {
         content_row = content_row.push(
-            text("File Missing")
+            text("Missing")
                 .size(11.5)
                 .color(p.dim)
                 .wrapping(text::Wrapping::None),
@@ -2583,9 +2561,9 @@ pub fn push_status_pill<'a>(state: &'a AppState, p: style::Palette) -> Element<'
         }
         if parts.is_empty() {
             content_row = content_row.push(
-                text("Up-to-Date")
+                text("Synced")
                     .size(11.5)
-                    .color(p.muted)
+                    .color(p.text)
                     .wrapping(text::Wrapping::None),
             );
         } else {
@@ -2621,27 +2599,35 @@ pub fn push_status_pill<'a>(state: &'a AppState, p: style::Palette) -> Element<'
         content_row = content_row.push(
             text("Push")
                 .size(11.5)
-                .color(p.muted)
+                .color(p.text)
                 .wrapping(text::Wrapping::None),
         );
     }
 
     let inner = button(
         container(content_row)
+            .width(Length::Fill)
             .height(Length::Fill)
-            .center_y(Length::Fill),
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .clip(true),
     )
+    .width(Length::Fill)
     .height(22)
     .padding([0, 8])
     .on_press_maybe(
-        (!is_read_only && !pl.file_missing && pl.md_path.is_file())
-            .then_some(Message::OpenPushModal),
+        (!pl.file_missing && pl.md_path.is_file()).then_some(Message::OpenPushModal),
     )
     .style(move |_, s| {
-        style::segment_button(p, false, !is_read_only && matches!(s, button::Status::Hovered))
+        style::segment_button(
+            p,
+            false,
+            !pl.file_missing && pl.md_path.is_file() && matches!(s, button::Status::Hovered),
+        )
     });
 
     container(inner)
+        .width(Length::Fill)
         .height(28)
         .padding(2)
         .center_y(28)
@@ -2872,7 +2858,6 @@ pub fn view_push_diff_modal<'a>(
             )
             .clip(true),
             space::horizontal(),
-            playlist_toolbar_controls(state, p),
         ]
         .spacing(10)
         .align_y(Vertical::Center),
@@ -2884,6 +2869,15 @@ pub fn view_push_diff_modal<'a>(
         left: 0.0,
     });
 
+    let can_push = has_changes
+        && !modal.loading
+        && !modal.executing
+        && !state
+            .cfg
+            .playlists
+            .get(state.active_pl)
+            .is_some_and(|c| c.source_of_truth == crate::config::SourceOfTruth::Remote);
+    let push_fg = if can_push { p.primary_text } else { p.dim };
     let action_bar = row![
         text(format!("Push Review · {pl_name}"))
             .size(12.5)
@@ -2914,27 +2908,23 @@ pub fn view_push_diff_modal<'a>(
         .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
         button(
             row![
-                super::tint_svg(&state.icons.git_pr, 13.0, p.primary_text),
+                super::tint_svg(&state.icons.git_pr, 13.0, push_fg),
                 text(if modal.executing { "Pushing..." } else { "Push Changes" })
                     .size(12)
-                    .color(p.primary_text),
+                    .color(push_fg),
             ]
             .spacing(6)
             .align_y(Vertical::Center),
         )
         .padding([5, 12])
-        .on_press_maybe(
-            (has_changes
-                && !modal.loading
-                && !modal.executing
-                && !state
-                    .cfg
-                    .playlists
-                    .get(state.active_pl)
-                    .is_some_and(|c| c.source_of_truth == crate::config::SourceOfTruth::Remote))
-            .then_some(Message::ExecutePush)
-        )
-        .style(move |_, s| style::primary_button(p, matches!(s, button::Status::Hovered))),
+        .on_press_maybe(can_push.then_some(Message::ExecutePush))
+        .style(move |_, s| {
+            if can_push {
+                style::primary_button(p, matches!(s, button::Status::Hovered))
+            } else {
+                style::soft_button(p, false)
+            }
+        }),
     ]
     .spacing(8)
     .align_y(Vertical::Center);
