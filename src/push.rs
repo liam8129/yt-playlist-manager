@@ -333,7 +333,8 @@ fn prepare_context(
             ),
         );
     }
-    if !is_editable || !can_reorder {
+    // Collaborators can have `isEditable=false` (no metadata edits) with `canReorder=true` (item edits allowed).
+    if !is_editable && !can_reorder {
         return Err(format!(
             "Playlist '{}' is not editable by your signed-in {} account (isEditable={is_editable}, canReorder={can_reorder}).",
             pl.name,
