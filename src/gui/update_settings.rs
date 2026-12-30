@@ -294,8 +294,8 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             state.settings.cookies_browser = v;
             persist_settings(state, false)
         }
-        Message::ToggleArchiveMissing(v) => {
-            state.settings.archive_missing = v;
+        Message::ToggleArchiveMode(mode) => {
+            state.settings.archive_mode = mode;
             persist_settings(state, false)
         }
         Message::ToggleLightMode(v) => {

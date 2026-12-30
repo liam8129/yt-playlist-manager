@@ -554,22 +554,21 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             let pl_name = pl.name.clone();
             let mut tc = cache::load_track_cache(&state.home, &pl_name);
             let entry = tc.ensure_mut(&menu.id);
-            entry.archived = false;
-            entry.unavailable = false;
-            entry.on_remote = false;
+            let queued = !entry.queued_for_push;
+            entry.queued_for_push = queued;
             if let Err(err) = cache::save_track_cache(&state.home, &pl_name, &tc) {
                 return push_err(state, format!("Failed saving track cache: {err}"));
             }
-            pl.archived_ids.remove(&menu.id);
-            pl.unavailable_ids.remove(&menu.id);
             pl.cached_tracks = tc.tracks;
             if menu.playlist_idx == state.active_pl {
                 state.push_preview = None;
             }
-            push_highlight(
-                state,
-                format!("Queued '{}' for push in '{pl_name}'.", menu.title),
-            )
+            let msg = if queued {
+                format!("Queued '{}' for push in '{pl_name}'.", menu.title)
+            } else {
+                format!("Removed '{}' from push queue in '{pl_name}'.", menu.title)
+            };
+            push_highlight(state, msg)
         }
         Message::RetryDownloadFromMenu => {
             let Some(menu) = state.context_menu.take() else {

@@ -1,6 +1,6 @@
 //! Parses and serializes playlist `.md` files and generates `.m3u8` playlists.
 
-use crate::config::sanitize_name;
+use crate::config::{ArchiveMode, sanitize_name};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -138,28 +138,37 @@ pub fn serialize(doc: &PlaylistDoc) -> String {
 
 /// Reconciles `doc` against live `remote` using optional `prev_remote_ids` as base.
 /// Unpushed local additions (`!prev_remote_ids`) stay intact; unpushed local deletions (`prev_remote_ids`) are not re-added.
-/// When `archive_missing` is true, missing remote tracks remain in `.md` (archived status lives in `track_cache`).
+/// When `archive_mode` is `Safe`, missing remote tracks remain in `.md` (archived status lives in `track_cache`).
+/// When `Enabled`, confirmed unavailable placeholders stay in `.md`, while disappeared tracks are removed.
+/// When `Disabled`, both unavailable placeholders and disappeared tracks are removed from `.md`.
 /// New tracks go straight under root if there are no sections yet, or into `## Uncategorized`.
 pub fn apply_remote_sync(
     doc: &mut PlaylistDoc,
     remote: &[RemoteTrack],
     prev_remote_ids: Option<&HashSet<&str>>,
-    archive_missing: bool,
+    archive_mode: ArchiveMode,
 ) -> SyncDiff {
     let mut diff = SyncDiff::default();
-    let remote_ids: HashSet<&str> = remote.iter().map(|t| t.id.as_str()).collect();
+    let keep_remote_ids: HashSet<&str> = remote
+        .iter()
+        .filter(|t| {
+            archive_mode != ArchiveMode::Disabled
+                || !crate::sync::is_unavailable_title(&t.title)
+        })
+        .map(|t| t.id.as_str())
+        .collect();
 
-    if !archive_missing {
+    if archive_mode != ArchiveMode::Safe {
         reconcile_track_list(
             &mut doc.root_tracks,
-            &remote_ids,
+            &keep_remote_ids,
             prev_remote_ids,
             &mut diff.removed,
         );
         for sec in &mut doc.sections {
             reconcile_track_list(
                 &mut sec.tracks,
-                &remote_ids,
+                &keep_remote_ids,
                 prev_remote_ids,
                 &mut diff.removed,
             );
@@ -178,7 +187,9 @@ pub fn apply_remote_sync(
         .filter(|t| {
             let is_local_pending_delete = prev_remote_ids
                 .is_some_and(|prev| prev.contains(t.id.as_str()));
-            !is_local_pending_delete && existing_ids.insert(t.id.clone())
+            keep_remote_ids.contains(t.id.as_str())
+                && !is_local_pending_delete
+                && existing_ids.insert(t.id.clone())
         })
         .map(|t| Track {
             id: t.id.clone(),
@@ -633,7 +644,7 @@ mod tests {
             },
         ];
 
-        let diff = apply_remote_sync(&mut doc, &remote, None, true);
+        let diff = apply_remote_sync(&mut doc, &remote, None, ArchiveMode::Safe);
         assert_eq!(
             diff,
             SyncDiff {
@@ -765,13 +776,39 @@ mod tests {
             RemoteTrack { id: "v_deleted".into(), title: "Del".into(), uploader: String::new() },
             RemoteTrack { id: "v_remote".into(), title: "Remote".into(), uploader: String::new() },
         ];
-        let diff = apply_remote_sync(&mut doc, &remote, Some(&base), true);
+        let diff = apply_remote_sync(&mut doc, &remote, Some(&base), ArchiveMode::Safe);
         assert_eq!(diff.archived, 0);
         assert_eq!(diff.added, 1);
         let ids: Vec<String> = doc.all_tracks().into_iter().map(|t| t.id.clone()).collect();
         assert!(ids.contains(&"v_local".to_string()));
         assert!(ids.contains(&"v_remote".to_string()));
         assert!(!ids.contains(&"v_deleted".to_string()));
+
+        // `Enabled` keeps confirmed unavailable placeholders while removing disappeared tracks.
+        let mut doc_en = parse(
+            "# Mix\n\n* [Keep](https://youtu.be/v_keep)\n* [Gone](https://youtu.be/v_gone)\n* [Old Priv](https://youtu.be/v_priv)\n",
+            "Mix",
+            "",
+        );
+        let remote_en = vec![
+            RemoteTrack { id: "v_keep".to_string(), title: "Keep".to_string(), uploader: String::new() },
+            RemoteTrack { id: "v_priv".to_string(), title: "[Private video]".to_string(), uploader: String::new() },
+        ];
+        let diff_en = apply_remote_sync(&mut doc_en, &remote_en, None, ArchiveMode::Enabled);
+        assert_eq!(diff_en.removed, 1);
+        let ids_en: Vec<_> = doc_en.all_tracks().into_iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids_en, vec!["v_keep", "v_priv"]);
+
+        // `Disabled` removes both disappeared tracks and confirmed unavailable placeholders.
+        let mut doc_dis = parse(
+            "# Mix\n\n* [Keep](https://youtu.be/v_keep)\n* [Gone](https://youtu.be/v_gone)\n* [Old Priv](https://youtu.be/v_priv)\n",
+            "Mix",
+            "",
+        );
+        let diff_dis = apply_remote_sync(&mut doc_dis, &remote_en, None, ArchiveMode::Disabled);
+        assert_eq!(diff_dis.removed, 2);
+        let ids_dis: Vec<_> = doc_dis.all_tracks().into_iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids_dis, vec!["v_keep"]);
     }
 
     #[test]

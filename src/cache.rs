@@ -1,6 +1,6 @@
 //! JSON cache persistence (`manifest.json`, `metadata/*.json`) and `logs/history.log`.
 
-use crate::config::sanitize_name;
+use crate::config::{ArchiveMode, sanitize_name};
 use crate::markdown::RemoteTrack;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -68,6 +68,8 @@ pub struct CachedTrack {
     pub unavailable: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub on_remote: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub queued_for_push: bool,
 }
 
 impl TrackCache {
@@ -187,7 +189,13 @@ fn format_track_cache_json(cache: &TrackCache) -> Result<String, serde_json::Err
 }
 
 /// Rebuilds `tracks` in exact remote playlist order while preserving cached durations/titles/uploaders.
-pub fn upsert_remote_tracks(cache: &mut TrackCache, remote: &[RemoteTrack]) {
+/// Only `ArchiveMode::Safe` marks disappeared entries archived (`is_remote_only` also archives unseen queued entries).
+pub fn upsert_remote_tracks(
+    cache: &mut TrackCache,
+    remote: &[RemoteTrack],
+    archive_mode: ArchiveMode,
+    is_remote_only: bool,
+) {
     let mut by_id: HashMap<String, CachedTrack> = HashMap::new();
     for item in cache.tracks.drain(..) {
         by_id.entry(item.id.clone()).or_insert(item);
@@ -218,13 +226,17 @@ pub fn upsert_remote_tracks(cache: &mut TrackCache, remote: &[RemoteTrack]) {
         }
         entry.archived = false;
         entry.on_remote = true;
+        entry.queued_for_push = false;
         next.push(entry);
     }
 
     for (id, mut old) in by_id {
         if !seen.contains(&id) {
-            if old.on_remote {
+            if archive_mode == ArchiveMode::Safe && (old.on_remote || is_remote_only) {
                 old.archived = true;
+            }
+            if is_remote_only {
+                old.queued_for_push = false;
             }
             next.push(old);
         }
@@ -517,6 +529,7 @@ mod tests {
                 archived: false,
                 unavailable: false,
                 on_remote: true,
+                queued_for_push: false,
             }],
             ..Default::default()
         };
@@ -525,6 +538,7 @@ mod tests {
         assert_eq!(raw.matches("test_vid_001").count(), 1);
         assert!(!raw.contains("\"archived\":false"));
         assert!(!raw.contains("\"unavailable\":false"));
+        assert!(!raw.contains("\"queued_for_push\":false"));
         assert_eq!(load_track_cache(&home, "Sample: Mix"), cache);
 
         let _ = fs::remove_dir_all(&home);
@@ -538,12 +552,14 @@ mod tests {
                     id: "test_vid_001".to_string(),
                     duration: Some(215),
                     on_remote: true,
+                    queued_for_push: true,
                     ..Default::default()
                 },
                 CachedTrack {
                     id: "test_vid_002".to_string(),
                     title: "Old Track".to_string(),
                     on_remote: true,
+                    queued_for_push: true,
                     ..Default::default()
                 },
                 CachedTrack {
@@ -565,17 +581,37 @@ mod tests {
             title: "Updated Raw Title".to_string(),
             uploader: "Uploader A".to_string(),
         }];
-        upsert_remote_tracks(&mut cache, &remote);
+        upsert_remote_tracks(&mut cache, &remote, ArchiveMode::Safe, false);
 
         let first = cache.find("test_vid_001").unwrap();
         assert_eq!(first.title, "Updated Raw Title");
         assert_eq!(first.duration, Some(215));
         assert!(!first.archived);
         assert!(first.on_remote);
+        assert!(!first.queued_for_push);
         assert!(cache.find("test_vid_002").unwrap().archived);
-        // Local-only additions stay unarchived so Push Review can see them.
+        // Queued flag survives non-read-only pulls while track is still missing remotely.
+        assert!(cache.find("test_vid_002").unwrap().queued_for_push);
+        // Local-only additions stay unarchived so Push Review can see them in Both/Local mode.
         assert!(!cache.find("test_vid_local").unwrap().archived);
         assert!(!cache.find("test_vid_local").unwrap().on_remote);
+
+        // In read-only + Safe mode, pulling archives any track absent from remote and clears queued state.
+        upsert_remote_tracks(&mut cache, &remote, ArchiveMode::Safe, true);
+        assert!(cache.find("test_vid_local").unwrap().archived);
+        assert!(!cache.find("test_vid_002").unwrap().queued_for_push);
+
+        // In Enabled mode, newly disappeared tracks are not marked archived.
+        let mut cache_en = TrackCache {
+            tracks: vec![CachedTrack {
+                id: "test_vid_gone".to_string(),
+                on_remote: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        upsert_remote_tracks(&mut cache_en, &remote, ArchiveMode::Enabled, true);
+        assert!(!cache_en.find("test_vid_gone").unwrap().archived);
     }
 
     #[test]
@@ -594,7 +630,7 @@ mod tests {
             title: "[Private video]".to_string(),
             uploader: String::new(),
         }];
-        upsert_remote_tracks(&mut cache, &remote);
+        upsert_remote_tracks(&mut cache, &remote, ArchiveMode::Safe, false);
 
         let entry = cache.find("test_vid_001").unwrap();
         assert_eq!(entry.title, "Saved Track Name");

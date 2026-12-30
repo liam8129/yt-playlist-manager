@@ -265,13 +265,9 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
                 p,
                 "Archive tracks",
                 super::copy::ARCHIVE_TRACKS_DESC,
-                &["Enabled", "Disabled"],
-                Some(if s.archive_missing {
-                    "Enabled"
-                } else {
-                    "Disabled"
-                }),
-                |chosen| Message::ToggleArchiveMissing(chosen == "Enabled"),
+                &["Disabled", "Enabled", "Enabled (Safe)"],
+                Some(s.archive_mode.label()),
+                |chosen| Message::ToggleArchiveMode(crate::config::ArchiveMode::from_label(chosen)),
             ),
             setting_dropdown_row(
                 p,

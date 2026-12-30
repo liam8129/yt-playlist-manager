@@ -5,8 +5,11 @@ pub const DOWNLOAD_THREADS_DESC: &str =
     "Parallel yt-dlp workers during sync (1 = lowest usage, 4 = fast default).";
 pub const DOWNLOAD_THREADS_HIGH_WARNING: &str =
     "Warning: Using more than 4 threads can cause issues (rate limits, failed downloads, or high RAM usage).";
-pub const ARCHIVE_TRACKS_DESC: &str =
-    "Archive tracks that have been privated or deleted.";
+pub const ARCHIVE_TRACKS_DESC: &str = "\
+Choose how unavailable or missing remote tracks are handled on pull.
+Disabled: Removes unavailable and missing tracks from your local copy.
+Enabled: Archives confirmed unavailable videos, but removes tracks that disappeared from the playlist.
+Enabled (Safe): Archives both confirmed unavailable videos and tracks that disappeared from the playlist.";
 pub const COOKIE_BROWSER_DESC: &str =
     "Uses unauthenticated access first, switching to Firefox when installed.";
 
@@ -66,4 +69,10 @@ pub const ADD_PLAYLIST_VISIBILITY_TIP: &str =
     "Use Public or Unlisted playlists. Private playlists require signing into the owning account in Firefox.";
 pub const ADD_PLAYLIST_DROP_ACTIVE: &str = "Drop .md playlist file to load";
 pub const PUSH_BOTH_HINT: &str =
-    "Unpulled remote changes will be overwritten by local copy.";
+    "Additions and deletions on remote playlist will be overridden if you push without pulling first.";
+pub const PUSH_ONLY_HINT: &str =
+    "Any remote changes that don't match your local copy will be overwritten when you push.";
+pub const PULL_REVIEW_HINT: &str =
+    "All additions and deletions are pulled from remote. Pushing is disabled.";
+pub const DIFF_NEEDS_REFRESH: &str =
+    "Diff is outdated or not checked yet. Click Refresh to compare with YouTube.";

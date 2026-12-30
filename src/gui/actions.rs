@@ -155,6 +155,9 @@ pub(super) fn persist_doc_change(
         state.doc_redo.clear();
     }
     pl.raw_md = serialized;
+    if pl_idx == state.active_pl {
+        state.push_preview = None;
+    }
     if remote_delta != 0 {
         let mut tc = cache::load_track_cache(&state.home, &pl.name);
         if let Some(cnt) = tc.remote_count.as_mut() {
@@ -269,12 +272,23 @@ pub(super) fn refresh_raw_match_cache(state: &mut AppState) {
 }
 
 pub(super) fn sync_push_diff_editor(state: &mut AppState) {
+    let is_read_only = state
+        .cfg
+        .playlists
+        .get(state.active_pl)
+        .is_some_and(|c| c.source_of_truth == config::SourceOfTruth::Remote);
     let text = state
         .push_modal
         .as_ref()
         .and_then(|m| m.preview.as_ref())
         .map(|pr| {
-            pr.diff_lines
+            let shown = if is_read_only {
+                crate::push::invert_for_pull(pr)
+            } else {
+                pr.clone()
+            };
+            shown
+                .diff_lines
                 .iter()
                 .map(|l| l.text.as_str())
                 .collect::<Vec<_>>()
@@ -444,6 +458,9 @@ pub(super) fn save_raw_md(state: &mut AppState) -> Task<Message> {
     if let Some(pl) = state.playlists.get_mut(pl_idx) {
         pl.doc = markdown::parse(&text, &pl_name, &pl_url);
         pl.raw_md = text.clone();
+    }
+    if pl_idx == state.active_pl {
+        state.push_preview = None;
     }
     if formatted_changed {
         sync_raw_editor_from_active(state);
@@ -836,7 +853,7 @@ pub(super) fn persist_settings(state: &mut AppState, reload_dirs: bool) -> Task<
         js_trimmed.to_string()
     };
     state.cfg.cookies_from_browser = state.settings.cookies_browser.trim().to_string();
-    state.cfg.archive_missing = state.settings.archive_missing;
+    state.cfg.archive_mode = state.settings.archive_mode;
     state.cfg.download_concurrency = state.settings.download_concurrency.max(1);
 
     state.gui_cfg.light_mode = state.settings.light_mode;

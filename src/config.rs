@@ -23,8 +23,8 @@ pub struct Config {
     pub js_runtime_path: String,
     #[serde(default = "default_cookies_browser")]
     pub cookies_from_browser: String,
-    #[serde(default = "default_archive_missing")]
-    pub archive_missing: bool,
+    #[serde(default)]
+    pub archive_mode: ArchiveMode,
     #[serde(default = "default_download_concurrency")]
     pub download_concurrency: usize,
     #[serde(default)]
@@ -58,6 +58,33 @@ impl SourceOfTruth {
     }
 }
 
+#[derive(Debug, Default, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ArchiveMode {
+    Disabled,
+    Enabled,
+    #[default]
+    Safe,
+}
+
+impl ArchiveMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Disabled => "Disabled",
+            Self::Enabled => "Enabled",
+            Self::Safe => "Enabled (Safe)",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Self {
+        match label {
+            "Disabled" => Self::Disabled,
+            "Enabled" => Self::Enabled,
+            _ => Self::Safe,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 pub struct PlaylistConfig {
     pub name: String,
@@ -78,7 +105,7 @@ impl Default for Config {
             ffmpeg_path: default_ffmpeg(),
             js_runtime_path: String::new(),
             cookies_from_browser: default_cookies_browser(),
-            archive_missing: default_archive_missing(),
+            archive_mode: ArchiveMode::default(),
             download_concurrency: default_download_concurrency(),
             playlists: Vec::new(),
         }
@@ -102,9 +129,6 @@ fn default_ffmpeg() -> String {
 }
 fn default_cookies_browser() -> String {
     "auto".to_string()
-}
-fn default_archive_missing() -> bool {
-    true
 }
 fn default_download_concurrency() -> usize {
     4

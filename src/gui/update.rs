@@ -117,7 +117,7 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::ConsoleHistoryStep(..)
         | Message::ConsoleHistoryApply(..)
         | Message::EditBrowser(..)
-        | Message::ToggleArchiveMissing(..)
+        | Message::ToggleArchiveMode(..)
         | Message::ToggleLightMode(..)
         | Message::TogglePaneBorders(..)
         | Message::ToggleStatusCircles(..)

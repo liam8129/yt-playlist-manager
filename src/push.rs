@@ -157,15 +157,61 @@ pub fn preview(home: &Path, cfg: &Config, target: &str) -> Result<PushPreview, S
     Ok(build_preview(&ctx))
 }
 
+/// Flips a push preview into a read-only pull preview (`+` adds locally, `-` removes/archives locally).
+pub fn invert_for_pull(pr: &PushPreview) -> PushPreview {
+    let diff_lines = pr
+        .diff_lines
+        .iter()
+        .map(|line| {
+            let (kind, text) = match line.kind {
+                DiffKind::Add => (DiffKind::Delete, line.text.clone()),
+                DiffKind::Delete => (DiffKind::Add, line.text.clone()),
+                DiffKind::Hunk => (DiffKind::Hunk, invert_hunk_header(&line.text)),
+                other => (other, line.text.clone()),
+            };
+            DiffLine {
+                kind,
+                old_num: line.new_num,
+                new_num: line.old_num,
+                text,
+            }
+        })
+        .collect();
+    PushPreview {
+        playlist: pr.playlist.clone(),
+        remote_count: pr.remote_count,
+        local_count: pr.local_count,
+        to_delete: pr.to_add.clone(),
+        to_add: pr.to_delete.clone(),
+        to_move: pr.to_move.clone(),
+        reorder_moves: pr.reorder_moves,
+        diff_lines,
+    }
+}
+
+fn invert_hunk_header(header: &str) -> String {
+    let Some(inner) = header.strip_prefix("@@ ").and_then(|s| s.strip_suffix(" @@")) else {
+        return header.to_string();
+    };
+    let Some((old_part, new_part)) = inner.split_once(' ') else {
+        return header.to_string();
+    };
+    let old_range = old_part.strip_prefix('-').unwrap_or(old_part);
+    let new_range = new_part.strip_prefix('+').unwrap_or(new_part);
+    format!("@@ -{new_range} +{old_range} @@")
+}
+
 /// Computes push diff offline using cached ordered tracks and local Markdown.
+/// When `include_queued` is true (`Both`/`Local`), archived tracks marked `queued_for_push` stay included.
 pub fn preview_from_snapshot(
     playlist_name: &str,
     snapshot: &[crate::cache::CachedTrack],
     doc: &markdown::PlaylistDoc,
+    include_queued: bool,
 ) -> PushPreview {
     let archived_ids: HashSet<&str> = snapshot
         .iter()
-        .filter(|item| item.archived)
+        .filter(|item| item.archived && !(include_queued && item.queued_for_push))
         .map(|item| item.id.as_str())
         .collect();
     let active_tracks: Vec<&markdown::Track> = doc
@@ -256,7 +302,7 @@ fn save_push_snapshot(home: &Path, target: &str, items: &[RemoteItem]) {
             uploader: String::new(),
         })
         .collect();
-    crate::cache::upsert_remote_tracks(&mut tc, &remote);
+    crate::cache::upsert_remote_tracks(&mut tc, &remote, config::ArchiveMode::Safe, false);
     tc.remote_count = Some(items.len());
     tc.push_checked_at_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -283,10 +329,11 @@ fn prepare_context(
         .map_err(|e| format!("Failed reading {}: {e}", md_path.display()))?;
     let doc = markdown::parse(&raw_md, &pl.name, &pl.url);
     let tc = crate::cache::load_track_cache(home, &pl.name);
+    let include_queued = pl.source_of_truth != config::SourceOfTruth::Remote;
     let archived_ids: HashSet<&str> = tc
         .tracks
         .iter()
-        .filter(|t| t.archived)
+        .filter(|t| t.archived && !(include_queued && t.queued_for_push))
         .map(|t| t.id.as_str())
         .collect();
 
@@ -1570,16 +1617,36 @@ mod tests {
                 on_remote: false,
                 ..Default::default()
             },
+            crate::cache::CachedTrack {
+                id: "v_queued".to_string(),
+                title: "Queued Archived Track".to_string(),
+                archived: true,
+                on_remote: true,
+                queued_for_push: true,
+                ..Default::default()
+            },
         ];
         let doc = markdown::parse(
-            "# Mix\n* [Remote Track](https://youtu.be/v1)\n* [Local Track](https://youtu.be/v_local)\n",
+            "# Mix\n* [Remote Track](https://youtu.be/v1)\n* [Local Track](https://youtu.be/v_local)\n* [Queued Archived Track](https://youtu.be/v_queued)\n",
             "Mix",
             "",
         );
-        let plan = preview_from_snapshot("Mix", &snapshot, &doc);
+        let plan = preview_from_snapshot("Mix", &snapshot, &doc, true);
         assert!(plan.to_delete.is_empty());
-        assert_eq!(plan.to_add.len(), 1);
-        assert_eq!(plan.to_add[0].id, "v_local");
+        assert_eq!(plan.to_add.len(), 2);
+        assert!(plan.to_add.iter().any(|t| t.id == "v_local"));
+        assert!(plan.to_add.iter().any(|t| t.id == "v_queued"));
+
+        let ro_plan = preview_from_snapshot("Mix", &snapshot, &doc, false);
+        assert_eq!(ro_plan.to_add.len(), 1);
+        assert_eq!(ro_plan.to_add[0].id, "v_local");
+
+        let pull = invert_for_pull(&ro_plan);
+        assert!(pull.to_add.is_empty());
+        assert_eq!(pull.to_delete.len(), 1);
+        assert_eq!(pull.to_delete[0].id, "v_local");
+        assert!(pull.diff_lines.iter().any(|r| r.kind == DiffKind::Delete && r.old_num == Some(2)));
+        assert_eq!(invert_hunk_header("@@ -1,3 +4,5 @@"), "@@ -4,5 +1,3 @@");
     }
 
     #[test]

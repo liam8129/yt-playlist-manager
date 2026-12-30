@@ -171,6 +171,11 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             if was_syncing && now_idle {
                 reload_all(state);
                 sync_raw_editor_if_visible(state);
+                state.push_preview = None;
+                if let Some(m) = &mut state.push_modal {
+                    m.preview = None;
+                }
+                sync_push_diff_editor(state);
                 return Task::batch([
                     spawn_cached_thumbs_decode(state),
                     spawn_media_backfill(state),
@@ -372,9 +377,13 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             };
             cfg_pl.source_of_truth = mode;
             let name = cfg_pl.name.clone();
+            state.push_preview = None;
             if mode == config::SourceOfTruth::Remote {
                 state.push_modal = None;
+            } else if let Some(m) = &mut state.push_modal {
+                m.preview = None;
             }
+            sync_push_diff_editor(state);
             if let Err(err) = config::save(&state.home, &state.cfg) {
                 return push_err(state, format!("Failed saving config.toml: {err}"));
             }
@@ -508,28 +517,21 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                 return Task::none();
             }
             let pl_name = pl.name.clone();
-            let needs_live =
-                !state.push_executing && pl.cached_tracks.iter().all(|t| t.archived) && !state.updating_ytdlp;
             let running = state.push_executing;
             let existing = state
                 .push_preview
                 .as_ref()
                 .filter(|pr| pr.playlist == pl_name)
-                .cloned()
-                .or_else(|| snapshot_preview_for_active(state));
+                .cloned();
             state.push_modal = Some(PushModal {
-                loading: needs_live,
+                loading: false,
                 preview: existing,
                 error: None,
                 executing: running,
                 progress: state.push_progress.clone(),
             });
             sync_push_diff_editor(state);
-            if needs_live {
-                start_push_preview(state)
-            } else {
-                Task::none()
-            }
+            Task::none()
         }
         Message::ClosePushModal => {
             state.push_modal = None;

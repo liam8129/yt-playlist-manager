@@ -2090,7 +2090,15 @@ fn track_failure_description(pl: &super::LoadedPlaylist, t: &crate::markdown::Tr
             "Privated or unavailable on YouTube.".to_string()
         }
         _ if pl.archived_ids.contains(&t.id) => {
-            "Removed from playlist, or privated/unavailable on YouTube.".to_string()
+            let queued = pl
+                .cached_tracks
+                .iter()
+                .any(|c| c.id == t.id && c.queued_for_push);
+            if queued {
+                "Removed from playlist, or privated/unavailable on YouTube. (Queued for push)".to_string()
+            } else {
+                "Removed from playlist, or privated/unavailable on YouTube.".to_string()
+            }
         }
         _ => "A download hasn't been attempted yet.".to_string(),
     }
@@ -2354,6 +2362,11 @@ pub fn view_track_context_menu<'a>(
                 && crate::config::find_playlist(&state.cfg, &pl.name)
                     .is_some_and(|c| c.source_of_truth != crate::config::SourceOfTruth::Remote)
         });
+    let is_queued_for_push = state.playlists.get(menu.playlist_idx).is_some_and(|pl| {
+        pl.cached_tracks
+            .iter()
+            .any(|c| c.id == menu.id && c.queued_for_push)
+    });
     let item_count = 1
         + usize::from(!missing_file) * 2
         + usize::from(menu.is_pending && !missing_file)
@@ -2400,11 +2413,16 @@ pub fn view_track_context_menu<'a>(
     }
 
     if can_queue_push {
+        let (icon, color, label) = if is_queued_for_push {
+            (&state.icons.x, p.orange_text, "Unqueue for Push")
+        } else {
+            (&state.icons.plus, p.green_text, "Queue for Push")
+        };
         items = items.push(
             button(
                 row![
-                    super::tint_svg(&state.icons.plus, 13.0, p.green_text),
-                    text("Queue for Push").size(12.5).color(p.text),
+                    super::tint_svg(icon, 13.0, color),
+                    text(label).size(12.5).color(p.text),
                 ]
                 .spacing(8)
                 .align_y(Vertical::Center),
@@ -2543,6 +2561,11 @@ pub fn push_status_pill<'a>(state: &'a AppState, p: style::Palette) -> Element<'
         .as_ref()
         .filter(|pr| pr.playlist == pl.name)
         .cloned();
+    let is_read_only = state
+        .cfg
+        .playlists
+        .get(state.active_pl)
+        .is_some_and(|cfg_pl| cfg_pl.source_of_truth == crate::config::SourceOfTruth::Remote);
     let preview_opt = live_preview.or_else(|| {
         if pl.cached_tracks.iter().all(|t| t.archived) {
             None
@@ -2551,15 +2574,10 @@ pub fn push_status_pill<'a>(state: &'a AppState, p: style::Palette) -> Element<'
                 &pl.name,
                 &pl.cached_tracks,
                 &pl.doc,
+                !is_read_only,
             ))
         }
     });
-
-    let is_read_only = state
-        .cfg
-        .playlists
-        .get(state.active_pl)
-        .is_some_and(|cfg_pl| cfg_pl.source_of_truth == crate::config::SourceOfTruth::Remote);
     let (push_icon, dot_color) = if is_read_only {
         (&state.icons.git_pr_closed, p.text)
     } else if state.push_executing {
@@ -2801,12 +2819,12 @@ fn diff_row_colors(
     }
 }
 
-fn diff_gutter_row<'a>(
-    row_data: &'a DiffLine,
+fn diff_gutter_row(
+    row_data: &DiffLine,
     mono: iced::Font,
     light_mode: bool,
     p: style::Palette,
-) -> Element<'a, Message> {
+) -> Element<'static, Message> {
     let (gutter_bg, _, marker, marker_color) = diff_row_colors(row_data.kind, light_mode, p);
     let num_color = if row_data.kind == DiffKind::Context {
         p.dim
@@ -2885,28 +2903,41 @@ pub fn view_push_diff_modal<'a>(
         None => ("Playlist", "playlist.md".to_string()),
     };
 
-    let adds = modal.preview.as_ref().map_or(0, |pr| pr.to_add.len());
-    let dels = modal.preview.as_ref().map_or(0, |pr| pr.to_delete.len());
-    let moves = modal.preview.as_ref().map_or(0, |pr| pr.reorder_moves);
+    let is_read_only = state
+        .cfg
+        .playlists
+        .get(state.active_pl)
+        .is_some_and(|c| c.source_of_truth == crate::config::SourceOfTruth::Remote);
+    let display_preview = modal.preview.as_ref().map(|pr| {
+        if is_read_only {
+            crate::push::invert_for_pull(pr)
+        } else {
+            pr.clone()
+        }
+    });
+    let adds = display_preview.as_ref().map_or(0, |pr| pr.to_add.len());
+    let dels = display_preview.as_ref().map_or(0, |pr| pr.to_delete.len());
+    let moves = display_preview.as_ref().map_or(0, |pr| pr.reorder_moves);
     let has_changes = adds > 0 || dels > 0 || moves > 0;
 
-    let status_sub = if modal.loading && modal.preview.is_none() {
+    let status_sub = if modal.loading && display_preview.is_none() {
         "Comparing local playlist with YouTube...".to_string()
-    } else if let Some(pr) = &modal.preview {
+    } else if let Some(pr) = &display_preview {
         let suffix = if modal.loading { " · refreshing..." } else { "" };
         format!(
             "{} local · {} remote{suffix}",
             pr.local_count, pr.remote_count
         )
     } else {
-        "Ready to inspect diff".to_string()
+        "Refresh required".to_string()
     };
 
-    let is_both_mode = state
+    let source_of_truth = state
         .playlists
         .get(state.active_pl)
         .and_then(|pl| crate::config::find_playlist(&state.cfg, &pl.name))
-        .is_some_and(|c| c.source_of_truth == crate::config::SourceOfTruth::Both);
+        .map(|c| c.source_of_truth)
+        .unwrap_or(crate::config::SourceOfTruth::Remote);
     let top_bar = container(
         row![
             container(
@@ -2928,20 +2959,15 @@ pub fn view_push_diff_modal<'a>(
         left: 0.0,
     });
 
-    let can_push = has_changes
-        && !modal.loading
-        && !modal.executing
-        && !state
-            .cfg
-            .playlists
-            .get(state.active_pl)
-            .is_some_and(|c| c.source_of_truth == crate::config::SourceOfTruth::Remote);
+    let can_push = has_changes && !modal.loading && !modal.executing && !is_read_only;
     let push_fg = if can_push { p.primary_text } else { p.dim };
-    let action_bar = row![
-        text(format!("Push Review · {pl_name}"))
-            .size(12.5)
-            .font(mono)
-            .color(p.text),
+    let modal_title = if is_read_only {
+        format!("Pull Review · {pl_name}")
+    } else {
+        format!("Push Review · {pl_name}")
+    };
+    let mut action_bar = row![
+        text(modal_title).size(12.5).font(mono).color(p.text),
         space::horizontal(),
         button(
             text(if modal.executing {
@@ -2965,28 +2991,32 @@ pub fn view_push_diff_modal<'a>(
         .padding([5, 10])
         .on_press_maybe((!modal.loading && !modal.executing).then_some(Message::PreviewPush))
         .style(move |_, s| style::soft_button(p, matches!(s, button::Status::Hovered))),
-        button(
-            row![
-                super::tint_svg(&state.icons.git_pr, 13.0, push_fg),
-                text(if modal.executing { "Pushing..." } else { "Push Changes" })
-                    .size(12)
-                    .color(push_fg),
-            ]
-            .spacing(6)
-            .align_y(Vertical::Center),
-        )
-        .padding([5, 12])
-        .on_press_maybe(can_push.then_some(Message::ExecutePush))
-        .style(move |_, s| {
-            if can_push {
-                style::primary_button(p, matches!(s, button::Status::Hovered))
-            } else {
-                style::soft_button(p, false)
-            }
-        }),
     ]
     .spacing(8)
     .align_y(Vertical::Center);
+    if !is_read_only {
+        action_bar = action_bar.push(
+            button(
+                row![
+                    super::tint_svg(&state.icons.git_pr, 13.0, push_fg),
+                    text(if modal.executing { "Pushing..." } else { "Push Changes" })
+                        .size(12)
+                        .color(push_fg),
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
+            )
+            .padding([5, 12])
+            .on_press_maybe(can_push.then_some(Message::ExecutePush))
+            .style(move |_, s| {
+                if can_push {
+                    style::primary_button(p, matches!(s, button::Status::Hovered))
+                } else {
+                    style::soft_button(p, false)
+                }
+            }),
+        );
+    }
 
     let mut stat_row = row![
         text(format!("+{adds}"))
@@ -3013,18 +3043,24 @@ pub fn view_push_diff_modal<'a>(
     let mut file_header_row = row![text(file_label).size(12.5).font(mono).color(p.text)]
         .spacing(12)
         .align_y(Vertical::Center);
-    if is_both_mode {
-        file_header_row = file_header_row.push(
-            container(
-                text(super::copy::PUSH_BOTH_HINT)
-                    .size(11)
-                    .color(p.dim)
-                    .wrapping(text::Wrapping::None),
-            )
-            .clip(true),
-        );
+    let header_hint = match source_of_truth {
+        crate::config::SourceOfTruth::Remote => super::copy::PULL_REVIEW_HINT,
+        crate::config::SourceOfTruth::Both => super::copy::PUSH_BOTH_HINT,
+        crate::config::SourceOfTruth::Local => super::copy::PUSH_ONLY_HINT,
+    };
+    file_header_row = file_header_row.push(
+        container(
+            text(header_hint)
+                .size(11)
+                .color(p.dim)
+                .wrapping(text::Wrapping::None),
+        )
+        .clip(true),
+    );
+    file_header_row = file_header_row.push(space::horizontal());
+    if display_preview.is_some() {
+        file_header_row = file_header_row.push(stat_row);
     }
-    file_header_row = file_header_row.push(space::horizontal()).push(stat_row);
 
     let file_header = container(file_header_row)
         .width(Length::Fill)
@@ -3043,7 +3079,7 @@ pub fn view_push_diff_modal<'a>(
             ..Default::default()
         });
 
-    let diff_body: Element<'_, Message> = if let Some(pr) = &modal.preview {
+    let diff_body: Element<'_, Message> = if let Some(pr) = &display_preview {
         if pr.diff_lines.is_empty() {
             container(
                 text("No diff - YouTube matches your local Markdown file.")
@@ -3163,7 +3199,16 @@ pub fn view_push_diff_modal<'a>(
         .padding([20, 16])
         .into()
     } else {
-        space().width(Length::Fill).height(Length::Fill).into()
+        container(
+            text(super::copy::DIFF_NEEDS_REFRESH)
+                .size(12.5)
+                .font(mono)
+                .color(p.dim),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding([20, 16])
+        .into()
     };
 
     let file_card = container(

@@ -1051,8 +1051,9 @@ fn prepare_remote_sync(
         .iter()
         .map(String::as_str)
         .collect();
-    let prev_base = (!prev_remote_set.is_empty()).then_some(&prev_remote_set);
-    let mut diff = markdown::apply_remote_sync(&mut doc, &remote.tracks, prev_base, cfg.archive_missing);
+    let is_remote_only = pl.source_of_truth == config::SourceOfTruth::Remote;
+    let prev_base = (!is_remote_only && !prev_remote_set.is_empty()).then_some(&prev_remote_set);
+    let mut diff = markdown::apply_remote_sync(&mut doc, &remote.tracks, prev_base, cfg.archive_mode);
 
     track_cache.playlist_id = remote.id;
     track_cache.title = remote.title;
@@ -1061,8 +1062,8 @@ fn prepare_remote_sync(
     if remote.remote_count.is_some() {
         track_cache.remote_count = remote.remote_count;
     }
-    cache::upsert_remote_tracks(&mut track_cache, &remote.tracks);
-    if cfg.archive_missing {
+    cache::upsert_remote_tracks(&mut track_cache, &remote.tracks, cfg.archive_mode, is_remote_only);
+    if cfg.archive_mode == config::ArchiveMode::Safe {
         diff.archived = doc
             .all_tracks()
             .into_iter()
@@ -1156,7 +1157,12 @@ pub fn rebuild_playlist_md(
     if remote.remote_count.is_some() {
         track_cache.remote_count = remote.remote_count;
     }
-    cache::upsert_remote_tracks(&mut track_cache, &remote.tracks);
+    cache::upsert_remote_tracks(
+        &mut track_cache,
+        &remote.tracks,
+        cfg.archive_mode,
+        pl.source_of_truth == config::SourceOfTruth::Remote,
+    );
     for (id, dur) in remote.durations {
         if let Some(entry) = track_cache.find_mut(&id) {
             entry.duration = dur;

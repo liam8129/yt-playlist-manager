@@ -90,10 +90,16 @@ pub(super) fn snapshot_preview_for_active(state: &AppState) -> Option<push::Push
     if pl.cached_tracks.iter().all(|t| t.archived) {
         return None;
     }
+    let include_queued = state
+        .cfg
+        .playlists
+        .get(state.active_pl)
+        .is_some_and(|c| c.source_of_truth != config::SourceOfTruth::Remote);
     Some(push::preview_from_snapshot(
         &pl.name,
         &pl.cached_tracks,
         &pl.doc,
+        include_queued,
     ))
 }
 
