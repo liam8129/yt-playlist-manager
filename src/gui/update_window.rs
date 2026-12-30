@@ -66,6 +66,7 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
         }
         Message::CloseDockedConsole => {
             state.console_open = false;
+            state.console_height = persist::SavedGuiState::default().console_height;
             state.gui_state_dirty = true;
             Task::none()
         }
