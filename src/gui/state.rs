@@ -660,6 +660,7 @@ pub enum Message {
     EditPlaylistMdFile(String),
     ResetPlaylistMdFile,
     SetPlaylistSourceOfTruth(config::SourceOfTruth),
+    SetPlaylistFollowRemoteOrder(bool),
     SetConnectSourceOfTruth(config::SourceOfTruth),
     OpenPath(PathBuf),
     OpenConfigFile,

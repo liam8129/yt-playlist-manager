@@ -1,7 +1,7 @@
 //! Parses and serializes playlist `.md` files and generates `.m3u8` playlists.
 
 use crate::config::{ArchiveMode, sanitize_name};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -221,6 +221,43 @@ pub fn apply_remote_sync(
     }
 
     diff
+}
+
+/// Reorders flat playlists (`doc.sections.is_empty()`) to match `remote` order.
+/// Unmatched local/archived tracks stay at the end in their existing relative order.
+pub fn apply_remote_order(doc: &mut PlaylistDoc, remote: &[RemoteTrack]) -> bool {
+    if !doc.sections.is_empty() || doc.root_tracks.is_empty() {
+        return false;
+    }
+    let mut queues: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    for (idx, t) in doc.root_tracks.iter().enumerate() {
+        queues.entry(t.id.as_str()).or_default().push_back(idx);
+    }
+    let mut used = vec![false; doc.root_tracks.len()];
+    let mut order: Vec<usize> = Vec::with_capacity(doc.root_tracks.len());
+    for rt in remote {
+        if let Some(q) = queues.get_mut(rt.id.as_str())
+            && let Some(idx) = q.pop_front()
+        {
+            used[idx] = true;
+            order.push(idx);
+        }
+    }
+    for (idx, was_used) in used.into_iter().enumerate() {
+        if !was_used {
+            order.push(idx);
+        }
+    }
+    if order.iter().enumerate().all(|(i, &idx)| i == idx) {
+        return false;
+    }
+    let orig = std::mem::take(&mut doc.root_tracks);
+    let mut slots: Vec<Option<Track>> = orig.into_iter().map(Some).collect();
+    doc.root_tracks = order
+        .into_iter()
+        .filter_map(|idx| slots[idx].take())
+        .collect();
+    true
 }
 
 fn reconcile_track_list(
@@ -809,6 +846,33 @@ mod tests {
         assert_eq!(diff_dis.removed, 2);
         let ids_dis: Vec<_> = doc_dis.all_tracks().into_iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids_dis, vec!["v_keep"]);
+    }
+
+    #[test]
+    fn apply_remote_order_sorts_flat_playlists_and_skips_sections() {
+        let mut doc = parse(
+            "# Mix\n\n* [C](https://youtu.be/vc)\n* [Arch](https://youtu.be/va_arch)\n* [A](https://youtu.be/va)\n* [B](https://youtu.be/vb)\n",
+            "Mix",
+            "",
+        );
+        let remote = vec![
+            RemoteTrack { id: "va".to_string(), title: "A".to_string(), uploader: String::new() },
+            RemoteTrack { id: "vb".to_string(), title: "B".to_string(), uploader: String::new() },
+            RemoteTrack { id: "vc".to_string(), title: "C".to_string(), uploader: String::new() },
+        ];
+        assert!(apply_remote_order(&mut doc, &remote));
+        let ids: Vec<_> = doc.root_tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["va", "vb", "vc", "va_arch"]);
+        // Already sorted -> no-op.
+        assert!(!apply_remote_order(&mut doc, &remote));
+
+        // Playlists with sections stay untouched so organization is never flattened.
+        let mut sectioned = parse(
+            "# Mix\n\n## Sec\n* [B](https://youtu.be/vb)\n* [A](https://youtu.be/va)\n",
+            "Mix",
+            "",
+        );
+        assert!(!apply_remote_order(&mut sectioned, &remote));
     }
 
     #[test]

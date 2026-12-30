@@ -93,6 +93,8 @@ pub struct PlaylistConfig {
     pub md_file: String,
     #[serde(default)]
     pub source_of_truth: SourceOfTruth,
+    #[serde(default)]
+    pub follow_remote_order: bool,
 }
 
 impl Default for Config {
@@ -311,6 +313,7 @@ mod tests {
             url: "https://example.com/playlist?list=TEST_01".to_string(),
             md_file: String::new(),
             source_of_truth: SourceOfTruth::Both,
+            follow_remote_order: false,
         });
         save(&dir, &cfg).expect("save should succeed");
 
@@ -337,6 +340,7 @@ mod tests {
             url: "https://example.com/playlist?list=TEST_01".to_string(),
             md_file: "Sample Mix.md".to_string(),
             source_of_truth: SourceOfTruth::Both,
+            follow_remote_order: false,
         };
         assert_eq!(
             resolve_playlist_library_dir(home, &Config::default(), &bare),
@@ -376,18 +380,21 @@ mod tests {
                     url: "https://example.com/playlist?list=TEST_01".to_string(),
                     md_file: String::new(),
                     source_of_truth: SourceOfTruth::Remote,
+                    follow_remote_order: false,
                 },
                 PlaylistConfig {
                     name: "Sample Beta".to_string(),
                     url: "https://example.com/playlist?list=TEST_02".to_string(),
                     md_file: String::new(),
                     source_of_truth: SourceOfTruth::Remote,
+                    follow_remote_order: false,
                 },
                 PlaylistConfig {
                     name: "Other Mix".to_string(),
                     url: "https://example.com/playlist?list=TEST_03".to_string(),
                     md_file: String::new(),
                     source_of_truth: SourceOfTruth::Remote,
+                    follow_remote_order: false,
                 },
             ],
             ..Default::default()

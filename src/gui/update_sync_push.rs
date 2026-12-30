@@ -392,6 +392,23 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                 format!("Source of truth set to '{}' for '{name}'", mode.label()),
             )
         }
+        Message::SetPlaylistFollowRemoteOrder(enabled) => {
+            let pl_idx = state.active_pl;
+            let Some(cfg_pl) = state.cfg.playlists.get_mut(pl_idx) else {
+                return Task::none();
+            };
+            cfg_pl.follow_remote_order = enabled;
+            let name = cfg_pl.name.clone();
+            state.push_preview = None;
+            if let Err(err) = config::save(&state.home, &state.cfg) {
+                return push_err(state, format!("Failed saving config.toml: {err}"));
+            }
+            let state_word = if enabled { "enabled" } else { "disabled" };
+            push_highlight(
+                state,
+                format!("Apply online order on pull {state_word} for '{name}'"),
+            )
+        }
         Message::OpenPath(path) => {
             let resolved = config::resolve_path(&state.home, &path);
             let _ = fs::create_dir_all(&resolved);

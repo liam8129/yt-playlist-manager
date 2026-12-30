@@ -80,6 +80,7 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::EditPlaylistMdFile(..)
         | Message::ResetPlaylistMdFile
         | Message::SetPlaylistSourceOfTruth(..)
+        | Message::SetPlaylistFollowRemoteOrder(..)
         | Message::OpenPath(..)
         | Message::OpenConfigFile
         | Message::OpenSectionM3u8(..)

@@ -1981,6 +1981,8 @@ pub(super) fn view_playlist_settings_panel<'a>(
     let source_of_truth = cfg_pl
         .map(|c| c.source_of_truth)
         .unwrap_or(crate::config::SourceOfTruth::Remote);
+    let follow_remote_order = cfg_pl.is_some_and(|c| c.follow_remote_order);
+    let is_read_only = source_of_truth == crate::config::SourceOfTruth::Remote;
     let has_custom_md = cfg_pl.is_some_and(|c| !c.md_file.trim().is_empty());
     let md_display = pl.md_path.display().to_string();
 
@@ -1991,23 +1993,85 @@ pub(super) fn view_playlist_settings_panel<'a>(
         left: 0.0,
     });
 
+    let follow_order_row: Element<'_, Message> = if is_read_only {
+        setting_dropdown_row(
+            p,
+            "Apply online order",
+            super::copy::PL_FOLLOW_REMOTE_ORDER_DESC,
+            &["Disabled", "Enabled"],
+            Some(if follow_remote_order {
+                "Enabled"
+            } else {
+                "Disabled"
+            }),
+            |chosen| Message::SetPlaylistFollowRemoteOrder(chosen == "Enabled"),
+        )
+    } else {
+        container(
+            column![
+                row![
+                    text("Apply online order").size(13).color(p.dim).width(190),
+                    space().width(34),
+                    container(
+                        text(if follow_remote_order {
+                            "Enabled"
+                        } else {
+                            "Disabled"
+                        })
+                        .size(13)
+                        .color(p.dim),
+                    )
+                    .width(Length::Fill)
+                    .padding([6, 10])
+                    .style(move |_| iced::widget::container::Style {
+                        background: Some(iced::Background::Color(p.tray_bg)),
+                        border: iced::Border {
+                            radius: iced::border::Radius::from(6.0),
+                            width: 1.0,
+                            color: p.border,
+                        },
+                        ..Default::default()
+                    }),
+                ]
+                .spacing(10)
+                .align_y(Vertical::Center),
+                row![
+                    space().width(244),
+                    text(super::copy::PL_FOLLOW_REMOTE_ORDER_DESC)
+                        .size(11)
+                        .color(p.dim),
+                ],
+            ]
+            .spacing(4),
+        )
+        .width(Length::Fill)
+        .padding([12, 16])
+        .style(move |_| style::panel(p, p.tray_bg, 9.0))
+        .into()
+    };
+
     form = form.push(settings_section_card(
         p,
         "Sync & Push",
-        column![setting_dropdown_row(
-            p,
-            "Source of truth",
-            super::copy::PL_SOURCE_OF_TRUTH_DESC,
-            &[
-                "Both (Pull & Push)",
-                "Remote (Read-only)",
-                "Local (Push-only)",
-            ],
-            Some(source_of_truth.label()),
-            |chosen| {
-                Message::SetPlaylistSourceOfTruth(crate::config::SourceOfTruth::from_label(chosen))
-            },
-        )]
+        column![
+            setting_dropdown_row(
+                p,
+                "Source of truth",
+                super::copy::PL_SOURCE_OF_TRUTH_DESC,
+                &[
+                    "Both (Pull & Push)",
+                    "Remote (Read-only)",
+                    "Local (Push-only)",
+                ],
+                Some(source_of_truth.label()),
+                |chosen| {
+                    Message::SetPlaylistSourceOfTruth(crate::config::SourceOfTruth::from_label(
+                        chosen,
+                    ))
+                },
+            ),
+            follow_order_row,
+        ]
         .spacing(8),
     ));
 

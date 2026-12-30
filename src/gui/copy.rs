@@ -23,6 +23,8 @@ Choose how this playlist syncs with YouTube.
 Both: Pulls remote changes and lets you push local edits to the online playlist.
 Remote: Downloads the latest tracks without pushing anything back - good for keeping local additions, deletions, or organization separate.
 Local: Ignores online changes to keep the YouTube playlist in strict sync with your local copy.";
+pub const PL_FOLLOW_REMOTE_ORDER_DESC: &str =
+    "[Must use Read_Only] matches local playlist positions with remote positions on pull (skipped if the playlist uses sections).";
 pub const ADD_MD_SOURCE_BOTH: &str =
     "Syncs remote changes into this .md file now and allows pushing local edits back.";
 pub const ADD_MD_SOURCE_REMOTE: &str =

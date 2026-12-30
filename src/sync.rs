@@ -204,6 +204,7 @@ pub fn register_existing_md(
             url,
             md_file: md_file_setting,
             source_of_truth: config::SourceOfTruth::Remote,
+            follow_remote_order: false,
         };
         cfg.playlists.push(entry.clone());
         config::save(home, cfg)?;
@@ -263,6 +264,7 @@ pub fn discover_folder_playlists(home: &Path, cfg: &mut Config) -> Vec<String> {
             url: url.clone(),
             md_file,
             source_of_truth: config::SourceOfTruth::Remote,
+            follow_remote_order: false,
         });
         known_urls.insert(url);
         known_paths.insert(abs);
@@ -723,6 +725,7 @@ pub fn connect_url_only(
             url,
             md_file: String::new(),
             source_of_truth: config::SourceOfTruth::Remote,
+            follow_remote_order: false,
         };
         cfg.playlists.push(entry.clone());
         config::save(home, cfg)?;
@@ -1054,6 +1057,19 @@ fn prepare_remote_sync(
     let is_remote_only = pl.source_of_truth == config::SourceOfTruth::Remote;
     let prev_base = (!is_remote_only && !prev_remote_set.is_empty()).then_some(&prev_remote_set);
     let mut diff = markdown::apply_remote_sync(&mut doc, &remote.tracks, prev_base, cfg.archive_mode);
+    if is_remote_only && pl.follow_remote_order {
+        if !doc.sections.is_empty() {
+            emit(
+                log_tx,
+                format!(
+                    "[{}] Skipping remote order sync (playlist uses sections).",
+                    pl.name
+                ),
+            );
+        } else {
+            markdown::apply_remote_order(&mut doc, &remote.tracks);
+        }
+    }
 
     track_cache.playlist_id = remote.id;
     track_cache.title = remote.title;
@@ -2928,6 +2944,7 @@ mod tests {
             url: "https://example.com/playlist?list=PL_TEST_01".to_string(),
             md_file: "RenamedAway.md".to_string(),
             source_of_truth: config::SourceOfTruth::Both,
+            follow_remote_order: false,
         };
         let remote = RemotePlaylist {
             id: "PL_TEST_01".to_string(),
@@ -3114,12 +3131,14 @@ mod tests {
             url: "https://example.com/playlist?list=PL_A".to_string(),
             md_file: String::new(),
             source_of_truth: config::SourceOfTruth::Both,
+            follow_remote_order: false,
         };
         let pl_b = PlaylistConfig {
             name: "Mix B".to_string(),
             url: "https://example.com/playlist?list=PL_B".to_string(),
             md_file: String::new(),
             source_of_truth: config::SourceOfTruth::Both,
+            follow_remote_order: false,
         };
         cfg.playlists = vec![pl_a, pl_b];
         config::save(&dir, &cfg).unwrap();
@@ -3215,12 +3234,14 @@ mod tests {
                 url: "https://example.com/playlist?list=PL_MAN".to_string(),
                 md_file: String::new(),
                 source_of_truth: config::SourceOfTruth::Both,
+                follow_remote_order: false,
             },
             PlaylistConfig {
                 name: "Ext Mix".to_string(),
                 url: "https://example.com/playlist?list=PL_EXT".to_string(),
                 md_file: ext_md.to_string_lossy().to_string(),
                 source_of_truth: config::SourceOfTruth::Both,
+                follow_remote_order: false,
             },
         ];
         config::save(&dir, &cfg).unwrap();
