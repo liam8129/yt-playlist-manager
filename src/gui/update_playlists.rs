@@ -105,7 +105,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             };
             let md_path = config::resolve_playlist_md_path(&state.home, &state.cfg, cfg_pl);
             let md_exists = md_path.is_file();
-            let dl_dir = config::resolve_playlist_downloads_dir(&state.home, &state.cfg, cfg_pl);
+            let dl_dir = config::resolve_playlist_library_dir(&state.home, &state.cfg, cfg_pl);
             let pl_dir = config::resolve_path(&state.home, &state.cfg.playlists_dir);
             let abs_md = fs::canonicalize(&md_path).unwrap_or_else(|_| md_path.clone());
             let abs_dir = fs::canonicalize(&pl_dir).unwrap_or(pl_dir);
@@ -614,8 +614,6 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                         &cfg_pl.name,
                         &menu.id,
                         &menu.title,
-                        menu.track_num,
-                        cfg_pl.number_files,
                         Some(&cancel),
                     )
                 },

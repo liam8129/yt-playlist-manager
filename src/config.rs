@@ -11,8 +11,8 @@ pub const MIN_SYNC_INTERVAL_MINUTES: u64 = 10;
 pub struct Config {
     #[serde(default = "default_sync_interval_minutes")]
     pub sync_interval_minutes: u64,
-    #[serde(default = "default_downloads_dir")]
-    pub downloads_dir: PathBuf,
+    #[serde(default = "default_library_dir")]
+    pub library_dir: PathBuf,
     #[serde(default = "default_playlists_dir")]
     pub playlists_dir: PathBuf,
     #[serde(default = "default_ytdlp")]
@@ -65,18 +65,16 @@ pub struct PlaylistConfig {
     #[serde(default)]
     pub md_file: String,
     #[serde(default)]
-    pub downloads_dir: String,
+    pub library_dir: String,
     #[serde(default)]
     pub source_of_truth: SourceOfTruth,
-    #[serde(default)]
-    pub number_files: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             sync_interval_minutes: default_sync_interval_minutes(),
-            downloads_dir: default_downloads_dir(),
+            library_dir: default_library_dir(),
             playlists_dir: default_playlists_dir(),
             ytdlp_path: default_ytdlp(),
             ffmpeg_path: default_ffmpeg(),
@@ -92,8 +90,8 @@ impl Default for Config {
 fn default_sync_interval_minutes() -> u64 {
     30
 }
-fn default_downloads_dir() -> PathBuf {
-    PathBuf::from("downloads")
+fn default_library_dir() -> PathBuf {
+    PathBuf::from("library")
 }
 fn default_playlists_dir() -> PathBuf {
     PathBuf::from("playlists")
@@ -136,11 +134,14 @@ pub fn load_or_create(home: &Path) -> Result<Config, String> {
     fs::create_dir_all(home)
         .map_err(|e| format!("Failed to create home directory {}: {e}", home.display()))?;
 
-    for sub in ["playlists", "downloads", "cache", "tools"] {
+    for sub in ["playlists", "library", "cache", "tools"] {
         let dir = home.join(sub);
         fs::create_dir_all(&dir)
             .map_err(|e| format!("Failed to create directory {}: {e}", dir.display()))?;
     }
+    let media_dir = home.join("library").join("downloads");
+    fs::create_dir_all(&media_dir)
+        .map_err(|e| format!("Failed to create directory {}: {e}", media_dir.display()))?;
 
     let cfg_path = home.join("config.toml");
     if !cfg_path.is_file() {
@@ -188,17 +189,22 @@ pub fn resolve_playlist_md_path(home: &Path, cfg: &Config, pl: &PlaylistConfig) 
     dir.join(format!("{}.md", sanitize_name(&pl.name)))
 }
 
-/// Uses `pl.downloads_dir` if configured, otherwise `<downloads_dir>/<safe_name>`.
-pub fn resolve_playlist_downloads_dir(
+/// Returns the shared media pool folder (`<library_dir>/downloads`).
+pub fn resolve_media_downloads_dir(home: &Path, cfg: &Config) -> PathBuf {
+    resolve_path(home, &cfg.library_dir).join("downloads")
+}
+
+/// Uses `pl.library_dir` if configured, otherwise `<library_dir>/<safe_name>` for that playlist's `.m3u8` files.
+pub fn resolve_playlist_library_dir(
     home: &Path,
     cfg: &Config,
     pl: &PlaylistConfig,
 ) -> PathBuf {
-    let custom = pl.downloads_dir.trim();
+    let custom = pl.library_dir.trim();
     if !custom.is_empty() {
         return resolve_path(home, Path::new(custom));
     }
-    resolve_path(home, &cfg.downloads_dir).join(sanitize_name(&pl.name))
+    resolve_path(home, &cfg.library_dir).join(sanitize_name(&pl.name))
 }
 
 /// Resolves a playlist by exact case-insensitive name or unique prefix match.
@@ -273,15 +279,15 @@ mod tests {
         let mut cfg = load_or_create(&dir).expect("load_or_create should succeed");
         assert_eq!(cfg.sync_interval_minutes, 30);
         assert!(dir.join("playlists").is_dir());
+        assert!(dir.join("library").join("downloads").is_dir());
         assert!(dir.join("tools").is_dir());
 
         cfg.playlists.push(PlaylistConfig {
             name: "Sample Playlist".to_string(),
             url: "https://example.com/playlist?list=TEST_01".to_string(),
             md_file: String::new(),
-            downloads_dir: String::new(),
+            library_dir: String::new(),
             source_of_truth: SourceOfTruth::Both,
-            number_files: true,
         });
         save(&dir, &cfg).expect("save should succeed");
 
@@ -295,27 +301,30 @@ mod tests {
     fn resolves_relative_and_absolute_paths() {
         let home = Path::new("test_home");
         assert_eq!(
-            resolve_path(home, Path::new("downloads")),
-            Path::new("test_home").join("downloads")
+            resolve_path(home, Path::new("library")),
+            Path::new("test_home").join("library")
         );
         let cfg = Config::default();
+        assert_eq!(
+            resolve_media_downloads_dir(home, &cfg),
+            home.join("library").join("downloads")
+        );
         let bare = PlaylistConfig {
             name: "Sample Mix".to_string(),
             url: "https://example.com/playlist?list=TEST_01".to_string(),
             md_file: "Sample Mix.md".to_string(),
-            downloads_dir: String::new(),
+            library_dir: String::new(),
             source_of_truth: SourceOfTruth::Both,
-            number_files: false,
         };
         assert_eq!(
-            resolve_playlist_downloads_dir(home, &Config::default(), &bare),
-            home.join("downloads").join("Sample Mix")
+            resolve_playlist_library_dir(home, &Config::default(), &bare),
+            home.join("library").join("Sample Mix")
         );
         let mut custom = bare.clone();
-        custom.downloads_dir = "custom_dl".to_string();
+        custom.library_dir = "custom_lib".to_string();
         assert_eq!(
-            resolve_playlist_downloads_dir(home, &Config::default(), &custom),
-            home.join("custom_dl")
+            resolve_playlist_library_dir(home, &Config::default(), &custom),
+            home.join("custom_lib")
         );
         assert_eq!(
             resolve_playlist_md_path(home, &cfg, &bare),
@@ -350,25 +359,22 @@ mod tests {
                     name: "Sample Alpha".to_string(),
                     url: "https://example.com/playlist?list=TEST_01".to_string(),
                     md_file: String::new(),
-                    downloads_dir: String::new(),
+                    library_dir: String::new(),
                     source_of_truth: SourceOfTruth::Remote,
-                    number_files: false,
                 },
                 PlaylistConfig {
                     name: "Sample Beta".to_string(),
                     url: "https://example.com/playlist?list=TEST_02".to_string(),
                     md_file: String::new(),
-                    downloads_dir: String::new(),
+                    library_dir: String::new(),
                     source_of_truth: SourceOfTruth::Remote,
-                    number_files: false,
                 },
                 PlaylistConfig {
                     name: "Other Mix".to_string(),
                     url: "https://example.com/playlist?list=TEST_03".to_string(),
                     md_file: String::new(),
-                    downloads_dir: String::new(),
+                    library_dir: String::new(),
                     source_of_truth: SourceOfTruth::Remote,
-                    number_files: false,
                 },
             ],
             ..Default::default()

@@ -35,7 +35,7 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
         }
         Message::ResetGlobalDir(kind) => {
             let default_name = match kind {
-                crate::sync::MigrateKind::Downloads => "downloads",
+                crate::sync::MigrateKind::Downloads => "library",
                 crate::sync::MigrateKind::Playlists => "playlists",
                 crate::sync::MigrateKind::PlaylistDownloads(_) => return Task::none(),
             };
@@ -68,7 +68,7 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
                     match modal.kind {
                         crate::sync::MigrateKind::Downloads => {
                             state.settings.downloads_dir =
-                                config::resolve_path(&state.home, &state.cfg.downloads_dir)
+                                config::resolve_path(&state.home, &state.cfg.library_dir)
                                     .display()
                                     .to_string();
                         }
@@ -832,8 +832,8 @@ fn request_global_dir_change(
     let (raw_str, fallback, old_cfg_dir) = match kind {
         crate::sync::MigrateKind::Downloads => (
             state.settings.downloads_dir.trim(),
-            "downloads",
-            &state.cfg.downloads_dir,
+            "library",
+            &state.cfg.library_dir,
         ),
         crate::sync::MigrateKind::Playlists => (
             state.settings.playlists_dir.trim(),

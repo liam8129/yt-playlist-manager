@@ -28,7 +28,7 @@ pub fn run(
         Command::Check => Ok(tools::format_report(home, cfg)),
         Command::Open { target } => {
             let dir = match target.as_deref() {
-                Some("downloads") => config::resolve_path(home, &cfg.downloads_dir),
+                Some("library") => config::resolve_path(home, &cfg.library_dir),
                 Some("playlists") => config::resolve_path(home, &cfg.playlists_dir),
                 _ => home.to_path_buf(),
             };
@@ -493,7 +493,7 @@ fn format_playlist_tracks(
     let doc = markdown::parse(&raw, &pl.name, &pl.url);
     let tc = cache::load_track_cache(home, &pl.name);
     let manifest = cache::load_manifest(home);
-    let downloads_root = config::resolve_path(home, &cfg.downloads_dir);
+    let downloads_root = config::resolve_media_downloads_dir(home, cfg);
     let archived_ids: std::collections::HashSet<&str> = tc
         .tracks
         .iter()
@@ -625,14 +625,14 @@ fn format_playlist_list(home: &Path, cfg: &mut Config, color: bool) -> Vec<Strin
         }
     };
     let manifest = cache::load_manifest(home);
-    let downloads_root = config::resolve_path(home, &cfg.downloads_dir);
+    let downloads_root = config::resolve_media_downloads_dir(home, cfg);
     let mut lines = vec![String::new()];
     for (i, pl) in cfg.playlists.iter().enumerate() {
         if i > 0 {
             lines.push(String::new());
         }
         let md = config::resolve_playlist_md_path(home, cfg, pl);
-        let dl = config::resolve_playlist_downloads_dir(home, cfg, pl);
+        let dl = config::resolve_playlist_library_dir(home, cfg, pl);
         let tc = cache::load_track_cache(home, &pl.name);
         let doc = std::fs::read_to_string(&md)
             .ok()
@@ -682,7 +682,7 @@ fn format_playlist_list(home: &Path, cfg: &mut Config, color: bool) -> Vec<Strin
             }
         }
         lines.push(format!("  {}        {}", paint("md:", "1"), md.display()));
-        lines.push(format!("  {} {}", paint("downloads:", "1"), dl.display()));
+        lines.push(format!("  {} {}", paint("library:", "1"), dl.display()));
     }
     lines.push(String::new());
     lines

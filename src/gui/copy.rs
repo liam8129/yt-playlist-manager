@@ -12,7 +12,7 @@ pub const COOKIE_BROWSER_DESC: &str =
 
 // Settings: Paths & Tools
 pub const DOWNLOADS_DIR_DESC: &str =
-    "Default folder for audio files and .m3u8 playlists. Playlists with a custom downloads folder ignore this.";
+    "Root library folder holding the shared downloads/ media pool and per-playlist .m3u8 folders.";
 pub const PLAYLISTS_DIR_DESC: &str =
     "Default folder for Markdown playlist files. Playlists with a custom .md path ignore this.";
 pub const PL_SOURCE_OF_TRUTH_DESC: &str = "\
@@ -27,7 +27,7 @@ pub const ADD_MD_SOURCE_REMOTE: &str =
 pub const ADD_MD_SOURCE_LOCAL: &str =
     "Keeps this .md file untouched on connect (downloads missing audio only); push edits when ready.";
 pub const PL_DOWNLOADS_DIR_DESC: &str =
-    "Folder for this playlist's audio and .m3u8 files. Picking a folder moves the playlist folder inside it.";
+    "Folder for this playlist's .m3u8 files. Shared media always stays in the global library's downloads/ folder.";
 pub const PL_MD_FILE_DESC: &str =
     "Custom .md file location for this playlist. Leave default to follow Global Settings.";
 pub const YTDLP_PATH_DESC: &str = "Fetches playlist metadata and audio.";

@@ -203,9 +203,8 @@ pub fn register_existing_md(
             name,
             url,
             md_file: md_file_setting,
-            downloads_dir: String::new(),
+            library_dir: String::new(),
             source_of_truth: config::SourceOfTruth::Remote,
-            number_files: false,
         };
         cfg.playlists.push(entry.clone());
         config::save(home, cfg)?;
@@ -264,9 +263,8 @@ pub fn discover_folder_playlists(home: &Path, cfg: &mut Config) -> Vec<String> {
             name: name.clone(),
             url: url.clone(),
             md_file,
-            downloads_dir: String::new(),
+            library_dir: String::new(),
             source_of_truth: config::SourceOfTruth::Remote,
-            number_files: false,
         });
         known_urls.insert(url);
         known_paths.insert(abs);
@@ -299,12 +297,12 @@ pub fn list_migratable_items(
         let Some(pl) = cfg.playlists.get(pl_idx) else {
             return out;
         };
-        let src = config::resolve_playlist_downloads_dir(home, cfg, pl);
+        let src = config::resolve_playlist_library_dir(home, cfg, pl);
         let shared = cfg.playlists.iter().enumerate().any(|(i, other)| {
-            i != pl_idx && config::resolve_playlist_downloads_dir(home, cfg, other) == src
+            i != pl_idx && config::resolve_playlist_library_dir(home, cfg, other) == src
         });
         let dst = if new_dir.as_os_str().is_empty() {
-            config::resolve_path(home, &cfg.downloads_dir).join(sanitize_name(&pl.name))
+            config::resolve_path(home, &cfg.library_dir).join(sanitize_name(&pl.name))
         } else {
             config::resolve_path(home, new_dir)
         };
@@ -318,7 +316,7 @@ pub fn list_migratable_items(
 
     let (old_root, new_root) = match kind {
         MigrateKind::Downloads => (
-            config::resolve_path(home, &cfg.downloads_dir),
+            config::resolve_path(home, &cfg.library_dir),
             config::resolve_path(home, new_dir),
         ),
         MigrateKind::Playlists => (
@@ -332,10 +330,16 @@ pub fn list_migratable_items(
     if old_abs == new_abs {
         return out;
     }
+    if matches!(kind, MigrateKind::Downloads) {
+        let media_src = old_root.join("downloads");
+        if media_src.is_dir() && seen.insert(media_src.clone()) {
+            out.push((media_src, new_root.join("downloads")));
+        }
+    }
     for pl in &cfg.playlists {
         match kind {
             MigrateKind::Downloads => {
-                if !pl.downloads_dir.trim().is_empty() {
+                if !pl.library_dir.trim().is_empty() {
                     continue;
                 }
                 let folder = sanitize_name(&pl.name);
@@ -422,7 +426,7 @@ pub fn migration_conflict_error(items: &[(PathBuf, PathBuf)]) -> Option<String> 
     }
 }
 
-/// Updates global `downloads_dir`/`playlists_dir`, or a single playlist's `downloads_dir`, optionally moving managed files.
+/// Updates global `library_dir`/`playlists_dir`, or a single playlist's `library_dir`, optionally moving managed files.
 pub fn migrate_global_dir(
     home: &Path,
     cfg: &mut Config,
@@ -436,7 +440,7 @@ pub fn migrate_global_dir(
                 return Err("Playlist no longer exists.".to_string());
             };
             if new_dir.as_os_str().is_empty() {
-                config::resolve_path(home, &cfg.downloads_dir).join(sanitize_name(&pl.name))
+                config::resolve_path(home, &cfg.library_dir).join(sanitize_name(&pl.name))
             } else {
                 config::resolve_path(home, &new_dir)
             }
@@ -451,13 +455,13 @@ pub fn migrate_global_dir(
     }
 
     let old_abs = match kind {
-        MigrateKind::Downloads => config::resolve_path(home, &cfg.downloads_dir),
+        MigrateKind::Downloads => config::resolve_path(home, &cfg.library_dir),
         MigrateKind::Playlists => config::resolve_path(home, &cfg.playlists_dir),
         MigrateKind::PlaylistDownloads(pl_idx) => {
             let Some(pl) = cfg.playlists.get(pl_idx) else {
                 return Err("Playlist no longer exists.".to_string());
             };
-            config::resolve_playlist_downloads_dir(home, cfg, pl)
+            config::resolve_playlist_library_dir(home, cfg, pl)
         }
     };
     let old_canon = fs::canonicalize(&old_abs).unwrap_or_else(|_| old_abs.clone());
@@ -465,7 +469,7 @@ pub fn migrate_global_dir(
     if old_canon == new_canon {
         let already = match kind {
             MigrateKind::Downloads => {
-                format!("Global downloads folder is already {}", target_abs.display())
+                format!("Global library folder is already {}", target_abs.display())
             }
             MigrateKind::Playlists => {
                 format!("Global playlists .md folder is already {}", target_abs.display())
@@ -478,12 +482,12 @@ pub fn migrate_global_dir(
                     .unwrap_or("playlist");
                 if new_dir.as_os_str().is_empty() {
                     format!(
-                        "Downloads folder for '{pl_name}' is already using the default ({}).",
+                        "Library folder for '{pl_name}' is already using the default ({}).",
                         target_abs.display()
                     )
                 } else {
                     format!(
-                        "Downloads folder for '{pl_name}' is already {}",
+                        "Library folder for '{pl_name}' is already {}",
                         target_abs.display()
                     )
                 }
@@ -510,7 +514,7 @@ pub fn migrate_global_dir(
             let src_abs = fs::canonicalize(&src).unwrap_or_else(|_| src.clone());
             let dst_abs = fs::canonicalize(&dst).unwrap_or_else(|_| dst.clone());
             if dst_abs.starts_with(&src_abs) && dst_abs != src_abs {
-                return Err("cannot move a downloads folder into itself".to_string());
+                return Err("cannot move a library folder into itself".to_string());
             }
             match move_path_safely(&src, &dst) {
                 Ok(()) => moved += 1,
@@ -532,8 +536,8 @@ pub fn migrate_global_dir(
 
     let subject = match kind {
         MigrateKind::Downloads => {
-            cfg.downloads_dir = new_dir;
-            "Updated global downloads folder".to_string()
+            cfg.library_dir = new_dir;
+            "Updated global library folder".to_string()
         }
         MigrateKind::Playlists => {
             cfg.playlists_dir = new_dir;
@@ -544,13 +548,13 @@ pub fn migrate_global_dir(
                 return Err("Playlist no longer exists.".to_string());
             };
             let is_reset = new_dir.as_os_str().is_empty();
-            pl.downloads_dir = if is_reset {
+            pl.library_dir = if is_reset {
                 String::new()
             } else {
                 new_dir.to_string_lossy().to_string()
             };
             let verb = if is_reset { "Reset" } else { "Updated" };
-            format!("{verb} downloads folder for '{}'", pl.name)
+            format!("{verb} library folder for '{}'", pl.name)
         }
     };
     config::save(home, cfg)?;
@@ -631,14 +635,14 @@ pub fn delete_playlist_data(
         }
     }
 
-    let pl_dl_dir = config::resolve_playlist_downloads_dir(home, cfg, &pl);
-    let pl_dl_prefix = format!("{}/", sanitize_name(&pl.name));
+    let media_dir = config::resolve_media_downloads_dir(home, cfg);
+    let pl_lib_dir = config::resolve_playlist_library_dir(home, cfg, &pl);
     let dir_shared = cfg
         .playlists
         .iter()
-        .any(|other| config::resolve_playlist_downloads_dir(home, cfg, other) == pl_dl_dir);
-    if !dir_shared && pl_dl_dir.is_dir() {
-        let _ = fs::remove_dir_all(&pl_dl_dir);
+        .any(|other| config::resolve_playlist_library_dir(home, cfg, other) == pl_lib_dir);
+    if !dir_shared && pl_lib_dir.is_dir() {
+        let _ = fs::remove_dir_all(&pl_lib_dir);
     }
 
     let cache_dir = home.join("cache");
@@ -650,18 +654,18 @@ pub fn delete_playlist_data(
         let _ = fs::remove_file(cache_dir.join(&tc.avatar_file));
     }
     let thumbs_dir = cache_dir.join("thumbs");
+    let mut manifest = cache::load_manifest(home);
     for id in &doomed_ids {
         if !still_used_ids.contains(id) {
+            if let Some(rel) = manifest.tracks.get(id) {
+                let _ = fs::remove_file(media_dir.join(rel));
+            }
             let _ = fs::remove_file(thumbs_dir.join(format!("{}.jpg", sanitize_name(id))));
         }
     }
 
-    let mut manifest = cache::load_manifest(home);
-    manifest.tracks.retain(|id, rel| {
-        if still_used_ids.contains(id) {
-            return true;
-        }
-        !doomed_ids.contains(id) && !rel.starts_with(&pl_dl_prefix)
+    manifest.tracks.retain(|id, _| {
+        still_used_ids.contains(id) || !doomed_ids.contains(id)
     });
     manifest.failed.retain(|id, _| {
         still_used_ids.contains(id) || !doomed_ids.contains(id)
@@ -805,9 +809,8 @@ pub fn connect_url_only(
             name,
             url,
             md_file: String::new(),
-            downloads_dir: String::new(),
+            library_dir: String::new(),
             source_of_truth: config::SourceOfTruth::Remote,
-            number_files: false,
         };
         cfg.playlists.push(entry.clone());
         config::save(home, cfg)?;
@@ -1368,19 +1371,20 @@ fn finalize_downloads_and_m3u8(
     log_tx: Option<&Sender<SyncEvent>>,
     cancel: Option<&AtomicBool>,
 ) -> Result<(usize, usize, usize, Option<&'static str>), String> {
-    let downloads_root = config::resolve_path(home, &cfg.downloads_dir);
-    let playlist_dl_dir = config::resolve_playlist_downloads_dir(home, cfg, pl);
-    fs::create_dir_all(&playlist_dl_dir)
-        .map_err(|e| format!("Failed creating {}: {e}", playlist_dl_dir.display()))?;
+    let media_dir = config::resolve_media_downloads_dir(home, cfg);
+    let playlist_lib_dir = config::resolve_playlist_library_dir(home, cfg, pl);
+    fs::create_dir_all(&media_dir)
+        .map_err(|e| format!("Failed creating {}: {e}", media_dir.display()))?;
+    fs::create_dir_all(&playlist_lib_dir)
+        .map_err(|e| format!("Failed creating {}: {e}", playlist_lib_dir.display()))?;
 
     let mut manifest = cache::load_manifest(home);
     let (newly_downloaded, failed_now, network_lost) = download_missing_tracks(
         home,
         &pl.name,
         doc,
-        &downloads_root,
-        &playlist_dl_dir,
-        pl.number_files,
+        &media_dir,
+        &playlist_lib_dir,
         ytdlp,
         ffmpeg_dir,
         &cfg.cookies_from_browser,
@@ -1398,12 +1402,12 @@ fn finalize_downloads_and_m3u8(
     let m3u8_count = if matches!(pass, DownloadPass::FailedOnly) && newly_downloaded == 0 {
         0
     } else {
-        let downloaded_map = collect_downloaded_paths(doc, &downloads_root, &manifest);
+        let downloaded_map = collect_downloaded_paths(doc, &media_dir, &manifest);
         emit(
             log_tx,
             format!("[{}] Organizing .m3u8 playlists...", pl.name),
         );
-        markdown::write_m3u8_files(doc, &playlist_dl_dir, &downloaded_map)?.len()
+        markdown::write_m3u8_files(doc, &playlist_lib_dir, &downloaded_map)?.len()
     };
     let halted = if network_lost {
         Some("offline")
@@ -1568,8 +1572,7 @@ enum DownloadPass {
 
 fn build_download_queue(
     doc: &PlaylistDoc,
-    playlist_dl_dir: &Path,
-    number_files: bool,
+    media_dir: &Path,
     manifest: &Manifest,
     track_cache: &TrackCache,
     skip_ids: &HashSet<String>,
@@ -1578,9 +1581,9 @@ fn build_download_queue(
     let mut fresh = Vec::new();
     let mut failed_retries = Vec::new();
     let mut seen = HashSet::new();
-    let mut used_stems: HashSet<String> = existing_playlist_stems(playlist_dl_dir);
+    let mut used_stems: HashSet<String> = existing_playlist_stems(media_dir);
 
-    for (idx, track) in doc.all_tracks().into_iter().enumerate() {
+    for track in doc.all_tracks() {
         let is_archived = track_cache.find(&track.id).is_some_and(|c| c.archived);
         if is_archived || skip_ids.contains(&track.id) || !seen.insert(track.id.clone()) {
             continue;
@@ -1596,13 +1599,7 @@ fn build_download_queue(
         {
             continue;
         }
-        let template = build_clean_output_template(
-            playlist_dl_dir,
-            &track.title,
-            idx + 1,
-            number_files,
-            &mut used_stems,
-        );
+        let template = build_clean_output_template(media_dir, &track.title, &mut used_stems);
         let item = PendingDownload {
             id: track.id.clone(),
             title: track.title.clone(),
@@ -1627,9 +1624,8 @@ fn download_missing_tracks(
     home: &Path,
     playlist_name: &str,
     doc: &PlaylistDoc,
-    downloads_root: &Path,
-    playlist_dl_dir: &Path,
-    number_files: bool,
+    media_dir: &Path,
+    playlist_lib_dir: &Path,
     ytdlp: &Path,
     ffmpeg_dir: Option<&Path>,
     browser: &str,
@@ -1649,15 +1645,15 @@ fn download_missing_tracks(
             continue;
         }
         if let Some(rel) = manifest.tracks.get(&track.id) {
-            if downloads_root.join(rel).is_file() {
+            if media_dir.join(rel).is_file() {
                 skip_ids.insert(track.id.clone());
                 continue;
             }
         }
         // Adopt audio files already saved on disk matching this track ID (from interrupted runs)
-        if let Some(existing) = find_downloaded_by_id(playlist_dl_dir, &track.id) {
+        if let Some(existing) = find_downloaded_by_id(media_dir, &track.id) {
             let rel = existing
-                .strip_prefix(downloads_root)
+                .strip_prefix(media_dir)
                 .unwrap_or(&existing)
                 .to_string_lossy()
                 .replace('\\', "/");
@@ -1675,8 +1671,7 @@ fn download_missing_tracks(
 
     let queue = build_download_queue(
         doc,
-        playlist_dl_dir,
-        number_files,
+        media_dir,
         manifest,
         track_cache,
         &skip_ids,
@@ -1752,7 +1747,7 @@ fn download_missing_tracks(
                     match outcome {
                         Ok(abs_path) => {
                             let rel = abs_path
-                                .strip_prefix(downloads_root)
+                                .strip_prefix(media_dir)
                                 .unwrap_or(&abs_path)
                                 .to_string_lossy()
                                 .replace('\\', "/");
@@ -1762,8 +1757,8 @@ fn download_missing_tracks(
                                 guard.downloaded += 1;
                                 // Save incrementally so closing mid-sync preserves finished downloads and .m3u8 files.
                                 let _ = cache::save_manifest(home, guard.manifest);
-                                let dl_map = collect_downloaded_paths(doc, downloads_root, guard.manifest);
-                                let _ = markdown::write_m3u8_files(doc, playlist_dl_dir, &dl_map);
+                                let dl_map = collect_downloaded_paths(doc, media_dir, guard.manifest);
+                                let _ = markdown::write_m3u8_files(doc, playlist_lib_dir, &dl_map);
                             }
                             println!("[{playlist_name}] Downloaded: {} ({})", item.title, item.id);
                             if let Some(sender) = log_tx {
@@ -1839,7 +1834,7 @@ pub fn is_unavailable_title(title: &str) -> bool {
         || t.eq_ignore_ascii_case("[Deleted video]")
 }
 
-/// Downloads or retries a single pending track and updates `<home>/cache/manifest.json`.
+/// Downloads or retries a single pending track into `<library_dir>/downloads` and updates `manifest.json`.
 #[allow(clippy::too_many_arguments)]
 pub fn download_one_track(
     home: &Path,
@@ -1847,8 +1842,6 @@ pub fn download_one_track(
     playlist_name: &str,
     track_id: &str,
     track_title: &str,
-    track_pos_1based: usize,
-    number_files: bool,
     cancel: Option<&AtomicBool>,
 ) -> Result<String, String> {
     if is_unavailable_title(track_title) {
@@ -1856,21 +1849,17 @@ pub fn download_one_track(
     }
     let ytdlp = require_ytdlp(home, cfg)?;
     let ffmpeg_dir = find_ffmpeg_dir(home, cfg);
-    let downloads_root = config::resolve_path(home, &cfg.downloads_dir);
-    let playlist_dl_dir = config::find_playlist(cfg, playlist_name)
-        .map(|pl| config::resolve_playlist_downloads_dir(home, cfg, pl))
-        .unwrap_or_else(|| downloads_root.join(sanitize_name(playlist_name)));
-    fs::create_dir_all(&playlist_dl_dir)
-        .map_err(|e| format!("Failed creating {}: {e}", playlist_dl_dir.display()))?;
+    let media_dir = config::resolve_media_downloads_dir(home, cfg);
+    let playlist_lib_dir = config::find_playlist(cfg, playlist_name)
+        .map(|pl| config::resolve_playlist_library_dir(home, cfg, pl))
+        .unwrap_or_else(|| config::resolve_path(home, &cfg.library_dir).join(sanitize_name(playlist_name)));
+    fs::create_dir_all(&media_dir)
+        .map_err(|e| format!("Failed creating {}: {e}", media_dir.display()))?;
+    fs::create_dir_all(&playlist_lib_dir)
+        .map_err(|e| format!("Failed creating {}: {e}", playlist_lib_dir.display()))?;
 
-    let mut used_stems = existing_playlist_stems(&playlist_dl_dir);
-    let template = build_clean_output_template(
-        &playlist_dl_dir,
-        track_title,
-        track_pos_1based,
-        number_files,
-        &mut used_stems,
-    );
+    let mut used_stems = existing_playlist_stems(&media_dir);
+    let template = build_clean_output_template(&media_dir, track_title, &mut used_stems);
 
     let mut manifest = cache::load_manifest(home);
     match download_single_track(
@@ -1885,7 +1874,7 @@ pub fn download_one_track(
     ) {
         Ok(abs_path) => {
             let rel = abs_path
-                .strip_prefix(&downloads_root)
+                .strip_prefix(&media_dir)
                 .unwrap_or(&abs_path)
                 .to_string_lossy()
                 .replace('\\', "/");
@@ -1903,8 +1892,8 @@ pub fn download_one_track(
                 let md_path = config::resolve_playlist_md_path(home, cfg, pl_cfg);
                 if let Ok(raw) = fs::read_to_string(&md_path) {
                     let doc = markdown::parse(&raw, &pl_cfg.name, &pl_cfg.url);
-                    let dl_map = collect_downloaded_paths(&doc, &downloads_root, &manifest);
-                    let _ = markdown::write_m3u8_files(&doc, &playlist_dl_dir, &dl_map);
+                    let dl_map = collect_downloaded_paths(&doc, &media_dir, &manifest);
+                    let _ = markdown::write_m3u8_files(&doc, &playlist_lib_dir, &dl_map);
                 }
             }
             println!("[{playlist_name}] Downloaded: {track_title} ({track_id})");
@@ -1930,42 +1919,30 @@ pub fn download_one_track(
     }
 }
 
-/// Scans `downloads_root` and playlist subfolders for untracked audio files with embedded video IDs.
+/// Scans `media_dir` for untracked media files with embedded video IDs.
 pub fn scan_downloaded_files(
-    downloads_root: &Path,
+    media_dir: &Path,
     known_rels: &HashSet<String>,
 ) -> HashMap<String, String> {
     let mut found = HashMap::new();
-    let Ok(entries) = fs::read_dir(downloads_root) else {
+    let Ok(files) = fs::read_dir(media_dir) else {
         return found;
     };
-    let mut dirs = vec![downloads_root.to_path_buf()];
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() && p.file_name().and_then(|n| n.to_str()) != Some("sections") {
-            dirs.push(p);
-        }
-    }
-    for dir in dirs {
-        let Ok(files) = fs::read_dir(dir) else {
+    for file in files.flatten() {
+        let p = file.path();
+        if !p.is_file() || is_non_audio_file(&p) {
             continue;
-        };
-        for file in files.flatten() {
-            let p = file.path();
-            if !p.is_file() || is_non_audio_file(&p) {
-                continue;
-            }
-            let rel = p
-                .strip_prefix(downloads_root)
-                .unwrap_or(&p)
-                .to_string_lossy()
-                .replace('\\', "/");
-            if known_rels.contains(&rel) {
-                continue;
-            }
-            if let Some(id) = extract_embedded_video_id(&p) {
-                found.entry(id).or_insert(rel);
-            }
+        }
+        let rel = p
+            .strip_prefix(media_dir)
+            .unwrap_or(&p)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if known_rels.contains(&rel) {
+            continue;
+        }
+        if let Some(id) = extract_embedded_video_id(&p) {
+            found.entry(id).or_insert(rel);
         }
     }
     found
@@ -2037,17 +2014,11 @@ fn existing_playlist_stems(dir: &Path) -> HashSet<String> {
 }
 
 fn build_clean_output_template(
-    playlist_dl_dir: &Path,
+    media_dir: &Path,
     title: &str,
-    pos_1based: usize,
-    number_files: bool,
     used_stems: &mut HashSet<String>,
 ) -> PathBuf {
-    let base_stem = if number_files {
-        format!("{:04} - {}", pos_1based, sanitize_name(title))
-    } else {
-        sanitize_name(title)
-    };
+    let base_stem = sanitize_name(title);
     let lower_base = base_stem.to_lowercase();
     let suffix = if used_stems.insert(lower_base) {
         String::new()
@@ -2059,12 +2030,7 @@ fn build_clean_output_template(
         format!(" ({n})")
     };
 
-    let tmpl = if number_files {
-        format!("{:04} - %(title).110B{suffix}.%(ext)s", pos_1based)
-    } else {
-        format!("%(title).110B{suffix}.%(ext)s")
-    };
-    playlist_dl_dir.join(tmpl)
+    media_dir.join(format!("%(title).110B{suffix}.%(ext)s"))
 }
 
 /// Reads the first 64 KB of an audio file header to extract the embedded `watch?v=<id>` tag.
@@ -3039,9 +3005,8 @@ mod tests {
             name: "Sample Mix".to_string(),
             url: "https://example.com/playlist?list=PL_TEST_01".to_string(),
             md_file: "RenamedAway.md".to_string(),
-            downloads_dir: String::new(),
+            library_dir: String::new(),
             source_of_truth: config::SourceOfTruth::Both,
-            number_files: true,
         };
         let remote = RemotePlaylist {
             id: "PL_TEST_01".to_string(),
@@ -3101,8 +3066,7 @@ mod tests {
 
         let queue = build_download_queue(
             &doc,
-            Path::new("downloads"),
-            false,
+            Path::new("library/downloads"),
             &manifest,
             &tc,
             &HashSet::new(),
@@ -3113,8 +3077,7 @@ mod tests {
 
         let fresh_only: Vec<String> = build_download_queue(
             &doc,
-            Path::new("downloads"),
-            false,
+            Path::new("library/downloads"),
             &manifest,
             &tc,
             &HashSet::new(),
@@ -3127,8 +3090,7 @@ mod tests {
 
         let failed_only: Vec<String> = build_download_queue(
             &doc,
-            Path::new("downloads"),
-            false,
+            Path::new("library/downloads"),
             &manifest,
             &tc,
             &HashSet::new(),
@@ -3203,8 +3165,8 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
 
         let mut used = existing_playlist_stems(&dir);
-        let first = build_clean_output_template(&dir, "Intro", 1, false, &mut used);
-        let second = build_clean_output_template(&dir, "Intro", 2, false, &mut used);
+        let first = build_clean_output_template(&dir, "Intro", &mut used);
+        let second = build_clean_output_template(&dir, "Intro", &mut used);
         assert_eq!(first.file_name().unwrap().to_string_lossy(), "%(title).110B.%(ext)s");
         assert_eq!(second.file_name().unwrap().to_string_lossy(), "%(title).110B (2).%(ext)s");
 
@@ -3230,17 +3192,15 @@ mod tests {
             name: "Mix A".to_string(),
             url: "https://example.com/playlist?list=PL_A".to_string(),
             md_file: String::new(),
-            downloads_dir: String::new(),
+            library_dir: String::new(),
             source_of_truth: config::SourceOfTruth::Both,
-            number_files: false,
         };
         let pl_b = PlaylistConfig {
             name: "Mix B".to_string(),
             url: "https://example.com/playlist?list=PL_B".to_string(),
             md_file: String::new(),
-            downloads_dir: String::new(),
+            library_dir: String::new(),
             source_of_truth: config::SourceOfTruth::Both,
-            number_files: false,
         };
         cfg.playlists = vec![pl_a, pl_b];
         config::save(&dir, &cfg).unwrap();
@@ -3250,8 +3210,12 @@ mod tests {
         fs::write(&md_a, "# [Mix A](https://example.com/playlist?list=PL_A)\n* [S1](https://youtu.be/vid_only_a)\n* [S2](https://youtu.be/vid_shared)\n").unwrap();
         fs::write(&md_b, "# [Mix B](https://example.com/playlist?list=PL_B)\n* [S2](https://youtu.be/vid_shared)\n").unwrap();
 
-        fs::create_dir_all(dir.join("downloads").join("Mix A")).unwrap();
-        fs::write(dir.join("downloads").join("Mix A").join("S1.opus"), b"audio").unwrap();
+        let media_dir = dir.join("library").join("downloads");
+        fs::create_dir_all(&media_dir).unwrap();
+        fs::write(media_dir.join("S1.opus"), b"audio").unwrap();
+        fs::write(media_dir.join("S2.opus"), b"audio").unwrap();
+        fs::create_dir_all(dir.join("library").join("Mix A")).unwrap();
+        fs::write(dir.join("library").join("Mix A").join("Mix A.m3u8"), b"m3u8").unwrap();
         fs::create_dir_all(dir.join("cache").join("avatars")).unwrap();
         fs::create_dir_all(dir.join("cache").join("covers")).unwrap();
         fs::create_dir_all(dir.join("cache").join("thumbs")).unwrap();
@@ -3281,8 +3245,8 @@ mod tests {
         cache::save_track_cache(&dir, "Mix B", &tc_b).unwrap();
 
         let mut manifest = Manifest::default();
-        manifest.tracks.insert("vid_only_a".to_string(), "Mix A/S1.opus".to_string());
-        manifest.tracks.insert("vid_shared".to_string(), "Mix B/S2.opus".to_string());
+        manifest.tracks.insert("vid_only_a".to_string(), "S1.opus".to_string());
+        manifest.tracks.insert("vid_shared".to_string(), "S2.opus".to_string());
         manifest.failed.insert("vid_only_a".to_string(), "err".to_string());
         cache::save_manifest(&dir, &manifest).unwrap();
 
@@ -3291,7 +3255,9 @@ mod tests {
         assert_eq!(cfg.playlists[0].name, "Mix B");
         assert!(!md_a.exists());
         assert!(md_b.exists());
-        assert!(!dir.join("downloads").join("Mix A").exists());
+        assert!(!dir.join("library").join("Mix A").exists());
+        assert!(!media_dir.join("S1.opus").exists());
+        assert!(media_dir.join("S2.opus").exists());
         assert!(!cache::track_cache_path(&dir, "Mix A").exists());
         assert!(!dir.join("cache").join("covers").join("Mix A.jpg").exists());
         assert!(dir.join("cache").join("avatars").join("SharedCreator.jpg").exists());
@@ -3317,29 +3283,30 @@ mod tests {
         let managed_md = dir.join("playlists").join("Managed Mix.md");
         fs::write(&managed_md, "# [Managed Mix](https://example.com/playlist?list=PL_MAN)\n").unwrap();
 
-        let custom_dl = dir.join("custom_downloads");
-        fs::create_dir_all(&custom_dl).unwrap();
-        fs::write(custom_dl.join("keep.opus"), b"audio").unwrap();
-        let managed_dl = dir.join("downloads").join("Managed Mix");
-        fs::create_dir_all(&managed_dl).unwrap();
-        fs::write(managed_dl.join("song.opus"), b"audio").unwrap();
+        let custom_lib = dir.join("custom_library");
+        fs::create_dir_all(&custom_lib).unwrap();
+        fs::write(custom_lib.join("keep.m3u8"), b"m3u8").unwrap();
+        let managed_lib = dir.join("library").join("Managed Mix");
+        fs::create_dir_all(&managed_lib).unwrap();
+        fs::write(managed_lib.join("Managed Mix.m3u8"), b"m3u8").unwrap();
+        let media_dir = dir.join("library").join("downloads");
+        fs::create_dir_all(&media_dir).unwrap();
+        fs::write(media_dir.join("song.opus"), b"audio").unwrap();
 
         cfg.playlists = vec![
             PlaylistConfig {
                 name: "Managed Mix".to_string(),
                 url: "https://example.com/playlist?list=PL_MAN".to_string(),
                 md_file: String::new(),
-                downloads_dir: String::new(),
+                library_dir: String::new(),
                 source_of_truth: config::SourceOfTruth::Both,
-                number_files: false,
             },
             PlaylistConfig {
                 name: "Ext Mix".to_string(),
                 url: "https://example.com/playlist?list=PL_EXT".to_string(),
                 md_file: ext_md.to_string_lossy().to_string(),
-                downloads_dir: custom_dl.to_string_lossy().to_string(),
+                library_dir: custom_lib.to_string_lossy().to_string(),
                 source_of_truth: config::SourceOfTruth::Both,
-                number_files: false,
             },
         ];
         config::save(&dir, &cfg).unwrap();
@@ -3350,11 +3317,12 @@ mod tests {
         assert!(dir.join("playlists_v2").join("Managed Mix.md").is_file());
         assert!(ext_md.is_file());
 
-        let new_dl_dir = PathBuf::from("downloads_v2");
-        migrate_global_dir(&dir, &mut cfg, MigrateKind::Downloads, new_dl_dir, true).unwrap();
-        assert!(!managed_dl.exists());
-        assert!(dir.join("downloads_v2").join("Managed Mix").join("song.opus").is_file());
-        assert!(custom_dl.join("keep.opus").is_file());
+        let new_lib_dir = PathBuf::from("library_v2");
+        migrate_global_dir(&dir, &mut cfg, MigrateKind::Downloads, new_lib_dir, true).unwrap();
+        assert!(!managed_lib.exists());
+        assert!(dir.join("library_v2").join("Managed Mix").join("Managed Mix.m3u8").is_file());
+        assert!(dir.join("library_v2").join("downloads").join("song.opus").is_file());
+        assert!(custom_lib.join("keep.m3u8").is_file());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3364,10 +3332,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ypm_migrate_pl_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let mut cfg = config::load_or_create(&dir).expect("create temp cfg");
-        let default_dl = dir.join("downloads").join("Sample Mix");
-        fs::create_dir_all(default_dl.join("sections")).unwrap();
-        fs::write(default_dl.join("track_a.opus"), b"a").unwrap();
-        fs::write(default_dl.join("sections").join("All.m3u8"), b"m3u8").unwrap();
+        let default_lib = dir.join("library").join("Sample Mix");
+        fs::create_dir_all(&default_lib).unwrap();
+        fs::write(default_lib.join("All.m3u8"), b"m3u8").unwrap();
 
         let parent_dir = dir.join("picked_parent");
         fs::create_dir_all(&parent_dir).unwrap();
@@ -3378,9 +3345,8 @@ mod tests {
             name: "Sample Mix".to_string(),
             url: "https://example.com/playlist?list=PL_SAMPLE".to_string(),
             md_file: String::new(),
-            downloads_dir: String::new(),
+            library_dir: String::new(),
             source_of_truth: config::SourceOfTruth::Both,
-            number_files: false,
         }];
         config::save(&dir, &cfg).unwrap();
 
@@ -3393,14 +3359,13 @@ mod tests {
             true,
         )
         .unwrap();
-        assert!(msg.starts_with("Updated downloads folder for 'Sample Mix'"));
+        assert!(msg.starts_with("Updated library folder for 'Sample Mix'"));
         assert!(!msg.contains("global"));
-        assert!(!default_dl.exists());
-        assert!(nested_target.join("track_a.opus").is_file());
-        assert!(nested_target.join("sections").join("All.m3u8").is_file());
+        assert!(!default_lib.exists());
+        assert!(nested_target.join("All.m3u8").is_file());
         assert!(parent_dir.join("notes.md").is_file());
 
-        // Resetting moves the whole playlist folder back into the global downloads directory.
+        // Resetting moves the whole playlist folder back into the global library directory.
         let reset_msg = migrate_global_dir(
             &dir,
             &mut cfg,
@@ -3409,11 +3374,10 @@ mod tests {
             true,
         )
         .unwrap();
-        assert!(reset_msg.starts_with("Reset downloads folder for 'Sample Mix'"));
+        assert!(reset_msg.starts_with("Reset library folder for 'Sample Mix'"));
         assert!(!reset_msg.contains("global"));
         assert!(!nested_target.exists());
-        assert!(default_dl.join("track_a.opus").is_file());
-        assert!(default_dl.join("sections").join("All.m3u8").is_file());
+        assert!(default_lib.join("All.m3u8").is_file());
         assert!(parent_dir.join("notes.md").is_file());
 
         // Existing folder with the same playlist name cancels the move and leaves config untouched.
@@ -3428,8 +3392,8 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("already exists"));
         assert!(err.contains("cancelled"));
-        assert!(cfg.playlists[0].downloads_dir.is_empty());
-        assert!(default_dl.join("track_a.opus").is_file());
+        assert!(cfg.playlists[0].library_dir.is_empty());
+        assert!(default_lib.join("All.m3u8").is_file());
 
         let _ = fs::remove_dir_all(&dir);
     }

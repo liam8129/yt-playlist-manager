@@ -291,7 +291,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         .spacing(8),
     );
 
-    let dl_cur = crate::config::resolve_path(&state.home, &state.cfg.downloads_dir)
+    let dl_cur = crate::config::resolve_path(&state.home, &state.cfg.library_dir)
         .display()
         .to_string();
     let pl_cur = crate::config::resolve_path(&state.home, &state.cfg.playlists_dir)
@@ -303,7 +303,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
     let pl_dirty = state.migrate_paths_modal.is_none()
         && !s.playlists_dir.trim().is_empty()
         && s.playlists_dir.trim() != pl_cur;
-    let dl_custom = state.cfg.downloads_dir != std::path::Path::new("downloads");
+    let dl_custom = state.cfg.library_dir != std::path::Path::new("library");
     let pl_custom = state.cfg.playlists_dir != std::path::Path::new("playlists");
 
     let paths_card = settings_section_card(
@@ -312,7 +312,7 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
         column![
             setting_dir_row(
                 p,
-                "Downloads folder",
+                "Library folder",
                 super::copy::DOWNLOADS_DIR_DESC,
                 &s.downloads_dir,
                 &state.icons.folder,
@@ -1985,13 +1985,13 @@ pub(super) fn view_playlist_settings_panel<'a>(
     let source_of_truth = cfg_pl
         .map(|c| c.source_of_truth)
         .unwrap_or(crate::config::SourceOfTruth::Remote);
-    let has_custom_dl = cfg_pl.is_some_and(|c| !c.downloads_dir.trim().is_empty());
+    let has_custom_dl = cfg_pl.is_some_and(|c| !c.library_dir.trim().is_empty());
     let has_custom_md = cfg_pl.is_some_and(|c| !c.md_file.trim().is_empty());
     let md_display = pl.md_path.display().to_string();
     let dl_display = cfg_pl
-        .map(|c| crate::config::resolve_playlist_downloads_dir(&state.home, &state.cfg, c))
+        .map(|c| crate::config::resolve_playlist_library_dir(&state.home, &state.cfg, c))
         .unwrap_or_else(|| {
-            crate::config::resolve_path(&state.home, &state.cfg.downloads_dir)
+            crate::config::resolve_path(&state.home, &state.cfg.library_dir)
                 .join(crate::config::sanitize_name(&pl.name))
         })
         .display()
@@ -2071,7 +2071,7 @@ pub(super) fn view_playlist_settings_panel<'a>(
         "Files",
         column![
             path_card(
-                "Downloads folder",
+                "Playlist .m3u8 folder",
                 super::copy::PL_DOWNLOADS_DIR_DESC,
                 dl_display,
                 Message::PickPlaylistDownloadsDir,

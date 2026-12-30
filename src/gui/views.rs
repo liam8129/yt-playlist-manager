@@ -940,7 +940,8 @@ fn view_delete_playlist_modal<'a>(
         items = items.push(bullet(format!("Markdown file: {}", modal.md_path)));
     }
     items = items
-        .push(bullet(format!("Downloads & .m3u8 files: {}", modal.downloads_dir)))
+        .push(bullet(format!("Playlist .m3u8 folder: {}", modal.downloads_dir)))
+        .push(bullet("Unshared downloaded media files in library/downloads".to_string()))
         .push(bullet(
             "Track metadata cache, cover art, and unshared thumbnails".to_string(),
         ))

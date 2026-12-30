@@ -45,8 +45,8 @@ pub fn format_report(home: &Path, cfg: &Config) -> Vec<String> {
             config::resolve_path(home, &cfg.playlists_dir).display()
         ),
         format!(
-            "Downloads dir  : {}",
-            config::resolve_path(home, &cfg.downloads_dir).display()
+            "Library dir    : {}",
+            config::resolve_path(home, &cfg.library_dir).display()
         ),
         format_cli_line("yt-dlp", report.ytdlp.as_deref(), "--version"),
         format_cli_line("ffmpeg", report.ffmpeg.as_deref(), "-version"),

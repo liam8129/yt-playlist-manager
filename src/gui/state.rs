@@ -820,7 +820,7 @@ impl SettingsForm {
 
         Self {
             sync_interval: cfg.sync_interval_minutes.to_string(),
-            downloads_dir: config::resolve_path(home, &cfg.downloads_dir)
+            downloads_dir: config::resolve_path(home, &cfg.library_dir)
                 .display()
                 .to_string(),
             playlists_dir: config::resolve_path(home, &cfg.playlists_dir)

@@ -378,7 +378,7 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
         Message::EditPlaylistDownloadsDir(val) => {
             let pl_idx = state.active_pl;
             if let Some(cfg_pl) = state.cfg.playlists.get_mut(pl_idx) {
-                cfg_pl.downloads_dir = val.trim().trim_matches('"').to_string();
+                cfg_pl.library_dir = val.trim().trim_matches('"').to_string();
             } else {
                 return Task::none();
             }
@@ -459,28 +459,31 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             let Some(pl) = state.playlists.get(state.active_pl) else {
                 return Task::none();
             };
-            let downloads_root = config::resolve_path(&state.home, &state.cfg.downloads_dir);
-            let playlist_dl_dir = state
+            let media_dir = config::resolve_media_downloads_dir(&state.home, &state.cfg);
+            let playlist_lib_dir = state
                 .cfg
                 .playlists
                 .get(state.active_pl)
-                .map(|cfg_pl| config::resolve_playlist_downloads_dir(&state.home, &state.cfg, cfg_pl))
-                .unwrap_or_else(|| downloads_root.join(config::sanitize_name(&pl.name)));
+                .map(|cfg_pl| config::resolve_playlist_library_dir(&state.home, &state.cfg, cfg_pl))
+                .unwrap_or_else(|| {
+                    config::resolve_path(&state.home, &state.cfg.library_dir)
+                        .join(config::sanitize_name(&pl.name))
+                });
             let m3u8_path =
-                markdown::section_m3u8_path(&playlist_dl_dir, &pl.doc.title, &sec_name);
+                markdown::section_m3u8_path(&playlist_lib_dir, &pl.doc.title, &sec_name);
             if !m3u8_path.is_file() {
                 let manifest = cache::load_manifest(&state.home);
                 let mut dl_map = HashMap::new();
                 for t in pl.doc.all_tracks() {
                     if let Some(rel) = manifest.tracks.get(&t.id) {
-                        let full = downloads_root.join(rel);
+                        let full = media_dir.join(rel);
                         if full.is_file() {
                             dl_map.insert(t.id.clone(), full);
                         }
                     }
                 }
                 if !dl_map.is_empty() {
-                    let _ = markdown::write_m3u8_files(&pl.doc, &playlist_dl_dir, &dl_map);
+                    let _ = markdown::write_m3u8_files(&pl.doc, &playlist_lib_dir, &dl_map);
                 }
             }
             if m3u8_path.is_file() {
@@ -488,8 +491,8 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                 let shown = m3u8_path.display().to_string();
                 push_log(state, format!("Opened section .m3u8: {shown}"))
             } else {
-                let _ = fs::create_dir_all(&playlist_dl_dir);
-                tools::reveal_in_explorer(&playlist_dl_dir);
+                let _ = fs::create_dir_all(&playlist_lib_dir);
+                tools::reveal_in_explorer(&playlist_lib_dir);
                 push_log(
                     state,
                     format!("Opened playlist folder (.m3u8 not created yet for '{sec_name}')"),
@@ -745,9 +748,9 @@ fn request_playlist_downloads_change(
     let Some(cfg_pl) = state.cfg.playlists.get(pl_idx) else {
         return Task::none();
     };
-    let old_abs = config::resolve_playlist_downloads_dir(&state.home, &state.cfg, cfg_pl);
+    let old_abs = config::resolve_playlist_library_dir(&state.home, &state.cfg, cfg_pl);
     let new_abs = if new_dir_raw.as_os_str().is_empty() {
-        config::resolve_path(&state.home, &state.cfg.downloads_dir)
+        config::resolve_path(&state.home, &state.cfg.library_dir)
             .join(config::sanitize_name(&cfg_pl.name))
     } else {
         config::resolve_path(&state.home, &new_dir_raw)

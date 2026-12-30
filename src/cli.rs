@@ -249,11 +249,11 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         "open" => {
             let target = match pos.first().map(|s| s.to_ascii_lowercase()).as_deref() {
                 None => None,
-                Some("downloads") => Some("downloads".to_string()),
+                Some("library") => Some("library".to_string()),
                 Some("playlists") => Some("playlists".to_string()),
                 Some(other) => {
                     return Err(format!(
-                        "Unknown open target '{other}'. Use `ypm open`, `ypm open downloads`, or `ypm open playlists`."
+                        "Unknown open target '{other}'. Use `ypm open`, `ypm open library`, or `ypm open playlists`."
                     ));
                 }
             };
@@ -318,14 +318,14 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         "migrate" => {
             let Some(&what) = pos.first() else {
                 return Err(
-                    "Usage: ypm migrate <downloads|playlists|playlist <name>> <path|reset>"
+                    "Usage: ypm migrate <library|playlists|playlist <name>> <path|reset>"
                         .to_string(),
                 );
             };
             match what.to_ascii_lowercase().as_str() {
-                "downloads" | "download" => {
+                "library" => {
                     let Some(&path) = pos.get(1) else {
-                        return Err("Usage: ypm migrate downloads <path>".to_string());
+                        return Err("Usage: ypm migrate library <path>".to_string());
                     };
                     Ok(Command::Migrate {
                         target: MigrateTarget::Downloads,
@@ -353,7 +353,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
                     })
                 }
                 other => Err(format!(
-                    "Unknown migrate target '{other}'. Use: downloads, playlists, or playlist <name>."
+                    "Unknown migrate target '{other}'. Use: library, playlists, or playlist <name>."
                 )),
             }
         }
@@ -459,7 +459,7 @@ pub fn format_help(topic: Option<&str>, color: bool) -> String {
             "migrate" => {
                 let _ = writeln!(out, "Safely move global or per-playlist folders and update config.toml\n");
                 let _ = writeln!(out, "{}", style_hdr("Usage:", color));
-                let _ = writeln!(out, "  {}", style_cmd("ypm migrate downloads <path>", color));
+                let _ = writeln!(out, "  {}", style_cmd("ypm migrate library <path>", color));
                 let _ = writeln!(out, "  {}", style_cmd("ypm migrate playlists <path>", color));
                 let _ = writeln!(out, "  {}", style_cmd("ypm migrate playlist <name> <path|reset>", color));
                 let _ = writeln!(
@@ -502,8 +502,8 @@ pub fn format_help(topic: Option<&str>, color: bool) -> String {
                 );
             }
             "open" => {
-                let _ = writeln!(out, "Open the data folder (or downloads/playlists) in the file explorer\n");
-                let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("ypm open [downloads|playlists]", color));
+                let _ = writeln!(out, "Open the data folder (or library/playlists) in the file explorer\n");
+                let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("ypm open [library|playlists]", color));
             }
             "daemon" => {
                 let _ = writeln!(out, "Start the background sync daemon (survives closing the terminal)\n");
@@ -592,7 +592,7 @@ pub fn format_help(topic: Option<&str>, color: bool) -> String {
             ("delete", "Delete a playlist and its local data"),
             ("migrate", "Move global or playlist folders safely"),
             ("list", "List configured playlists and modes"),
-            ("open", "Open data, downloads, or playlists folder"),
+            ("open", "Open data, library, or playlists folder"),
             ("daemon", "Start the background sync daemon"),
             ("pause", "Pause background syncing"),
             ("resume", "Resume background syncing"),
@@ -750,7 +750,7 @@ mod tests {
             }
         );
         assert_eq!(
-            parse_args(&vec_args(&["ypm", "migrate", "downloads", "D:/Music"])).unwrap(),
+            parse_args(&vec_args(&["ypm", "migrate", "library", "D:/Music"])).unwrap(),
             Command::Migrate {
                 target: MigrateTarget::Downloads,
                 path: "D:/Music".to_string(),
@@ -781,7 +781,7 @@ mod tests {
 
     #[test]
     fn parses_console_lines_and_dev_commands() {
-        assert_eq!(parse_line("open downloads").unwrap(), Command::Open { target: Some("downloads".to_string()) });
+        assert_eq!(parse_line("open library").unwrap(), Command::Open { target: Some("library".to_string()) });
         assert_eq!(parse_line("clear").unwrap(), Command::Clear);
         assert_eq!(parse_line("reload").unwrap(), Command::Reload);
         assert_eq!(parse_line("quit").unwrap(), Command::Exit);
@@ -808,7 +808,7 @@ mod tests {
         assert!(parse_args(&vec_args(&["ypm", "connect"])).is_err());
         assert!(parse_args(&vec_args(&["ypm", "push"])).is_err());
         assert!(parse_args(&vec_args(&["ypm", "delete"])).is_err());
-        assert!(parse_args(&vec_args(&["ypm", "migrate", "downloads"])).is_err());
+        assert!(parse_args(&vec_args(&["ypm", "migrate", "library"])).is_err());
         assert!(parse_args(&vec_args(&["ypm", "migrate", "playlist", "Sample List"])).is_err());
         assert!(parse_args(&vec_args(&["ypm", "migrate", "other", "D:/Music"])).is_err());
         assert!(parse_args(&vec_args(&["ypm", "update"])).is_err());
