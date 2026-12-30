@@ -415,11 +415,16 @@ fn resolve_dump_target(cfg: &config::Config, target: &str) -> Result<(String, St
 
 pub fn dev_help_lines() -> Vec<String> {
     vec![
-        "/dev refresh-images [playlist]    - refresh covers, avatars, and track thumbnails".to_string(),
-        "/dev dump-ytdlp <playlist|url>    - save raw yt-dlp playlist JSON to cache/logs".to_string(),
-        "/dev dump-innertube <playlist|url> - save raw InnerTube playlist JSON to cache/logs".to_string(),
-        "/dev sandbox [reset]              - toggle test user (GUI only)".to_string(),
-        "/dev innertube                    - toggle fake Push failure (GUI only)".to_string(),
+        "/dev                              - toggle dev mode".to_string(),
+        "refresh-images [playlist]         - refresh covers, avatars, and track thumbnails".to_string(),
+        "dump-ytdlp <playlist|url>         - save raw yt-dlp playlist JSON to cache/logs".to_string(),
+        "dump-innertube <playlist|url>     - save raw InnerTube playlist JSON to cache/logs".to_string(),
+        "sandbox                           - toggle default sandbox / exit current (GUI only)".to_string(),
+        "sandbox list                      - list sandbox profiles (GUI only)".to_string(),
+        "sandbox create <name> [deps]      - create & enter profile (deps = use system tools)".to_string(),
+        "sandbox <name> [deps]             - switch to existing profile (deps = use system tools)".to_string(),
+        "sandbox delete <name|--all>       - delete a profile or all profiles (GUI only)".to_string(),
+        "innertube                         - toggle fake Push failure (GUI only)".to_string(),
     ]
 }
 

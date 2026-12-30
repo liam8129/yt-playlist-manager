@@ -561,7 +561,7 @@ fn draw_line_selection<Renderer: text::Renderer<Font = Font>>(
                         height: line_h,
                     },
                     border: iced::Border {
-                        radius: iced::border::Radius::from(2.0),
+                        radius: iced::border::Radius::from(0.0),
                         ..Default::default()
                     },
                     ..Default::default()

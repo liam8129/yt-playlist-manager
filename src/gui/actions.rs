@@ -543,7 +543,7 @@ pub(super) fn refresh_tool_state(state: &mut AppState) {
 }
 
 pub(super) fn refresh_tool_state_with(state: &mut AppState, allow_auto_promote: bool) {
-    state.tool_report = if state.dev_sandbox {
+    state.tool_report = if state.dev_sandbox && state.dev_sandbox_hide_tools {
         let tools_dir = state.home.join("tools");
         let pick = |names: &[&str]| {
             names

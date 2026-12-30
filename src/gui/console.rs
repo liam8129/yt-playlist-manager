@@ -346,7 +346,34 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
         return Task::none();
     }
     let echo = push_log(state, format!("> {trimmed}"));
-    let parsed = match cli::parse_line(trimmed) {
+    if trimmed.eq_ignore_ascii_case("/dev") {
+        state.dev_mode = !state.dev_mode;
+        if state.dev_mode {
+            return Task::batch([
+                echo,
+                push_highlight(state, "Dev mode enabled (type /dev --help for commands, or /dev to exit)."),
+            ]);
+        }
+        return Task::batch([echo, push_log(state, "Dev mode disabled.")]);
+    }
+    let effective = if state.dev_mode {
+        let first = trimmed
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(
+            first.as_str(),
+            "sandbox" | "innertube" | "dump-ytdlp" | "dump-innertube" | "refresh-images"
+        ) {
+            format!("/dev {trimmed}")
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        trimmed.to_string()
+    };
+    let parsed = match cli::parse_line(&effective) {
         Ok(cmd) => cmd,
         Err(err) => return Task::batch([echo, push_err(state, err)]),
     };
@@ -553,8 +580,25 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
     Task::batch([echo, res_task])
 }
 
-fn sandbox_home(real_home: &Path) -> PathBuf {
+fn sandboxes_root(real_home: &Path) -> PathBuf {
     real_home.with_file_name(".ypm-dev-sandbox")
+}
+
+fn sandbox_profile_home(real_home: &Path, name: &str) -> PathBuf {
+    sandboxes_root(real_home).join(config::sanitize_name(name))
+}
+
+fn list_sandbox_profiles(real_home: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(sandboxes_root(real_home)) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir() && e.path().join("config.toml").is_file())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    names
 }
 
 fn reload_config_and_state(state: &mut AppState) -> Task<Message> {
@@ -611,9 +655,15 @@ fn reload_config_and_state(state: &mut AppState) -> Task<Message> {
     Task::batch([thumb_task, msg])
 }
 
-fn switch_profile(state: &mut AppState, target_home: PathBuf, is_sandbox: bool) -> Task<Message> {
+fn switch_profile(
+    state: &mut AppState,
+    target_home: PathBuf,
+    is_sandbox: bool,
+    hide_tools: bool,
+) -> Task<Message> {
     state.home = target_home;
     state.dev_sandbox = is_sandbox;
+    state.dev_sandbox_hide_tools = is_sandbox && hide_tools;
     state.cfg = config::load_or_create(&state.home).unwrap_or_default();
     state.gui_cfg = persist::load_gui_config(&state.home);
     state.settings = SettingsForm::from_config(&state.home, &state.cfg, &state.gui_cfg);
@@ -634,42 +684,146 @@ fn switch_profile(state: &mut AppState, target_home: PathBuf, is_sandbox: bool) 
     push_highlight(
         state,
         if is_sandbox {
-            format!("Switched to dev sandbox ({}) - system PATH tools hidden", state.home.display())
+            let deps_note = if hide_tools {
+                "system PATH tools hidden"
+            } else {
+                "using system tools"
+            };
+            format!("Switched to dev sandbox ({}) - {deps_note}", state.home.display())
         } else {
             format!("Switched back to real user ({})", state.home.display())
         },
     )
 }
 
+fn parse_sandbox_name_and_deps(raw: &str) -> (String, bool) {
+    let mut use_system_deps = false;
+    let mut parts = Vec::new();
+    for tok in raw.split_whitespace() {
+        if tok.eq_ignore_ascii_case("deps") {
+            use_system_deps = true;
+        } else {
+            parts.push(tok);
+        }
+    }
+    (parts.join(" "), use_system_deps)
+}
+
 fn run_dev_command(state: &mut AppState, sub: Option<&str>, param: Option<&str>) -> Task<Message> {
-    let sb = sandbox_home(&state.real_home);
     match sub {
         Some("sandbox") => {
-            if param.is_some_and(|p| p.eq_ignore_ascii_case("reset")) {
-                if state.busy || state.updating_ytdlp || state.push_executing {
-                    return push_err(state, "Wait for active tasks to finish before resetting sandbox.");
+            let arg = param.map(str::trim).unwrap_or("");
+            if arg.eq_ignore_ascii_case("list") {
+                let profiles = list_sandbox_profiles(&state.real_home);
+                if profiles.is_empty() {
+                    return push_log(state, "No sandbox profiles yet. Run `sandbox create <name> [deps]`.");
                 }
-                let back = if state.dev_sandbox {
-                    switch_profile(state, state.real_home.clone(), false)
+                let active_dir = state.dev_sandbox.then(|| state.home.clone());
+                let lines: Vec<String> = profiles
+                    .into_iter()
+                    .map(|name| {
+                        let path = sandbox_profile_home(&state.real_home, &name);
+                        let mark = if active_dir.as_deref() == Some(path.as_path()) {
+                            "* "
+                        } else {
+                            "  "
+                        };
+                        format!("{mark}{name}")
+                    })
+                    .collect();
+                let mut tasks = vec![push_log(state, "Sandbox profiles:")];
+                for line in lines {
+                    tasks.push(push_log(state, line));
+                }
+                return Task::batch(tasks);
+            }
+
+            let (first, rest) = arg
+                .split_once(char::is_whitespace)
+                .map(|(a, b)| (a, b.trim()))
+                .unwrap_or((arg, ""));
+
+            if first.eq_ignore_ascii_case("delete") || first.eq_ignore_ascii_case("rm") {
+                if state.busy || state.updating_ytdlp || state.push_executing {
+                    return push_err(state, "Wait for active tasks to finish before deleting sandboxes.");
+                }
+                if rest.is_empty() {
+                    return push_err(state, "Usage: sandbox delete <name|--all>");
+                }
+                if rest.eq_ignore_ascii_case("--all") {
+                    let root = sandboxes_root(&state.real_home);
+                    let back = if state.dev_sandbox {
+                        switch_profile(state, state.real_home.clone(), false, false)
+                    } else {
+                        Task::none()
+                    };
+                    let msg = match fs::remove_dir_all(&root) {
+                        Ok(()) => push_highlight(state, format!("Deleted all sandbox profiles ({})", root.display())),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            push_log(state, "No sandbox profiles exist.")
+                        }
+                        Err(e) => push_err(state, format!("Failed deleting sandboxes: {e}")),
+                    };
+                    return Task::batch([back, msg]);
+                }
+                let safe = config::sanitize_name(rest);
+                let target_dir = sandbox_profile_home(&state.real_home, &safe);
+                let back = if state.dev_sandbox && state.home == target_dir {
+                    switch_profile(state, state.real_home.clone(), false, false)
                 } else {
                     Task::none()
                 };
-                let msg = match fs::remove_dir_all(&sb) {
-                    Ok(()) => push_highlight(state, format!("Deleted dev sandbox ({})", sb.display())),
+                let msg = match fs::remove_dir_all(&target_dir) {
+                    Ok(()) => push_highlight(state, format!("Deleted sandbox profile '{safe}' ({})", target_dir.display())),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        push_log(state, "Dev sandbox does not exist.")
+                        push_log(state, format!("Sandbox profile '{safe}' does not exist."))
                     }
-                    Err(e) => push_err(state, format!("Failed deleting sandbox: {e}")),
+                    Err(e) => push_err(state, format!("Failed deleting sandbox '{safe}': {e}")),
                 };
                 return Task::batch([back, msg]);
             }
+
             if state.busy || state.updating_ytdlp || state.push_executing {
                 return push_err(state, "Wait for active tasks to finish before switching profile.");
             }
-            if state.dev_sandbox {
-                switch_profile(state, state.real_home.clone(), false)
+
+            if first.eq_ignore_ascii_case("create") {
+                let (name, use_system_deps) = parse_sandbox_name_and_deps(rest);
+                if name.is_empty() {
+                    return push_err(state, "Usage: sandbox create <name> [deps]");
+                }
+                let dir = sandbox_profile_home(&state.real_home, &name);
+                return switch_profile(state, dir, true, !use_system_deps);
+            }
+
+            let (profile_name, use_system_deps) = parse_sandbox_name_and_deps(arg);
+            let hide_tools = !use_system_deps;
+            if profile_name.is_empty() {
+                if state.dev_sandbox && !use_system_deps {
+                    switch_profile(state, state.real_home.clone(), false, false)
+                } else if state.dev_sandbox && use_system_deps {
+                    let dir = state.home.clone();
+                    switch_profile(state, dir, true, false)
+                } else {
+                    let dir = sandbox_profile_home(&state.real_home, "default");
+                    switch_profile(state, dir, true, hide_tools)
+                }
             } else {
-                switch_profile(state, sb, true)
+                let dir = sandbox_profile_home(&state.real_home, &profile_name);
+                if !dir.join("config.toml").is_file() {
+                    return push_err(
+                        state,
+                        format!("Sandbox profile '{profile_name}' not found. Run `sandbox create {profile_name} [deps]`."),
+                    );
+                }
+                if state.dev_sandbox
+                    && state.home == dir
+                    && state.dev_sandbox_hide_tools == hide_tools
+                {
+                    switch_profile(state, state.real_home.clone(), false, false)
+                } else {
+                    switch_profile(state, dir, true, hide_tools)
+                }
             }
         }
         Some("innertube") => {

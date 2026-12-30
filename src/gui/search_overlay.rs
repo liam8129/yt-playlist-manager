@@ -167,7 +167,7 @@ where
                 Quad {
                     bounds: rect,
                     border: Border {
-                        radius: iced::border::Radius::from(2.0),
+                        radius: iced::border::Radius::from(0.0),
                         ..Default::default()
                     },
                     ..Default::default()

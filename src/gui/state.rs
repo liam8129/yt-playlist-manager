@@ -394,7 +394,9 @@ impl Icons {
 pub struct AppState {
     pub home: PathBuf,
     pub real_home: PathBuf,
+    pub dev_mode: bool,
     pub dev_sandbox: bool,
+    pub dev_sandbox_hide_tools: bool,
     pub dev_break_innertube: bool,
     pub cfg: Config,
     pub gui_cfg: persist::GuiConfig,

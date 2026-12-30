@@ -580,7 +580,7 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             let scroll = push_highlight(state, initial);
             let home = state.home.clone();
             let cfg = state.cfg.clone();
-            let force_local = state.dev_sandbox;
+            let force_local = state.dev_sandbox && state.dev_sandbox_hide_tools;
             let work = bg_task(
                 move || tools::install_required_tools(&home, &cfg, Some(&tx), force_local),
                 Message::InstallDepsFinished,
@@ -657,7 +657,7 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             state.deps_status = Some("Downloading Deno...".to_string());
             let scroll = push_highlight(state, "Downloading Deno...");
             let home = state.home.clone();
-            let force_local = state.dev_sandbox;
+            let force_local = state.dev_sandbox && state.dev_sandbox_hide_tools;
             let work = bg_task(
                 move || tools::install_js_runtime(&home, None, force_local),
                 Message::InstallJsRuntimeFinished,

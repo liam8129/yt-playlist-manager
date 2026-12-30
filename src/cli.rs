@@ -259,8 +259,12 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
             Ok(Command::Open { target })
         }
         "/dev" => Ok(Command::Dev {
-            sub: pos.first().map(|s| s.to_ascii_lowercase()),
-            param: pos.get(1).map(|s| (*s).to_string()),
+            sub: rest.first().map(|s| s.to_ascii_lowercase()),
+            param: if rest.len() > 1 {
+                Some(rest[1..].join(" "))
+            } else {
+                None
+            },
         }),
         "console" => Ok(Command::Console {
             log_path: flag_value(rest, "--log").map(str::to_string),
