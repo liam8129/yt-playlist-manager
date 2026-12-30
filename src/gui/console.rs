@@ -222,6 +222,9 @@ pub(super) fn drain_daemon_log(state: &mut AppState) -> Task<Message> {
         } else if line.contains("Downloaded:") {
             should_reload = true;
             style::LogKind::Success
+        } else if line.contains("Deleted:") {
+            should_reload = true;
+            style::LogKind::Error
         } else if line.contains("Downloading:") {
             should_reload = true;
             style::LogKind::Info

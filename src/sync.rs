@@ -504,6 +504,60 @@ pub fn is_external_md(home: &Path, cfg: &Config, md_path: &Path) -> bool {
     abs_md.parent() != Some(abs_root.as_path())
 }
 
+/// Removes audio, thumbnails, and manifest entries for `doomed_ids` not referenced by other playlists.
+/// Returns the IDs whose downloaded audio files were deleted.
+fn remove_unshared_media(
+    home: &Path,
+    cfg: &Config,
+    doomed_ids: &HashSet<String>,
+    exclude_playlist: Option<&str>,
+) -> Vec<String> {
+    if doomed_ids.is_empty() {
+        return Vec::new();
+    }
+    let mut still_used_ids = HashSet::new();
+    for other in &cfg.playlists {
+        if exclude_playlist == Some(other.name.as_str()) {
+            continue;
+        }
+        let other_tc = cache::load_track_cache(home, &other.name);
+        for t in &other_tc.tracks {
+            still_used_ids.insert(t.id.clone());
+        }
+        let other_md = config::resolve_playlist_md_path(home, cfg, other);
+        if let Ok(raw) = fs::read_to_string(&other_md) {
+            let doc = markdown::parse(&raw, &other.name, &other.url);
+            for t in doc.all_tracks() {
+                still_used_ids.insert(t.id.clone());
+            }
+        }
+    }
+
+    let media_dir = config::resolve_media_downloads_dir(home, cfg);
+    let thumbs_dir = home.join("cache").join("thumbs");
+    let mut manifest = cache::load_manifest(home);
+    let mut manifest_changed = false;
+    let mut deleted_ids = Vec::new();
+    for id in doomed_ids {
+        if !still_used_ids.contains(id) {
+            if let Some(rel) = manifest.tracks.remove(id) {
+                if fs::remove_file(media_dir.join(rel)).is_ok() {
+                    deleted_ids.push(id.clone());
+                }
+                manifest_changed = true;
+            }
+            if manifest.failed.remove(id).is_some() {
+                manifest_changed = true;
+            }
+            let _ = fs::remove_file(thumbs_dir.join(format!("{}.jpg", sanitize_name(id))));
+        }
+    }
+    if manifest_changed {
+        let _ = cache::save_manifest(home, &manifest);
+    }
+    deleted_ids
+}
+
 /// Removes a playlist from `config.toml` and deletes its downloads, cached metadata, artwork, unshared thumbnails, and optional `.md` file.
 pub fn delete_playlist_data(
     home: &Path,
@@ -518,8 +572,7 @@ pub fn delete_playlist_data(
     let md_path = config::resolve_playlist_md_path(home, cfg, &pl);
     let tc = cache::load_track_cache(home, &pl.name);
 
-    // Collect track IDs and cached image paths still referenced by remaining playlists.
-    let mut still_used_ids = HashSet::new();
+    // Collect cached image paths still referenced by remaining playlists.
     let mut still_used_avatars = HashSet::new();
     let mut still_used_covers = HashSet::new();
     for other in &cfg.playlists {
@@ -529,16 +582,6 @@ pub fn delete_playlist_data(
         }
         if !other_tc.cover_file.trim().is_empty() {
             still_used_covers.insert(other_tc.cover_file.clone());
-        }
-        for t in &other_tc.tracks {
-            still_used_ids.insert(t.id.clone());
-        }
-        let other_md = config::resolve_playlist_md_path(home, cfg, other);
-        if let Ok(raw) = fs::read_to_string(&other_md) {
-            let doc = markdown::parse(&raw, &other.name, &other.url);
-            for t in doc.all_tracks() {
-                still_used_ids.insert(t.id.clone());
-            }
         }
     }
 
@@ -550,7 +593,6 @@ pub fn delete_playlist_data(
         }
     }
 
-    let media_dir = config::resolve_media_downloads_dir(home, cfg);
     let pl_lib_dir = config::resolve_playlist_library_dir(home, cfg, &pl);
     let dir_shared = cfg
         .playlists
@@ -568,24 +610,7 @@ pub fn delete_playlist_data(
     if !tc.avatar_file.trim().is_empty() && !still_used_avatars.contains(&tc.avatar_file) {
         let _ = fs::remove_file(cache_dir.join(&tc.avatar_file));
     }
-    let thumbs_dir = cache_dir.join("thumbs");
-    let mut manifest = cache::load_manifest(home);
-    for id in &doomed_ids {
-        if !still_used_ids.contains(id) {
-            if let Some(rel) = manifest.tracks.get(id) {
-                let _ = fs::remove_file(media_dir.join(rel));
-            }
-            let _ = fs::remove_file(thumbs_dir.join(format!("{}.jpg", sanitize_name(id))));
-        }
-    }
-
-    manifest.tracks.retain(|id, _| {
-        still_used_ids.contains(id) || !doomed_ids.contains(id)
-    });
-    manifest.failed.retain(|id, _| {
-        still_used_ids.contains(id) || !doomed_ids.contains(id)
-    });
-    let _ = cache::save_manifest(home, &manifest);
+    remove_unshared_media(home, cfg, &doomed_ids, None);
 
     let external = is_external_md(home, cfg, &md_path);
     let md_existed = md_path.is_file();
@@ -1056,7 +1081,15 @@ fn prepare_remote_sync(
         .collect();
     let is_remote_only = pl.source_of_truth == config::SourceOfTruth::Remote;
     let prev_base = (!is_remote_only && !prev_remote_set.is_empty()).then_some(&prev_remote_set);
+    let before_titles: HashMap<String, String> = doc
+        .all_tracks()
+        .into_iter()
+        .map(|t| (t.id.clone(), t.title.clone()))
+        .collect();
+    let before_ids: HashSet<String> = before_titles.keys().cloned().collect();
     let mut diff = markdown::apply_remote_sync(&mut doc, &remote.tracks, prev_base, cfg.archive_mode);
+    let after_ids: HashSet<String> = doc.all_tracks().into_iter().map(|t| t.id.clone()).collect();
+    let removed_ids: HashSet<String> = before_ids.difference(&after_ids).cloned().collect();
     if is_remote_only && pl.follow_remote_order {
         if !doc.sections.is_empty() {
             emit(
@@ -1117,7 +1150,23 @@ fn prepare_remote_sync(
         &remote.cover_url,
         &mut track_cache,
     );
+    if !removed_ids.is_empty() {
+        track_cache.tracks.retain(|t| !removed_ids.contains(&t.id));
+    }
     cache::save_track_cache(home, &pl.name, &track_cache)?;
+    if !removed_ids.is_empty() {
+        let deleted = remove_unshared_media(home, cfg, &removed_ids, Some(&pl.name));
+        for id in deleted {
+            let title = before_titles
+                .get(&id)
+                .map(String::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&id);
+            let msg = format!("[{}] Deleted: {title} ({id})", pl.name);
+            emit(log_tx, &msg);
+            cache::append_history(home, &msg);
+        }
+    }
     if let Some(sender) = log_tx {
         let _ = sender.send(SyncEvent::MetadataSynced);
     }
