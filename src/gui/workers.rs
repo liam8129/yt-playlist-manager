@@ -205,9 +205,16 @@ pub(super) fn load_workspace_data(
             .map(|v| (v.id.clone(), v.title.clone()))
             .collect();
 
+        let display_title =
+            if pl.source_of_truth != config::SourceOfTruth::Local && !tc.title.trim().is_empty() {
+                tc.title.trim().to_string()
+            } else {
+                pl.name.clone()
+            };
         let (cover_handle, cover_size) = read_cached_image(home, &tc.cover_file, (320, 180));
         playlists.push(LoadedPlaylist {
             name: pl.name.clone(),
+            display_title,
             url: pl.url.clone(),
             md_path,
             file_missing,

@@ -204,6 +204,7 @@ pub struct DragPlaylist {
 #[derive(Debug, Clone)]
 pub struct LoadedPlaylist {
     pub name: String,
+    pub display_title: String,
     pub url: String,
     pub md_path: PathBuf,
     pub file_missing: bool,
@@ -236,6 +237,14 @@ pub struct BootPayload {
 }
 
 impl LoadedPlaylist {
+    pub fn title(&self) -> &str {
+        if self.display_title.trim().is_empty() {
+            &self.name
+        } else {
+            &self.display_title
+        }
+    }
+
     pub fn total_count(&self) -> usize {
         self.remote_count.unwrap_or_else(|| self.doc.all_tracks().len())
     }

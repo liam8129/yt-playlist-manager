@@ -743,6 +743,7 @@ mod tests {
         state.console_open = true;
         state.playlists.push(super::LoadedPlaylist {
             name: "Test".to_string(),
+            display_title: "Test".to_string(),
             url: "https://example.com/playlist?list=TEST".to_string(),
             md_path: dir.join("Test.md"),
             file_missing: false,

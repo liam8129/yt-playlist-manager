@@ -2667,8 +2667,10 @@ fn cache_playlist_images(
     if !cover_hint.is_empty() {
         let rel = format!("covers/{safe}.jpg");
         let abs = home.join("cache").join(&rel);
-        if abs.is_file() || download_image_to(cover_hint, &abs) {
+        let url_changed = track_cache.cover_url != cover_hint;
+        if (abs.is_file() && !url_changed) || download_image_to(cover_hint, &abs) {
             track_cache.cover_file = rel;
+            track_cache.cover_url = cover_hint.to_string();
         }
     }
 }
@@ -2704,18 +2706,20 @@ fn download_image_to(url: &str, dest: &Path) -> bool {
     if let Some(parent) = dest.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    let tmp = dest.with_extension("tmp");
     let ok = tools::hidden_command(tools::curl_bin())
-        .args(["-sSLf", "--max-time", "12", "-o", &dest.to_string_lossy(), url])
+        .args(["-sSLf", "--max-time", "12", "-o", &tmp.to_string_lossy(), url])
         .output()
         .is_ok_and(|o| {
             o.status.success()
-                && dest.is_file()
-                && fs::metadata(dest).map(|m| m.len() > 100).unwrap_or(false)
+                && tmp.is_file()
+                && fs::metadata(&tmp).map(|m| m.len() > 100).unwrap_or(false)
         });
-    if !ok {
-        let _ = fs::remove_file(dest);
+    if ok && fs::rename(&tmp, dest).is_ok() {
+        return true;
     }
-    ok
+    let _ = fs::remove_file(&tmp);
+    false
 }
 
 fn pick_playlist_thumb_url(thumbs: Option<&Value>) -> String {

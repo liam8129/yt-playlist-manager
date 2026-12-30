@@ -37,6 +37,8 @@ pub struct TrackCache {
     pub avatar_file: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cover_file: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cover_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_count: Option<usize>,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
@@ -157,6 +159,9 @@ fn format_track_cache_json(cache: &TrackCache) -> Result<String, serde_json::Err
     }
     if !cache.cover_file.is_empty() {
         push_field("cover_file", serde_json::to_string(&cache.cover_file)?);
+    }
+    if !cache.cover_url.is_empty() {
+        push_field("cover_url", serde_json::to_string(&cache.cover_url)?);
     }
     if let Some(cnt) = cache.remote_count {
         push_field("remote_count", cnt.to_string());
@@ -501,6 +506,8 @@ mod tests {
         let cache = TrackCache {
             playlist_id: "PL_TEST_01".to_string(),
             title: "Sample Mix".to_string(),
+            cover_file: "covers/Sample Mix.jpg".to_string(),
+            cover_url: "https://example.com/thumb.jpg".to_string(),
             tracks: vec![CachedTrack {
                 id: "test_vid_001".to_string(),
                 title: "Sample Track (Official Audio)".to_string(),

@@ -893,6 +893,17 @@ pub(super) fn reload_all(state: &mut AppState) {
 pub(super) fn reload_playlist_meta(state: &mut AppState) {
     for pl in &mut state.playlists {
         let tc = cache::load_track_cache(&state.home, &pl.name);
+        let is_local = state
+            .cfg
+            .playlists
+            .iter()
+            .find(|p| p.name == pl.name)
+            .is_some_and(|p| p.source_of_truth == config::SourceOfTruth::Local);
+        pl.display_title = if !is_local && !tc.title.trim().is_empty() {
+            tc.title.trim().to_string()
+        } else {
+            pl.name.clone()
+        };
         pl.owner_name = tc.owner_name;
         pl.owner_url = tc.owner_url;
         pl.remote_count = tc.remote_count;

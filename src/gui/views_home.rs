@@ -34,6 +34,7 @@ pub fn view_playlists_home(state: &AppState) -> Element<'_, Message> {
         .enumerate()
         .filter(|(_, pl)| {
             q.is_empty()
+                || pl.title().to_lowercase().contains(&q)
                 || pl.name.to_lowercase().contains(&q)
                 || pl.owner_name.to_lowercase().contains(&q)
         })
@@ -67,6 +68,7 @@ pub fn view_playlists_home(state: &AppState) -> Element<'_, Message> {
                 }
                 if q.is_empty()
                     || sec.title.to_lowercase().contains(&q)
+                    || pl.title().to_lowercase().contains(&q)
                     || pl.name.to_lowercase().contains(&q)
                 {
                     section_cards.push((pl_idx, sec_idx, pl, sec));
@@ -200,7 +202,7 @@ fn view_home_playlist_card<'a>(
     let mut meta = Column::new()
         .push(thumb)
         .push(
-            container(super::views_tracks::ellipsis_text(&pl.name, 13.5, p.text))
+            container(super::views_tracks::ellipsis_text(pl.title(), 13.5, p.text))
                 .width(224)
                 .clip(true),
         )
@@ -288,7 +290,7 @@ fn view_home_section_card<'a>(
         )
         .push(
             container(super::views_tracks::ellipsis_text(
-                format!("{downloaded}/{total} · {}", pl.name),
+                format!("{downloaded}/{total} · {}", pl.title()),
                 11.0,
                 p.muted,
             ))

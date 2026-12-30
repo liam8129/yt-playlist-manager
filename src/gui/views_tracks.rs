@@ -192,7 +192,7 @@ fn view_sections_pane<'a>(
     } else {
         pl.doc.url.trim()
     };
-    let title_label = text(&pl.name)
+    let title_label = text(pl.title())
         .size(title_size)
         .font(style::bold_font())
         .wrapping(text::Wrapping::None);

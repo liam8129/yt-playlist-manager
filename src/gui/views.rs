@@ -538,7 +538,7 @@ fn view_rail(state: &AppState, p: style::Palette, win_id: window::Id) -> Element
             row![
                 cover_el,
                 container(views_tracks::ellipsis_text(
-                    &pl.name,
+                    pl.title(),
                     12.0,
                     if is_drag_src { p.dim } else { p.text },
                 ))
