@@ -915,8 +915,7 @@ pub fn sync_all_with_logs(
 
     let selected: Vec<&PlaylistConfig> = match target {
         Some(name) => {
-            let found = config::find_playlist(cfg, name)
-                .ok_or_else(|| format!("No playlist matching '{name}' found in config.toml."))?;
+            let found = config::resolve_playlist(cfg, name)?;
             vec![found]
         }
         None => cfg.playlists.iter().collect(),

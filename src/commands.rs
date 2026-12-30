@@ -206,10 +206,8 @@ pub fn run(
             if cfg.playlists.is_empty() {
                 return Err("No playlists configured yet. Run `ypm connect <url>` first.".to_string());
             }
-            if let Some(name) = target.as_deref()
-                && config::find_playlist(cfg, name).is_none()
-            {
-                return Err(format!("No playlist matching '{name}' found in config.toml."));
+            if let Some(name) = target.as_deref() {
+                config::resolve_playlist(cfg, name)?;
             }
             match daemon::status(home) {
                 None => {
@@ -363,8 +361,7 @@ pub fn run(
                 let _ = sync::discover_folder_playlists(home, cfg);
                 let targets: Vec<config::PlaylistConfig> = match param.as_deref() {
                     Some(name) if !name.trim().is_empty() => {
-                        let pl = config::find_playlist(cfg, name)
-                            .ok_or_else(|| format!("Playlist '{name}' not found."))?;
+                        let pl = config::resolve_playlist(cfg, name)?;
                         vec![pl.clone()]
                     }
                     _ => cfg.playlists.clone(),
@@ -428,17 +425,13 @@ pub fn run(
 }
 
 fn resolve_dump_target(cfg: &config::Config, target: &str) -> Result<(String, String), String> {
-    if let Some(pl) = config::find_playlist(cfg, target) {
-        return Ok((pl.name.clone(), pl.url.clone()));
-    }
     if target.contains("list=") || target.starts_with("http://") || target.starts_with("https://") {
         let url = sync::normalize_playlist_url(target);
         let label = markdown::extract_playlist_id(&url).unwrap_or_else(|| "playlist".to_string());
         return Ok((label, url));
     }
-    Err(format!(
-        "Playlist '{target}' not found. Pass a configured playlist name or playlist URL."
-    ))
+    let pl = config::resolve_playlist(cfg, target)?;
+    Ok((pl.name.clone(), pl.url.clone()))
 }
 
 pub fn dev_help_lines() -> Vec<String> {
@@ -488,8 +481,7 @@ fn format_playlist_tracks(
     color: bool,
 ) -> Result<Vec<String>, String> {
     let _ = sync::discover_folder_playlists(home, cfg);
-    let pl = config::find_playlist(cfg, playlist_name)
-        .ok_or_else(|| format!("No playlist matching '{playlist_name}' found in config.toml."))?;
+    let pl = config::resolve_playlist(cfg, playlist_name)?;
     let md = config::resolve_playlist_md_path(home, cfg, pl);
     let raw = std::fs::read_to_string(&md).map_err(|_| {
         format!(
@@ -697,8 +689,7 @@ fn format_playlist_list(home: &Path, cfg: &mut Config, color: bool) -> Vec<Strin
 }
 
 fn find_playlist_idx(cfg: &Config, target: &str) -> Result<usize, String> {
-    let found = config::find_playlist(cfg, target)
-        .ok_or_else(|| format!("Playlist '{target}' not found in config.toml."))?;
+    let found = config::resolve_playlist(cfg, target)?;
     let name = found.name.clone();
     cfg.playlists
         .iter()

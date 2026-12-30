@@ -109,8 +109,7 @@ fn emit_log(tx: Option<&Sender<String>>, msg: impl Into<String>) {
 
 /// CLI entry point for `ypm push <playlist> [--dry-run] [--yes]`.
 pub fn run(home: &Path, cfg: &Config, target: &str, dry_run: bool, yes: bool) -> Result<(), String> {
-    let pl = config::find_playlist(cfg, target)
-        .ok_or_else(|| format!("Playlist '{target}' not found in config.toml."))?;
+    let pl = config::resolve_playlist(cfg, target)?;
     if pl.source_of_truth == config::SourceOfTruth::Remote {
         return Err(format!(
             "Playlist '{}' is read-only (push disabled). Change `source_of_truth` in config.toml or the GUI.",
@@ -209,12 +208,11 @@ pub fn execute_with_logs(
     target: &str,
     log_tx: Option<&Sender<String>>,
 ) -> Result<PushSummary, String> {
-    if let Some(pl) = config::find_playlist(cfg, target)
-        && pl.source_of_truth == config::SourceOfTruth::Remote
-    {
+    let pl = config::resolve_playlist(cfg, target)?;
+    if pl.source_of_truth == config::SourceOfTruth::Remote {
         return Err(format!("Playlist '{}' is read-only (push disabled).", pl.name));
     }
-    let ctx = prepare_context(home, cfg, target, log_tx)?;
+    let ctx = prepare_context(home, cfg, &pl.name, log_tx)?;
     let target_vids = ctx.target_vids.clone();
     let target_titles = ctx.target_titles.clone();
     let summary = apply_context(home, cfg, ctx, log_tx)?;
@@ -273,8 +271,7 @@ fn prepare_context(
     target: &str,
     log_tx: Option<&Sender<String>>,
 ) -> Result<PushContext, String> {
-    let pl = config::find_playlist(cfg, target)
-        .ok_or_else(|| format!("Playlist '{target}' not found in config.toml."))?;
+    let pl = config::resolve_playlist(cfg, target)?;
     let playlist_id = markdown::extract_playlist_id(&pl.url)
         .ok_or_else(|| format!("Could not extract playlist ID from '{}'", pl.url))?;
 

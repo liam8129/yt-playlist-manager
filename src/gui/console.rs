@@ -368,7 +368,13 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
                     "Daemon is paused. Resume it to pull.",
                 )
             } else {
-                trigger_daemon_sync(state, target, force)
+                match target.as_deref() {
+                    Some(name) => match config::resolve_playlist(&state.cfg, name) {
+                        Ok(pl) => trigger_daemon_sync(state, Some(pl.name.clone()), force),
+                        Err(err) => push_err(state, err),
+                    },
+                    None => trigger_daemon_sync(state, None, force),
+                }
             }
         }
         Command::Connect { url, source } => {

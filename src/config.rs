@@ -201,19 +201,42 @@ pub fn resolve_playlist_downloads_dir(
     resolve_path(home, &cfg.downloads_dir).join(sanitize_name(&pl.name))
 }
 
-/// Finds a playlist by exact case-insensitive name, or unique/first prefix match.
-pub fn find_playlist<'a>(cfg: &'a Config, target: &str) -> Option<&'a PlaylistConfig> {
+/// Resolves a playlist by exact case-insensitive name or unique prefix match.
+/// Returns an error listing all matches when a prefix is ambiguous.
+pub fn resolve_playlist<'a>(cfg: &'a Config, target: &str) -> Result<&'a PlaylistConfig, String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Err("Playlist name cannot be empty.".to_string());
+    }
     if let Some(exact) = cfg
         .playlists
         .iter()
-        .find(|p| p.name.eq_ignore_ascii_case(target))
+        .find(|p| p.name.eq_ignore_ascii_case(trimmed))
     {
-        return Some(exact);
+        return Ok(exact);
     }
-    let needle = target.to_lowercase();
-    cfg.playlists
+    let needle = trimmed.to_lowercase();
+    let matches: Vec<&PlaylistConfig> = cfg
+        .playlists
         .iter()
-        .find(|p| p.name.to_lowercase().starts_with(&needle))
+        .filter(|p| p.name.to_lowercase().starts_with(&needle))
+        .collect();
+    match matches.as_slice() {
+        [] => Err(format!("Playlist '{target}' not found in config.toml.")),
+        [one] => Ok(*one),
+        many => {
+            let names: Vec<&str> = many.iter().map(|p| p.name.as_str()).collect();
+            Err(format!(
+                "Multiple playlists start with '{target}': {}. Please specify the full name.",
+                names.join(", ")
+            ))
+        }
+    }
+}
+
+/// Finds a playlist by exact case-insensitive name or unique prefix match.
+pub fn find_playlist<'a>(cfg: &'a Config, target: &str) -> Option<&'a PlaylistConfig> {
+    resolve_playlist(cfg, target).ok()
 }
 
 /// Replaces characters that are illegal in OS filenames with underscores.
@@ -317,5 +340,50 @@ mod tests {
         assert_eq!(reloaded.sync_interval_minutes, MIN_SYNC_INTERVAL_MINUTES);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_playlist_rejects_ambiguous_prefix() {
+        let cfg = Config {
+            playlists: vec![
+                PlaylistConfig {
+                    name: "Sample Alpha".to_string(),
+                    url: "https://example.com/playlist?list=TEST_01".to_string(),
+                    md_file: String::new(),
+                    downloads_dir: String::new(),
+                    source_of_truth: SourceOfTruth::Remote,
+                    number_files: false,
+                },
+                PlaylistConfig {
+                    name: "Sample Beta".to_string(),
+                    url: "https://example.com/playlist?list=TEST_02".to_string(),
+                    md_file: String::new(),
+                    downloads_dir: String::new(),
+                    source_of_truth: SourceOfTruth::Remote,
+                    number_files: false,
+                },
+                PlaylistConfig {
+                    name: "Other Mix".to_string(),
+                    url: "https://example.com/playlist?list=TEST_03".to_string(),
+                    md_file: String::new(),
+                    downloads_dir: String::new(),
+                    source_of_truth: SourceOfTruth::Remote,
+                    number_files: false,
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            resolve_playlist(&cfg, "sample alpha").unwrap().name,
+            "Sample Alpha"
+        );
+        assert_eq!(resolve_playlist(&cfg, "oth").unwrap().name, "Other Mix");
+        let err = resolve_playlist(&cfg, "Sample").unwrap_err();
+        assert!(err.contains("Sample Alpha"));
+        assert!(err.contains("Sample Beta"));
+        assert!(find_playlist(&cfg, "Sample").is_none());
+        assert!(resolve_playlist(&cfg, "   ").is_err());
+        assert!(resolve_playlist(&cfg, "Missing").is_err());
     }
 }
