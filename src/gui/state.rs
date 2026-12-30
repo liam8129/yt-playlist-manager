@@ -685,6 +685,8 @@ pub enum Message {
     SettingsSearchChanged(String),
     ScrollSettingsBy(f32),
     ConsoleInputChanged(String),
+    PasteConsoleClipboard,
+    ConsoleClipboardRead(Option<String>),
     SubmitConsoleCommand,
     ConsoleCmdFinished {
         result: Result<Vec<String>, String>,

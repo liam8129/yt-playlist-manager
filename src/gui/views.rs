@@ -1774,7 +1774,8 @@ fn console_inner(
             }
         }),
     )
-    .on_press(Message::FocusConsoleInput);
+    .on_press(Message::FocusConsoleInput)
+    .on_right_press(Message::PasteConsoleClipboard);
 
     let mut body = Column::new().width(Length::Fill);
     if !is_window {

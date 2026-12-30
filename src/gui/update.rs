@@ -115,6 +115,8 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::SettingsSearchChanged(..)
         | Message::ScrollSettingsBy(..)
         | Message::ConsoleInputChanged(..)
+        | Message::PasteConsoleClipboard
+        | Message::ConsoleClipboardRead(..)
         | Message::SubmitConsoleCommand
         | Message::ConsoleHistoryStep(..)
         | Message::ConsoleHistoryApply(..)

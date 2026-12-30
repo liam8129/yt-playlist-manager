@@ -212,7 +212,33 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
         Message::ConsoleInputChanged(v) => {
             state.console_input = v;
             state.console_history_idx = None;
+            if !state.console_at_bottom {
+                state.console_at_bottom = true;
+                return operation::snap_to_end(state.console_id.clone());
+            }
             Task::none()
+        }
+        Message::PasteConsoleClipboard => {
+            iced::clipboard::read().map(Message::ConsoleClipboardRead)
+        }
+        Message::ConsoleClipboardRead(maybe_text) => {
+            let mut tasks = vec![operation::focus(state.console_input_id.clone())];
+            if let Some(raw) = maybe_text {
+                let cleaned = raw
+                    .trim_matches(|c| c == '\r' || c == '\n')
+                    .replace("\r\n", " ")
+                    .replace(['\r', '\n'], " ");
+                if !cleaned.is_empty() {
+                    state.console_input.push_str(&cleaned);
+                    state.console_history_idx = None;
+                    tasks.push(operation::move_cursor_to_end(state.console_input_id.clone()));
+                }
+            }
+            if !state.console_at_bottom {
+                state.console_at_bottom = true;
+                tasks.push(operation::snap_to_end(state.console_id.clone()));
+            }
+            Task::batch(tasks)
         }
         Message::SubmitConsoleCommand => {
             let raw = std::mem::take(&mut state.console_input);
@@ -260,7 +286,13 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
                     state.console_input = std::mem::take(&mut state.console_history_draft);
                 }
             }
-            operation::move_cursor_to_end(state.console_input_id.clone())
+            let move_end = operation::move_cursor_to_end(state.console_input_id.clone());
+            if !state.console_at_bottom {
+                state.console_at_bottom = true;
+                Task::batch([move_end, operation::snap_to_end(state.console_id.clone())])
+            } else {
+                move_end
+            }
         }
         Message::EditBrowser(v) => {
             state.settings.cookies_browser = v;
