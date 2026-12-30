@@ -334,59 +334,6 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                 spawn_cached_thumbs_decode(state),
             ])
         }
-        Message::PickPlaylistDownloadsDir => {
-            if state.picking_file {
-                return Task::none();
-            }
-            let pl_idx = state.active_pl;
-            let Some(pl) = state.playlists.get(pl_idx) else {
-                return Task::none();
-            };
-            state.picking_file = true;
-            let title = format!("Choose downloads folder for {}", pl.name);
-            let scroll = push_log(
-                state,
-                format!("Choose the downloads folder for '{}' in File Explorer...", pl.name),
-            );
-            let work = bg_task(
-                move || tools::pick_folder(&title),
-                move |picked| Message::PlaylistDownloadsDirPicked(pl_idx, picked),
-            );
-            Task::batch([scroll, work])
-        }
-        Message::PlaylistDownloadsDirPicked(pl_idx, maybe_path) => {
-            state.picking_file = false;
-            let Some(chosen) = maybe_path else {
-                return Task::none();
-            };
-            let target = if let Some(cfg_pl) = state.cfg.playlists.get(pl_idx) {
-                let folder_name = config::sanitize_name(&cfg_pl.name);
-                let already_named = chosen
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.eq_ignore_ascii_case(&folder_name));
-                if already_named {
-                    chosen
-                } else {
-                    chosen.join(folder_name)
-                }
-            } else {
-                chosen
-            };
-            request_playlist_downloads_change(state, pl_idx, target)
-        }
-        Message::EditPlaylistDownloadsDir(val) => {
-            let pl_idx = state.active_pl;
-            if let Some(cfg_pl) = state.cfg.playlists.get_mut(pl_idx) {
-                cfg_pl.library_dir = val.trim().trim_matches('"').to_string();
-            } else {
-                return Task::none();
-            }
-            if let Err(err) = config::save(&state.home, &state.cfg) {
-                return push_err(state, format!("Failed saving config.toml: {err}"));
-            }
-            Task::none()
-        }
         Message::EditPlaylistMdFile(val) => {
             let pl_idx = state.active_pl;
             if let Some(cfg_pl) = state.cfg.playlists.get_mut(pl_idx) {
@@ -400,10 +347,6 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             reload_all(state);
             sync_raw_editor_if_visible(state);
             Task::none()
-        }
-        Message::ResetPlaylistDownloadsDir => {
-            let pl_idx = state.active_pl;
-            request_playlist_downloads_change(state, pl_idx, std::path::PathBuf::new())
         }
         Message::ResetPlaylistMdFile => {
             let pl_idx = state.active_pl;
@@ -740,56 +683,3 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
     }
 }
 
-fn request_playlist_downloads_change(
-    state: &mut AppState,
-    pl_idx: usize,
-    new_dir_raw: std::path::PathBuf,
-) -> Task<Message> {
-    let Some(cfg_pl) = state.cfg.playlists.get(pl_idx) else {
-        return Task::none();
-    };
-    let old_abs = config::resolve_playlist_library_dir(&state.home, &state.cfg, cfg_pl);
-    let new_abs = if new_dir_raw.as_os_str().is_empty() {
-        config::resolve_path(&state.home, &state.cfg.library_dir)
-            .join(config::sanitize_name(&cfg_pl.name))
-    } else {
-        config::resolve_path(&state.home, &new_dir_raw)
-    };
-    let old_canon = fs::canonicalize(&old_abs).unwrap_or_else(|_| old_abs.clone());
-    let new_canon = fs::canonicalize(&new_abs).unwrap_or_else(|_| new_abs.clone());
-    if old_canon == new_canon {
-        return Task::none();
-    }
-    let kind = crate::sync::MigrateKind::PlaylistDownloads(pl_idx);
-    let items = crate::sync::list_migratable_items(&state.home, &state.cfg, kind, &new_dir_raw);
-    if !items.is_empty() {
-        let error = crate::sync::migration_conflict_error(&items);
-        let log_err = error.clone();
-        state.migrate_paths_modal = Some(MigratePathsModal {
-            kind,
-            old_dir: old_abs.display().to_string(),
-            new_dir_raw,
-            new_dir_display: new_abs.display().to_string(),
-            item_count: items.len(),
-            error,
-        });
-        return if let Some(err) = log_err {
-            push_err(state, format!("Failed updating folder: {err}"))
-        } else {
-            Task::none()
-        };
-    }
-    if state.busy {
-        return push_log(
-            state,
-            "Wait for current background job before changing folders.",
-        );
-    }
-    match crate::sync::migrate_global_dir(&state.home, &mut state.cfg, kind, new_dir_raw, false) {
-        Ok(msg) => {
-            reload_all(state);
-            push_highlight(state, msg)
-        }
-        Err(err) => push_err(state, format!("Failed updating folder: {err}")),
-    }
-}

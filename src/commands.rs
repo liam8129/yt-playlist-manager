@@ -330,31 +330,6 @@ pub fn run(
                 PathBuf::from(path),
                 true,
             )?]),
-            MigrateTarget::Playlist(name) => {
-                let idx = find_playlist_idx(cfg, &name)?;
-                let new_dir = if path.eq_ignore_ascii_case("reset") {
-                    PathBuf::new()
-                } else {
-                    let chosen = PathBuf::from(&path);
-                    let folder_name = config::sanitize_name(&cfg.playlists[idx].name);
-                    let already_named = chosen
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.eq_ignore_ascii_case(&folder_name));
-                    if already_named {
-                        chosen
-                    } else {
-                        chosen.join(folder_name)
-                    }
-                };
-                Ok(vec![sync::migrate_global_dir(
-                    home,
-                    cfg,
-                    sync::MigrateKind::PlaylistDownloads(idx),
-                    new_dir,
-                    true,
-                )?])
-            }
         },
         Command::Dev { sub, param } => match sub.as_deref() {
             Some("refresh-images") => {

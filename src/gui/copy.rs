@@ -26,8 +26,6 @@ pub const ADD_MD_SOURCE_REMOTE: &str =
     "Syncs remote changes into this .md file now; blocks pushing local edits back.";
 pub const ADD_MD_SOURCE_LOCAL: &str =
     "Keeps this .md file untouched on connect (downloads missing audio only); push edits when ready.";
-pub const PL_DOWNLOADS_DIR_DESC: &str =
-    "Folder for this playlist's .m3u8 files. Shared media always stays in the global library's downloads/ folder.";
 pub const PL_MD_FILE_DESC: &str =
     "Custom .md file location for this playlist. Leave default to follow Global Settings.";
 pub const YTDLP_PATH_DESC: &str = "Fetches playlist metadata and audio.";

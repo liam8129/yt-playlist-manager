@@ -203,7 +203,6 @@ pub fn register_existing_md(
             name,
             url,
             md_file: md_file_setting,
-            library_dir: String::new(),
             source_of_truth: config::SourceOfTruth::Remote,
         };
         cfg.playlists.push(entry.clone());
@@ -263,7 +262,6 @@ pub fn discover_folder_playlists(home: &Path, cfg: &mut Config) -> Vec<String> {
             name: name.clone(),
             url: url.clone(),
             md_file,
-            library_dir: String::new(),
             source_of_truth: config::SourceOfTruth::Remote,
         });
         known_urls.insert(url);
@@ -281,10 +279,9 @@ pub fn discover_folder_playlists(home: &Path, cfg: &mut Config) -> Vec<String> {
 pub enum MigrateKind {
     Downloads,
     Playlists,
-    PlaylistDownloads(usize),
 }
 
-/// Lists `(src, dst)` managed items that follow the global folder (skipping custom/external paths).
+/// Lists `(src, dst)` managed items that follow the global folder (skipping custom/external `.md` paths).
 pub fn list_migratable_items(
     home: &Path,
     cfg: &Config,
@@ -293,27 +290,6 @@ pub fn list_migratable_items(
 ) -> Vec<(PathBuf, PathBuf)> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    if let MigrateKind::PlaylistDownloads(pl_idx) = kind {
-        let Some(pl) = cfg.playlists.get(pl_idx) else {
-            return out;
-        };
-        let src = config::resolve_playlist_library_dir(home, cfg, pl);
-        let shared = cfg.playlists.iter().enumerate().any(|(i, other)| {
-            i != pl_idx && config::resolve_playlist_library_dir(home, cfg, other) == src
-        });
-        let dst = if new_dir.as_os_str().is_empty() {
-            config::resolve_path(home, &cfg.library_dir).join(sanitize_name(&pl.name))
-        } else {
-            config::resolve_path(home, new_dir)
-        };
-        let src_abs = fs::canonicalize(&src).unwrap_or_else(|_| src.clone());
-        let dst_abs = fs::canonicalize(&dst).unwrap_or_else(|_| dst.clone());
-        if !shared && src_abs != dst_abs && src.is_dir() {
-            out.push((src, dst));
-        }
-        return out;
-    }
-
     let (old_root, new_root) = match kind {
         MigrateKind::Downloads => (
             config::resolve_path(home, &cfg.library_dir),
@@ -323,7 +299,6 @@ pub fn list_migratable_items(
             config::resolve_path(home, &cfg.playlists_dir),
             config::resolve_path(home, new_dir),
         ),
-        MigrateKind::PlaylistDownloads(_) => unreachable!("handled above"),
     };
     let old_abs = fs::canonicalize(&old_root).unwrap_or_else(|_| old_root.clone());
     let new_abs = fs::canonicalize(&new_root).unwrap_or_else(|_| new_root.clone());
@@ -339,9 +314,6 @@ pub fn list_migratable_items(
     for pl in &cfg.playlists {
         match kind {
             MigrateKind::Downloads => {
-                if !pl.library_dir.trim().is_empty() {
-                    continue;
-                }
                 let folder = sanitize_name(&pl.name);
                 let src = old_root.join(&folder);
                 if src.is_dir() && seen.insert(src.clone()) {
@@ -362,7 +334,6 @@ pub fn list_migratable_items(
                     out.push((src, dst));
                 }
             }
-            MigrateKind::PlaylistDownloads(_) => unreachable!("handled above"),
         }
     }
     out
@@ -386,7 +357,14 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn is_empty_dir(path: &Path) -> bool {
+    path.is_dir() && fs::read_dir(path).is_ok_and(|mut it| it.next().is_none())
+}
+
 fn move_path_safely(src: &Path, dst: &Path) -> Result<(), String> {
+    if is_empty_dir(dst) {
+        let _ = fs::remove_dir(dst);
+    }
     if dst.exists() {
         return Err(format!("destination already exists: {}", dst.display()));
     }
@@ -409,11 +387,11 @@ fn move_path_safely(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Returns an error message if any migration destination already exists.
+/// Returns an error message if any migration destination already exists and is not an empty folder.
 pub fn migration_conflict_error(items: &[(PathBuf, PathBuf)]) -> Option<String> {
     let conflicts: Vec<String> = items
         .iter()
-        .filter(|(_, dst)| dst.exists())
+        .filter(|(_, dst)| dst.exists() && !is_empty_dir(dst))
         .map(|(_, dst)| dst.display().to_string())
         .collect();
     if conflicts.is_empty() {
@@ -426,7 +404,7 @@ pub fn migration_conflict_error(items: &[(PathBuf, PathBuf)]) -> Option<String> 
     }
 }
 
-/// Updates global `library_dir`/`playlists_dir`, or a single playlist's `library_dir`, optionally moving managed files.
+/// Updates global `library_dir` or `playlists_dir`, optionally moving managed files.
 pub fn migrate_global_dir(
     home: &Path,
     cfg: &mut Config,
@@ -434,19 +412,7 @@ pub fn migrate_global_dir(
     new_dir: PathBuf,
     move_files: bool,
 ) -> Result<String, String> {
-    let target_abs = match kind {
-        MigrateKind::PlaylistDownloads(pl_idx) => {
-            let Some(pl) = cfg.playlists.get(pl_idx) else {
-                return Err("Playlist no longer exists.".to_string());
-            };
-            if new_dir.as_os_str().is_empty() {
-                config::resolve_path(home, &cfg.library_dir).join(sanitize_name(&pl.name))
-            } else {
-                config::resolve_path(home, &new_dir)
-            }
-        }
-        _ => config::resolve_path(home, &new_dir),
-    };
+    let target_abs = config::resolve_path(home, &new_dir);
     if target_abs.exists() && !target_abs.is_dir() {
         return Err(format!(
             "destination is not a folder: {}",
@@ -457,12 +423,6 @@ pub fn migrate_global_dir(
     let old_abs = match kind {
         MigrateKind::Downloads => config::resolve_path(home, &cfg.library_dir),
         MigrateKind::Playlists => config::resolve_path(home, &cfg.playlists_dir),
-        MigrateKind::PlaylistDownloads(pl_idx) => {
-            let Some(pl) = cfg.playlists.get(pl_idx) else {
-                return Err("Playlist no longer exists.".to_string());
-            };
-            config::resolve_playlist_library_dir(home, cfg, pl)
-        }
     };
     let old_canon = fs::canonicalize(&old_abs).unwrap_or_else(|_| old_abs.clone());
     let new_canon = fs::canonicalize(&target_abs).unwrap_or_else(|_| target_abs.clone());
@@ -473,24 +433,6 @@ pub fn migrate_global_dir(
             }
             MigrateKind::Playlists => {
                 format!("Global playlists .md folder is already {}", target_abs.display())
-            }
-            MigrateKind::PlaylistDownloads(pl_idx) => {
-                let pl_name = cfg
-                    .playlists
-                    .get(pl_idx)
-                    .map(|p| p.name.as_str())
-                    .unwrap_or("playlist");
-                if new_dir.as_os_str().is_empty() {
-                    format!(
-                        "Library folder for '{pl_name}' is already using the default ({}).",
-                        target_abs.display()
-                    )
-                } else {
-                    format!(
-                        "Library folder for '{pl_name}' is already {}",
-                        target_abs.display()
-                    )
-                }
             }
         };
         return Ok(already);
@@ -509,28 +451,12 @@ pub fn migrate_global_dir(
 
     let mut moved = 0usize;
     let mut skipped = Vec::new();
-    if let MigrateKind::PlaylistDownloads(_) = kind {
-        for (src, dst) in items {
-            let src_abs = fs::canonicalize(&src).unwrap_or_else(|_| src.clone());
-            let dst_abs = fs::canonicalize(&dst).unwrap_or_else(|_| dst.clone());
-            if dst_abs.starts_with(&src_abs) && dst_abs != src_abs {
-                return Err("cannot move a library folder into itself".to_string());
-            }
-            match move_path_safely(&src, &dst) {
-                Ok(()) => moved += 1,
-                Err(err) => skipped.push(format!("{} ({err})", src.display())),
-            }
-        }
-        fs::create_dir_all(&target_abs)
-            .map_err(|e| format!("Failed creating {}: {e}", target_abs.display()))?;
-    } else {
-        fs::create_dir_all(&target_abs)
-            .map_err(|e| format!("Failed creating {}: {e}", target_abs.display()))?;
-        for (src, dst) in items {
-            match move_path_safely(&src, &dst) {
-                Ok(()) => moved += 1,
-                Err(err) => skipped.push(format!("{} ({err})", src.display())),
-            }
+    fs::create_dir_all(&target_abs)
+        .map_err(|e| format!("Failed creating {}: {e}", target_abs.display()))?;
+    for (src, dst) in items {
+        match move_path_safely(&src, &dst) {
+            Ok(()) => moved += 1,
+            Err(err) => skipped.push(format!("{} ({err})", src.display())),
         }
     }
 
@@ -542,19 +468,6 @@ pub fn migrate_global_dir(
         MigrateKind::Playlists => {
             cfg.playlists_dir = new_dir;
             "Updated global playlists .md folder".to_string()
-        }
-        MigrateKind::PlaylistDownloads(pl_idx) => {
-            let Some(pl) = cfg.playlists.get_mut(pl_idx) else {
-                return Err("Playlist no longer exists.".to_string());
-            };
-            let is_reset = new_dir.as_os_str().is_empty();
-            pl.library_dir = if is_reset {
-                String::new()
-            } else {
-                new_dir.to_string_lossy().to_string()
-            };
-            let verb = if is_reset { "Reset" } else { "Updated" };
-            format!("{verb} library folder for '{}'", pl.name)
         }
     };
     config::save(home, cfg)?;
@@ -809,7 +722,6 @@ pub fn connect_url_only(
             name,
             url,
             md_file: String::new(),
-            library_dir: String::new(),
             source_of_truth: config::SourceOfTruth::Remote,
         };
         cfg.playlists.push(entry.clone());
@@ -3005,7 +2917,6 @@ mod tests {
             name: "Sample Mix".to_string(),
             url: "https://example.com/playlist?list=PL_TEST_01".to_string(),
             md_file: "RenamedAway.md".to_string(),
-            library_dir: String::new(),
             source_of_truth: config::SourceOfTruth::Both,
         };
         let remote = RemotePlaylist {
@@ -3192,14 +3103,12 @@ mod tests {
             name: "Mix A".to_string(),
             url: "https://example.com/playlist?list=PL_A".to_string(),
             md_file: String::new(),
-            library_dir: String::new(),
             source_of_truth: config::SourceOfTruth::Both,
         };
         let pl_b = PlaylistConfig {
             name: "Mix B".to_string(),
             url: "https://example.com/playlist?list=PL_B".to_string(),
             md_file: String::new(),
-            library_dir: String::new(),
             source_of_truth: config::SourceOfTruth::Both,
         };
         cfg.playlists = vec![pl_a, pl_b];
@@ -3283,9 +3192,6 @@ mod tests {
         let managed_md = dir.join("playlists").join("Managed Mix.md");
         fs::write(&managed_md, "# [Managed Mix](https://example.com/playlist?list=PL_MAN)\n").unwrap();
 
-        let custom_lib = dir.join("custom_library");
-        fs::create_dir_all(&custom_lib).unwrap();
-        fs::write(custom_lib.join("keep.m3u8"), b"m3u8").unwrap();
         let managed_lib = dir.join("library").join("Managed Mix");
         fs::create_dir_all(&managed_lib).unwrap();
         fs::write(managed_lib.join("Managed Mix.m3u8"), b"m3u8").unwrap();
@@ -3298,14 +3204,12 @@ mod tests {
                 name: "Managed Mix".to_string(),
                 url: "https://example.com/playlist?list=PL_MAN".to_string(),
                 md_file: String::new(),
-                library_dir: String::new(),
                 source_of_truth: config::SourceOfTruth::Both,
             },
             PlaylistConfig {
                 name: "Ext Mix".to_string(),
                 url: "https://example.com/playlist?list=PL_EXT".to_string(),
                 md_file: ext_md.to_string_lossy().to_string(),
-                library_dir: custom_lib.to_string_lossy().to_string(),
                 source_of_truth: config::SourceOfTruth::Both,
             },
         ];
@@ -3322,78 +3226,6 @@ mod tests {
         assert!(!managed_lib.exists());
         assert!(dir.join("library_v2").join("Managed Mix").join("Managed Mix.m3u8").is_file());
         assert!(dir.join("library_v2").join("downloads").join("song.opus").is_file());
-        assert!(custom_lib.join("keep.m3u8").is_file());
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn migrate_playlist_downloads_moves_whole_folder_and_resets_cleanly() {
-        let dir = std::env::temp_dir().join(format!("ypm_migrate_pl_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let mut cfg = config::load_or_create(&dir).expect("create temp cfg");
-        let default_lib = dir.join("library").join("Sample Mix");
-        fs::create_dir_all(&default_lib).unwrap();
-        fs::write(default_lib.join("All.m3u8"), b"m3u8").unwrap();
-
-        let parent_dir = dir.join("picked_parent");
-        fs::create_dir_all(&parent_dir).unwrap();
-        fs::write(parent_dir.join("notes.md"), b"keep").unwrap();
-        let nested_target = parent_dir.join("Sample Mix");
-
-        cfg.playlists = vec![PlaylistConfig {
-            name: "Sample Mix".to_string(),
-            url: "https://example.com/playlist?list=PL_SAMPLE".to_string(),
-            md_file: String::new(),
-            library_dir: String::new(),
-            source_of_truth: config::SourceOfTruth::Both,
-        }];
-        config::save(&dir, &cfg).unwrap();
-
-        // Moving into `<picked_parent>/Sample Mix` relocates the whole folder cleanly without touching sibling files.
-        let msg = migrate_global_dir(
-            &dir,
-            &mut cfg,
-            MigrateKind::PlaylistDownloads(0),
-            nested_target.clone(),
-            true,
-        )
-        .unwrap();
-        assert!(msg.starts_with("Updated library folder for 'Sample Mix'"));
-        assert!(!msg.contains("global"));
-        assert!(!default_lib.exists());
-        assert!(nested_target.join("All.m3u8").is_file());
-        assert!(parent_dir.join("notes.md").is_file());
-
-        // Resetting moves the whole playlist folder back into the global library directory.
-        let reset_msg = migrate_global_dir(
-            &dir,
-            &mut cfg,
-            MigrateKind::PlaylistDownloads(0),
-            PathBuf::new(),
-            true,
-        )
-        .unwrap();
-        assert!(reset_msg.starts_with("Reset library folder for 'Sample Mix'"));
-        assert!(!reset_msg.contains("global"));
-        assert!(!nested_target.exists());
-        assert!(default_lib.join("All.m3u8").is_file());
-        assert!(parent_dir.join("notes.md").is_file());
-
-        // Existing folder with the same playlist name cancels the move and leaves config untouched.
-        fs::create_dir_all(&nested_target).unwrap();
-        let err = migrate_global_dir(
-            &dir,
-            &mut cfg,
-            MigrateKind::PlaylistDownloads(0),
-            nested_target.clone(),
-            true,
-        )
-        .unwrap_err();
-        assert!(err.contains("already exists"));
-        assert!(err.contains("cancelled"));
-        assert!(cfg.playlists[0].library_dir.is_empty());
-        assert!(default_lib.join("All.m3u8").is_file());
 
         let _ = fs::remove_dir_all(&dir);
     }

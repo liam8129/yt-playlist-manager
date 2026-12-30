@@ -858,12 +858,10 @@ fn view_migrate_paths_modal<'a>(
 ) -> Element<'a, Message> {
     let (title, desc, note) = match modal.kind {
         crate::sync::MigrateKind::Downloads => (
-            "Move Downloads?",
-            format!(
-                "Found {} existing playlist folder(s) using the previous global location. Move them to the new folder?",
-                modal.item_count
-            ),
-            Some("Playlists with custom per-playlist paths are not moved."),
+            "Move Library?",
+            "Move your existing library (.m3u8 and download files) to the new location?"
+                .to_string(),
+            None,
         ),
         crate::sync::MigrateKind::Playlists => (
             "Move Playlist Files?",
@@ -872,11 +870,6 @@ fn view_migrate_paths_modal<'a>(
                 modal.item_count
             ),
             Some("Playlists with custom per-playlist paths are not moved."),
-        ),
-        crate::sync::MigrateKind::PlaylistDownloads(_) => (
-            "Move Downloads?",
-            "Move this playlist's existing downloads folder to the new location?".to_string(),
-            None,
         ),
     };
     let mut content = column![

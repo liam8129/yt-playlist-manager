@@ -65,8 +65,6 @@ pub struct PlaylistConfig {
     #[serde(default)]
     pub md_file: String,
     #[serde(default)]
-    pub library_dir: String,
-    #[serde(default)]
     pub source_of_truth: SourceOfTruth,
 }
 
@@ -134,27 +132,33 @@ pub fn load_or_create(home: &Path) -> Result<Config, String> {
     fs::create_dir_all(home)
         .map_err(|e| format!("Failed to create home directory {}: {e}", home.display()))?;
 
-    for sub in ["playlists", "library", "cache", "tools"] {
+    for sub in ["cache", "tools"] {
         let dir = home.join(sub);
         fs::create_dir_all(&dir)
             .map_err(|e| format!("Failed to create directory {}: {e}", dir.display()))?;
     }
-    let media_dir = home.join("library").join("downloads");
-    fs::create_dir_all(&media_dir)
-        .map_err(|e| format!("Failed to create directory {}: {e}", media_dir.display()))?;
 
     let cfg_path = home.join("config.toml");
-    if !cfg_path.is_file() {
+    let cfg = if !cfg_path.is_file() {
         let cfg = Config::default();
         save(home, &cfg)?;
-        return Ok(cfg);
-    }
+        cfg
+    } else {
+        let raw = fs::read_to_string(&cfg_path)
+            .map_err(|e| format!("Failed reading {}: {e}", cfg_path.display()))?;
+        let mut cfg: Config = toml::from_str(&raw)
+            .map_err(|e| format!("Failed parsing {}: {e}", cfg_path.display()))?;
+        cfg.sync_interval_minutes = cfg.sync_interval_minutes.max(MIN_SYNC_INTERVAL_MINUTES);
+        cfg
+    };
 
-    let raw = fs::read_to_string(&cfg_path)
-        .map_err(|e| format!("Failed reading {}: {e}", cfg_path.display()))?;
-    let mut cfg: Config =
-        toml::from_str(&raw).map_err(|e| format!("Failed parsing {}: {e}", cfg_path.display()))?;
-    cfg.sync_interval_minutes = cfg.sync_interval_minutes.max(MIN_SYNC_INTERVAL_MINUTES);
+    for dir in [
+        resolve_path(home, &cfg.playlists_dir),
+        resolve_media_downloads_dir(home, &cfg),
+    ] {
+        fs::create_dir_all(&dir)
+            .map_err(|e| format!("Failed to create directory {}: {e}", dir.display()))?;
+    }
     Ok(cfg)
 }
 
@@ -194,16 +198,12 @@ pub fn resolve_media_downloads_dir(home: &Path, cfg: &Config) -> PathBuf {
     resolve_path(home, &cfg.library_dir).join("downloads")
 }
 
-/// Uses `pl.library_dir` if configured, otherwise `<library_dir>/<safe_name>` for that playlist's `.m3u8` files.
+/// Returns `<library_dir>/<safe_name>` for that playlist's `.m3u8` files.
 pub fn resolve_playlist_library_dir(
     home: &Path,
     cfg: &Config,
     pl: &PlaylistConfig,
 ) -> PathBuf {
-    let custom = pl.library_dir.trim();
-    if !custom.is_empty() {
-        return resolve_path(home, Path::new(custom));
-    }
     resolve_path(home, &cfg.library_dir).join(sanitize_name(&pl.name))
 }
 
@@ -286,7 +286,6 @@ mod tests {
             name: "Sample Playlist".to_string(),
             url: "https://example.com/playlist?list=TEST_01".to_string(),
             md_file: String::new(),
-            library_dir: String::new(),
             source_of_truth: SourceOfTruth::Both,
         });
         save(&dir, &cfg).expect("save should succeed");
@@ -313,18 +312,11 @@ mod tests {
             name: "Sample Mix".to_string(),
             url: "https://example.com/playlist?list=TEST_01".to_string(),
             md_file: "Sample Mix.md".to_string(),
-            library_dir: String::new(),
             source_of_truth: SourceOfTruth::Both,
         };
         assert_eq!(
             resolve_playlist_library_dir(home, &Config::default(), &bare),
             home.join("library").join("Sample Mix")
-        );
-        let mut custom = bare.clone();
-        custom.library_dir = "custom_lib".to_string();
-        assert_eq!(
-            resolve_playlist_library_dir(home, &Config::default(), &custom),
-            home.join("custom_lib")
         );
         assert_eq!(
             resolve_playlist_md_path(home, &cfg, &bare),
@@ -359,21 +351,18 @@ mod tests {
                     name: "Sample Alpha".to_string(),
                     url: "https://example.com/playlist?list=TEST_01".to_string(),
                     md_file: String::new(),
-                    library_dir: String::new(),
                     source_of_truth: SourceOfTruth::Remote,
                 },
                 PlaylistConfig {
                     name: "Sample Beta".to_string(),
                     url: "https://example.com/playlist?list=TEST_02".to_string(),
                     md_file: String::new(),
-                    library_dir: String::new(),
                     source_of_truth: SourceOfTruth::Remote,
                 },
                 PlaylistConfig {
                     name: "Other Mix".to_string(),
                     url: "https://example.com/playlist?list=TEST_03".to_string(),
                     md_file: String::new(),
-                    library_dir: String::new(),
                     source_of_truth: SourceOfTruth::Remote,
                 },
             ],

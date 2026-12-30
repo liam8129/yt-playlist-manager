@@ -77,11 +77,7 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::AiOrganizeNotice
         | Message::PickPlaylistFile
         | Message::PlaylistFilePicked(..)
-        | Message::PickPlaylistDownloadsDir
-        | Message::PlaylistDownloadsDirPicked(..)
-        | Message::EditPlaylistDownloadsDir(..)
         | Message::EditPlaylistMdFile(..)
-        | Message::ResetPlaylistDownloadsDir
         | Message::ResetPlaylistMdFile
         | Message::SetPlaylistSourceOfTruth(..)
         | Message::OpenPath(..)

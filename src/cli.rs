@@ -16,7 +16,6 @@ pub enum InstallTarget {
 pub enum MigrateTarget {
     Downloads,
     Playlists,
-    Playlist(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -317,10 +316,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         }
         "migrate" => {
             let Some(&what) = pos.first() else {
-                return Err(
-                    "Usage: ypm migrate <library|playlists|playlist <name>> <path|reset>"
-                        .to_string(),
-                );
+                return Err("Usage: ypm migrate <library|playlists> <path>".to_string());
             };
             match what.to_ascii_lowercase().as_str() {
                 "library" => {
@@ -341,19 +337,8 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
                         path: path.to_string(),
                     })
                 }
-                "playlist" => {
-                    let (Some(&name), Some(&path)) = (pos.get(1), pos.get(2)) else {
-                        return Err(
-                            "Usage: ypm migrate playlist <name> <path|reset>".to_string(),
-                        );
-                    };
-                    Ok(Command::Migrate {
-                        target: MigrateTarget::Playlist(name.to_string()),
-                        path: path.to_string(),
-                    })
-                }
                 other => Err(format!(
-                    "Unknown migrate target '{other}'. Use: library, playlists, or playlist <name>."
+                    "Unknown migrate target '{other}'. Use: library or playlists."
                 )),
             }
         }
@@ -461,7 +446,6 @@ pub fn format_help(topic: Option<&str>, color: bool) -> String {
                 let _ = writeln!(out, "{}", style_hdr("Usage:", color));
                 let _ = writeln!(out, "  {}", style_cmd("ypm migrate library <path>", color));
                 let _ = writeln!(out, "  {}", style_cmd("ypm migrate playlists <path>", color));
-                let _ = writeln!(out, "  {}", style_cmd("ypm migrate playlist <name> <path|reset>", color));
                 let _ = writeln!(
                     out,
                     "\n{}",
@@ -572,10 +556,7 @@ pub fn format_help(topic: Option<&str>, color: bool) -> String {
         return out;
     }
 
-    let _ = writeln!(
-        out,
-        "Lightweight Rust daemon and desktop app that syncs, downloads, and organizes your YT playlists.\n"
-    );
+    let _ = writeln!(out, "{}\n", env!("CARGO_PKG_DESCRIPTION"));
     let _ = writeln!(
         out,
         "{} {} [COMMAND] [OPTIONS]",
@@ -764,13 +745,6 @@ mod tests {
             }
         );
         assert_eq!(
-            parse_args(&vec_args(&["ypm", "migrate", "playlist", "Sample List", "reset"])).unwrap(),
-            Command::Migrate {
-                target: MigrateTarget::Playlist("Sample List".to_string()),
-                path: "reset".to_string(),
-            }
-        );
-        assert_eq!(
             parse_args(&vec_args(&["ypm", "install", "js", "--force-local"])).unwrap(),
             Command::Install {
                 target: InstallTarget::Js,
@@ -809,7 +783,6 @@ mod tests {
         assert!(parse_args(&vec_args(&["ypm", "push"])).is_err());
         assert!(parse_args(&vec_args(&["ypm", "delete"])).is_err());
         assert!(parse_args(&vec_args(&["ypm", "migrate", "library"])).is_err());
-        assert!(parse_args(&vec_args(&["ypm", "migrate", "playlist", "Sample List"])).is_err());
         assert!(parse_args(&vec_args(&["ypm", "migrate", "other", "D:/Music"])).is_err());
         assert!(parse_args(&vec_args(&["ypm", "update"])).is_err());
         assert!(parse_args(&vec_args(&["ypm", "retry", "Sample List", "test_vid_001"])).is_err());

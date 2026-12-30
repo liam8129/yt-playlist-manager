@@ -1985,17 +1985,8 @@ pub(super) fn view_playlist_settings_panel<'a>(
     let source_of_truth = cfg_pl
         .map(|c| c.source_of_truth)
         .unwrap_or(crate::config::SourceOfTruth::Remote);
-    let has_custom_dl = cfg_pl.is_some_and(|c| !c.library_dir.trim().is_empty());
     let has_custom_md = cfg_pl.is_some_and(|c| !c.md_file.trim().is_empty());
     let md_display = pl.md_path.display().to_string();
-    let dl_display = cfg_pl
-        .map(|c| crate::config::resolve_playlist_library_dir(&state.home, &state.cfg, c))
-        .unwrap_or_else(|| {
-            crate::config::resolve_path(&state.home, &state.cfg.library_dir)
-                .join(crate::config::sanitize_name(&pl.name))
-        })
-        .display()
-        .to_string();
 
     let mut form = Column::new().spacing(16).padding(Padding {
         top: 6.0,
@@ -2070,14 +2061,6 @@ pub(super) fn view_playlist_settings_panel<'a>(
         p,
         "Files",
         column![
-            path_card(
-                "Playlist .m3u8 folder",
-                super::copy::PL_DOWNLOADS_DIR_DESC,
-                dl_display,
-                Message::PickPlaylistDownloadsDir,
-                has_custom_dl.then_some(Message::ResetPlaylistDownloadsDir),
-                Message::EditPlaylistDownloadsDir,
-            ),
             path_card(
                 "Markdown file",
                 super::copy::PL_MD_FILE_DESC,

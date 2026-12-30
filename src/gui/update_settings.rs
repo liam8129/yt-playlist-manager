@@ -37,13 +37,11 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             let default_name = match kind {
                 crate::sync::MigrateKind::Downloads => "library",
                 crate::sync::MigrateKind::Playlists => "playlists",
-                crate::sync::MigrateKind::PlaylistDownloads(_) => return Task::none(),
             };
             let default_abs = state.home.join(default_name).display().to_string();
             match kind {
                 crate::sync::MigrateKind::Downloads => state.settings.downloads_dir = default_abs,
                 crate::sync::MigrateKind::Playlists => state.settings.playlists_dir = default_abs,
-                crate::sync::MigrateKind::PlaylistDownloads(_) => return Task::none(),
             }
             request_global_dir_change(state, kind)
         }
@@ -78,7 +76,6 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
                                     .display()
                                     .to_string();
                         }
-                        crate::sync::MigrateKind::PlaylistDownloads(_) => {}
                     }
                     reload_all(state);
                     sync_raw_editor_if_visible(state);
@@ -100,7 +97,6 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
                     crate::sync::MigrateKind::Playlists => {
                         state.settings.playlists_dir = modal.old_dir;
                     }
-                    crate::sync::MigrateKind::PlaylistDownloads(_) => {}
                 }
             }
             Task::none()
@@ -840,7 +836,6 @@ fn request_global_dir_change(
             "playlists",
             &state.cfg.playlists_dir,
         ),
-        crate::sync::MigrateKind::PlaylistDownloads(_) => return Task::none(),
     };
     if raw_str.is_empty() {
         return Task::none();
@@ -886,7 +881,6 @@ fn request_global_dir_change(
                 crate::sync::MigrateKind::Playlists => {
                     state.settings.playlists_dir = new_abs.display().to_string();
                 }
-                crate::sync::MigrateKind::PlaylistDownloads(_) => {}
             }
             reload_all(state);
             sync_raw_editor_if_visible(state);

@@ -694,7 +694,6 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                     crate::sync::MigrateKind::Playlists => {
                         state.settings.playlists_dir = modal.old_dir;
                     }
-                    crate::sync::MigrateKind::PlaylistDownloads(_) => {}
                 }
                 return Task::none();
             }
