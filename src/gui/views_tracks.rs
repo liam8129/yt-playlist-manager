@@ -1224,6 +1224,7 @@ struct EllipsisText {
     content: String,
     size: f32,
     color: Color,
+    hover_color: Option<Color>,
     font: iced::Font,
     shrink: bool,
 }
@@ -1337,13 +1338,17 @@ where
         _theme: &Theme,
         _style: &adv_renderer::Style,
         layout: Layout<'_>,
-        _cursor: iced::mouse::Cursor,
+        cursor: iced::mouse::Cursor,
         viewport: &iced::Rectangle,
     ) {
         let bounds = layout.bounds();
         let Some(clip) = bounds.intersection(viewport) else {
             return;
         };
+        let draw_color = self
+            .hover_color
+            .filter(|_| cursor.is_over(bounds))
+            .unwrap_or(self.color);
         let st = tree.state.downcast_ref::<EllipsisState>();
         renderer.fill_text(
             AdvText {
@@ -1358,7 +1363,7 @@ where
                 wrapping: text::Wrapping::None,
             },
             iced::Point::new(bounds.x, bounds.y + bounds.height * 0.5),
-            self.color,
+            draw_color,
             clip,
         );
     }
@@ -1387,6 +1392,7 @@ pub fn ellipsis_text<'a>(
         content: content.into(),
         size,
         color,
+        hover_color: None,
         font: iced::Font::DEFAULT,
         shrink: false,
     })
@@ -1402,6 +1408,24 @@ pub fn ellipsis_text_shrink<'a>(
         content: content.into(),
         size,
         color,
+        hover_color: None,
+        font: iced::Font::DEFAULT,
+        shrink: true,
+    })
+}
+
+/// Shrink-wrapped `ellipsis_text` that swaps to `hover_color` while the cursor is over it.
+fn ellipsis_text_link<'a>(
+    content: impl Into<String>,
+    size: f32,
+    color: Color,
+    hover_color: Color,
+) -> Element<'a, Message> {
+    Element::new(EllipsisText {
+        content: content.into(),
+        size,
+        color,
+        hover_color: Some(hover_color),
         font: iced::Font::DEFAULT,
         shrink: true,
     })
@@ -1575,16 +1599,16 @@ fn view_compact_track_row<'a>(
         ellipsis_text(sub, 11.0, p.muted)
     } else {
         let channel_url = track_channel_url(pl, &t.id, uploader);
-        let up_btn = button(text(uploader).size(11.0).wrapping(text::Wrapping::None))
+        let up_btn = button(ellipsis_text_link(uploader, 11.0, p.muted, p.text))
             .padding(0)
             .on_press(Message::OpenUrl(channel_url))
             .style(move |_, s| style::link_text_button(p, matches!(s, button::Status::Hovered)));
         row![
-            container(up_btn).clip(true),
-            text(format!(" · {dur}"))
+            text(format!("{dur} · "))
                 .size(11.0)
                 .color(p.muted)
                 .wrapping(text::Wrapping::None),
+            container(up_btn).width(Length::Shrink).clip(true),
         ]
         .align_y(Vertical::Center)
         .into()
@@ -1906,20 +1930,16 @@ fn view_grid_track_card<'a>(
         ellipsis_text(sub, 11.0, p.muted)
     } else {
         let channel_url = track_channel_url(pl, &t.id, uploader);
-        let up_btn = button(text(uploader).size(11.0).wrapping(text::Wrapping::None))
+        let up_btn = button(ellipsis_text_link(uploader, 11.0, p.muted, p.text))
             .padding(0)
             .on_press(Message::OpenUrl(channel_url))
             .style(move |_, s| style::link_text_button(p, matches!(s, button::Status::Hovered)));
         row![
-            text(format!("{num_str} · "))
+            text(format!("{num_str} · {dur} · "))
                 .size(11.0)
                 .color(p.muted)
                 .wrapping(text::Wrapping::None),
-            container(up_btn).clip(true),
-            text(format!(" · {dur}"))
-                .size(11.0)
-                .color(p.muted)
-                .wrapping(text::Wrapping::None),
+            container(up_btn).width(Length::Shrink).clip(true),
         ]
         .align_y(Vertical::Center)
         .into()
