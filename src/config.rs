@@ -276,16 +276,48 @@ pub fn sanitize_name(name: &str) -> String {
     let cleaned: String = name
         .trim()
         .chars()
-        .map(|c| match c {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            _ => c,
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
         })
         .collect();
-
-    if cleaned.is_empty() {
-        "playlist".to_string()
+    let trimmed = cleaned.trim_end_matches([' ', '.']);
+    if trimmed.is_empty() {
+        return "playlist".to_string();
+    }
+    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    let is_reserved = matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved {
+        format!("_{trimmed}")
     } else {
-        cleaned
+        trimmed.to_string()
     }
 }
 
@@ -356,6 +388,11 @@ mod tests {
     fn sanitizes_unsafe_filename_characters() {
         assert_eq!(sanitize_name("My: Best/Mix?"), "My_ Best_Mix_");
         assert_eq!(sanitize_name("   "), "playlist");
+        assert_eq!(sanitize_name("..."), "playlist");
+        assert_eq!(sanitize_name("Mix..."), "Mix");
+        assert_eq!(sanitize_name("CON"), "_CON");
+        assert_eq!(sanitize_name("nul.txt"), "_nul.txt");
+        assert_eq!(sanitize_name("a\nb\tc"), "a_b_c");
     }
 
     #[test]

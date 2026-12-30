@@ -698,6 +698,7 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
         }
         Message::DismissDepsPrompt => {
             state.deps_prompt_dismissed = true;
+            flush_gui_state(state);
             Task::none()
         }
         Message::NetStatusChecked(is_online) => {

@@ -101,14 +101,14 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let p = state.palette();
 
     let has_existing_content = !state.playlists.is_empty() || !state.downloaded_ids.is_empty();
+    let missing_required = state.tool_report.ytdlp.is_none()
+        || state.tool_report.ffmpeg.is_none()
+        || state.tool_report.js_runtime.is_none();
+    let missing_optional = state.tool_report.firefox.is_none();
     let show_deps_gate = !state.boot_loading
         && state.page != NavPage::Settings
         && !has_existing_content
-        && !state.deps_prompt_dismissed
-        && (state.tool_report.ytdlp.is_none()
-            || state.tool_report.ffmpeg.is_none()
-            || state.tool_report.firefox.is_none()
-            || state.tool_report.js_runtime.is_none());
+        && (missing_required || (missing_optional && !state.deps_prompt_dismissed));
 
     let content: Element<'_, Message> = if state.boot_loading {
         container(space())

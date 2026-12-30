@@ -692,6 +692,7 @@ pub(super) fn snapshot_gui_state(state: &AppState) -> SavedGuiState {
         sections_scroll_y: state.sections_scroll_y,
         home_scroll_y: state.home_scroll_y,
         settings_scroll_y: state.settings_scroll_y,
+        deps_prompt_dismissed: state.deps_prompt_dismissed,
     }
 }
 

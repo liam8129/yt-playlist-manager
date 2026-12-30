@@ -621,7 +621,7 @@ fn switch_profile(state: &mut AppState, target_home: PathBuf, is_sandbox: bool) 
     state.active_section = None;
     state.active_status = None;
     state.page = NavPage::PlaylistsHome;
-    state.deps_prompt_dismissed = false;
+    state.deps_prompt_dismissed = persist::load(&state.home).deps_prompt_dismissed;
     state.push_preview = None;
     state.push_modal = None;
     state.push_warning = None;

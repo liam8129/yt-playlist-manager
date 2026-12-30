@@ -4,7 +4,7 @@ use super::style;
 use super::{AppState, Message, NavPage};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, button, column, container, image, row, rule, scrollable, space, svg, text,
+    Column, Row, button, column, container, image, row, rule, scrollable, space, stack, svg, text,
     text_input,
 };
 use iced::{ContentFit, Element, Length, Padding};
@@ -40,8 +40,8 @@ pub fn view_playlists_home(state: &AppState) -> Element<'_, Message> {
         })
         .collect();
 
-    let body: Element<'_, Message> = if state.playlists.is_empty() {
-        container(
+    if state.playlists.is_empty() {
+        let empty = container(
             column![
                 svg(state.icons.error_icon.clone()).width(140).height(140),
                 text("No playlists connected yet.").size(24).color(p.muted),
@@ -56,9 +56,25 @@ pub fn view_playlists_home(state: &AppState) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .into()
-    } else {
+        .center_y(Length::Fill);
+
+        let top_header = container(header)
+            .width(Length::Fill)
+            .padding(Padding {
+                top: 22.0,
+                right: 26.0,
+                bottom: 0.0,
+                left: 26.0,
+            });
+
+        return container(stack![empty, top_header])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| style::pane_bg(p.main_bg))
+            .into();
+    }
+
+    let body: Element<'_, Message> = {
         let mut section_cards: Vec<(usize, usize, &super::LoadedPlaylist, &crate::markdown::Section)> =
             Vec::new();
         for (pl_idx, pl) in state.playlists.iter().enumerate() {

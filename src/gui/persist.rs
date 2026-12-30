@@ -101,6 +101,7 @@ pub struct SavedGuiState {
     pub sections_scroll_y: f32,
     pub home_scroll_y: f32,
     pub settings_scroll_y: f32,
+    pub deps_prompt_dismissed: bool,
 }
 
 impl Default for SavedGuiState {
@@ -127,6 +128,7 @@ impl Default for SavedGuiState {
             sections_scroll_y: 0.0,
             home_scroll_y: 0.0,
             settings_scroll_y: 0.0,
+            deps_prompt_dismissed: false,
         }
     }
 }
@@ -213,6 +215,7 @@ mod tests {
             sections_scroll_y: 40.0,
             home_scroll_y: 15.0,
             settings_scroll_y: 80.0,
+            deps_prompt_dismissed: true,
         };
         save(&dir, &sample).expect("save gui state");
         let loaded = load(&dir);
@@ -220,6 +223,7 @@ mod tests {
         assert_eq!(loaded.active_playlist.as_deref(), Some("Sample Mix"));
         assert_eq!(loaded.active_status, Some(StatusFilter::Pending));
         assert_eq!(loaded.mode, "Raw");
+        assert!(loaded.deps_prompt_dismissed);
 
         let mut gui_cfg = GuiConfig {
             light_mode: true,

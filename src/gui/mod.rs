@@ -585,7 +585,7 @@ fn boot(
         installing_js_runtime: false,
         deps_status: None,
         deps_error: None,
-        deps_prompt_dismissed: false,
+        deps_prompt_dismissed: saved.deps_prompt_dismissed,
         online: true,
         checking_net: true,
         last_net_check_at: Instant::now(),
