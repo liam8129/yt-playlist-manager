@@ -121,13 +121,11 @@ pub fn run(home: &Path, cfg: &Config) -> Result<(), String> {
         Arc::clone(&quit_requested),
     );
 
-    let (sf_bytes, default_font) = detect_san_francisco_font();
-    let consolas_bytes = detect_consolas_font();
     tray::init();
 
     let boot_focus = Arc::clone(&focus_requested);
     let boot_quit = Arc::clone(&quit_requested);
-    let mut app = iced::daemon(
+    let app = iced::daemon(
         move || {
             boot(
                 home.clone(),
@@ -154,16 +152,9 @@ pub fn run(home: &Path, cfg: &Config) -> Result<(), String> {
             Theme::Dark
         }
     })
-    .default_font(default_font)
+    .default_font(Font::DEFAULT)
     .subscription(subscription)
     .antialiasing(true);
-
-    if let Some(bytes) = sf_bytes {
-        app = app.font(bytes);
-    }
-    for bytes in consolas_bytes {
-        app = app.font(bytes);
-    }
 
     let res = app.run().map_err(|e| format!("GUI error: {e}"));
     tray::shutdown();
@@ -348,11 +339,7 @@ fn boot(
         TrackLayout::List
     };
 
-    let console_font = if cfg!(windows) {
-        Font::with_name("Consolas")
-    } else {
-        Font::MONOSPACE
-    };
+    let console_font = Font::MONOSPACE;
 
     let interval_mins = cfg
         .sync_interval_minutes

@@ -249,13 +249,17 @@ pub fn run(
             dry_run,
             yes,
         } => {
+            let with_hint = |err: String| match push::innertube_warning(&err) {
+                Some(hint) => format!("{err}\nHint: {hint}"),
+                None => err,
+            };
             let _ = sync::discover_folder_playlists(home, cfg);
             if interactive_stdin {
-                push::run(home, cfg, &target, dry_run, yes)?;
+                push::run(home, cfg, &target, dry_run, yes).map_err(with_hint)?;
                 return Ok(Vec::new());
             }
             if dry_run {
-                let plan = push::preview(home, cfg, &target)?;
+                let plan = push::preview(home, cfg, &target).map_err(with_hint)?;
                 return Ok(vec![
                     format!(
                         "Fetched {} remote item(s) (local .md has {} active track(s)).",
@@ -275,7 +279,7 @@ pub fn run(
                     "Pass --dry-run or --yes when running `push` inside console.".to_string(),
                 );
             }
-            let summary = push::execute_with_logs(home, cfg, &target, None)?;
+            let summary = push::execute_with_logs(home, cfg, &target, None).map_err(with_hint)?;
             Ok(vec![format!(
                 "Push complete: deleted {}, added {}, reordered {}.",
                 summary.deleted, summary.added, summary.moves

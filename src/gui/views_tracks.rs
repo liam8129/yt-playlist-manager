@@ -2332,7 +2332,7 @@ fn view_raw_editor(state: &AppState, p: style::Palette) -> Element<'_, Message> 
         .key_binding(super::raw_editor::raw_key_binding)
         .highlight_with::<MarkdownHighlighter>(state.query.clone(), |tok, theme| {
             let light_mode = matches!(theme, iced::Theme::Light);
-            tok.to_format(iced::Font::with_name("Consolas"), light_mode)
+            tok.to_format(iced::Font::MONOSPACE, light_mode)
         })
         .font(mono)
         .size(12.5)
@@ -3202,7 +3202,7 @@ pub fn view_push_diff_modal<'a>(
                     },
                     |tok, theme| {
                         let light_mode = matches!(theme, iced::Theme::Light);
-                        tok.to_format(iced::Font::with_name("Consolas"), light_mode)
+                        tok.to_format(iced::Font::MONOSPACE, light_mode)
                     },
                 )
                 .font(mono)

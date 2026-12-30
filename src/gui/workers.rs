@@ -1,4 +1,4 @@
-//! Background loaders, thumbnail decoding, sync/update task launchers, and font lookup.
+//! Background loaders, thumbnail decoding, and sync/update task launchers.
 
 use super::actions::clean_failure_reason;
 use super::console::push_log;
@@ -10,10 +10,10 @@ use crate::markdown;
 use crate::push;
 use crate::sync;
 use iced::widget::image;
-use iced::{Font, Task};
+use iced::Task;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub(super) fn trigger_daemon_sync(
     state: &mut AppState,
@@ -625,55 +625,5 @@ pub(super) fn spawn_missing_thumbs(state: &mut AppState) -> Task<Message> {
         },
         Message::ThumbsLoaded,
     )
-}
-
-pub(super) fn detect_consolas_font() -> Vec<Vec<u8>> {
-    let mut out = Vec::new();
-    let Some(w) = std::env::var_os("WINDIR") else {
-        return out;
-    };
-    let fonts_dir = PathBuf::from(w).join("Fonts");
-    for name in ["consola.ttf", "consolab.ttf"] {
-        if let Ok(bytes) = fs::read(fonts_dir.join(name)) {
-            out.push(bytes);
-        }
-    }
-    out
-}
-
-pub(super) fn detect_san_francisco_font() -> (Option<Vec<u8>>, Font) {
-    if cfg!(target_os = "macos") {
-        // macOS system font is already San Francisco
-        return (None, Font::DEFAULT);
-    }
-
-    let mut dirs = Vec::new();
-    if let Some(w) = std::env::var_os("WINDIR") {
-        dirs.push(PathBuf::from(w).join("Fonts"));
-    }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        dirs.push(PathBuf::from(local).join("Microsoft").join("Windows").join("Fonts"));
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        let h = PathBuf::from(home);
-        dirs.push(h.join(".local/share/fonts"));
-        dirs.push(PathBuf::from("/usr/share/fonts"));
-    }
-
-    for dir in dirs {
-        for name in [
-            "SF-Pro-Text-Regular.otf",
-            "SF-Pro-Display-Regular.otf",
-            "SFProText-Regular.ttf",
-            "SFProDisplay-Regular.ttf",
-        ] {
-            let p = dir.join(name);
-            if let Ok(bytes) = fs::read(p) {
-                return (Some(bytes), Font::with_name("SF Pro Text"));
-            }
-        }
-    }
-
-    (None, Font::DEFAULT)
 }
 
