@@ -20,7 +20,8 @@ use iced::advanced::{Clipboard, Layout, Shell, Widget};
 use iced::{Color, ContentFit, Element, Length, Padding, Pixels};
 
 struct TrackEntry<'a> {
-    num: usize,
+    num: Option<usize>,
+    raw_num: usize,
     section_idx: Option<usize>,
     item_idx: usize,
     sec_name: &'a str,
@@ -808,6 +809,21 @@ fn view_visual_tracks<'a>(
     let q = state.query.trim().to_lowercase();
     let mut matching: Vec<TrackEntry<'a>> = Vec::new();
     let mut track_num = 0usize;
+    let mut raw_num = 0usize;
+
+    let include_queued = state
+        .cfg
+        .playlists
+        .get(state.active_pl)
+        .is_some_and(|c| c.source_of_truth != crate::config::SourceOfTruth::Remote);
+    let next_display_num = |t: &crate::markdown::Track, track_num: &mut usize| {
+        if counts_in_remote_order(pl, t, include_queued) {
+            *track_num += 1;
+            Some(*track_num)
+        } else {
+            None
+        }
+    };
 
     let status_matches = |t: &crate::markdown::Track| {
         let Some(want) = state.active_status else {
@@ -825,10 +841,12 @@ fn view_visual_tracks<'a>(
     match active_sec {
         None => {
             for (item_idx, t) in pl.doc.root_tracks.iter().enumerate() {
-                track_num += 1;
+                raw_num += 1;
+                let num = next_display_num(t, &mut track_num);
                 if status_matches(t) && track_matches_query(pl, &pl.name, t, &q) {
                     matching.push(TrackEntry {
-                        num: track_num,
+                        num,
+                        raw_num,
                         section_idx: None,
                         item_idx,
                         sec_name: &pl.name,
@@ -838,10 +856,12 @@ fn view_visual_tracks<'a>(
             }
             for (sec_idx, sec) in pl.doc.sections.iter().enumerate() {
                 for (item_idx, t) in sec.tracks.iter().enumerate() {
-                    track_num += 1;
+                    raw_num += 1;
+                    let num = next_display_num(t, &mut track_num);
                     if status_matches(t) && track_matches_query(pl, &sec.title, t, &q) {
                         matching.push(TrackEntry {
-                            num: track_num,
+                            num,
+                            raw_num,
                             section_idx: Some(sec_idx),
                             item_idx,
                             sec_name: &sec.title,
@@ -852,16 +872,29 @@ fn view_visual_tracks<'a>(
             }
         }
         Some(idx) => {
-            track_num = pl.doc.root_tracks.len();
+            raw_num = pl.doc.root_tracks.len();
+            track_num = pl
+                .doc
+                .root_tracks
+                .iter()
+                .filter(|t| counts_in_remote_order(pl, t, include_queued))
+                .count();
             for (sec_idx, sec) in pl.doc.sections.iter().enumerate() {
                 if sec_idx < idx {
-                    track_num += sec.tracks.len();
+                    raw_num += sec.tracks.len();
+                    track_num += sec
+                        .tracks
+                        .iter()
+                        .filter(|t| counts_in_remote_order(pl, t, include_queued))
+                        .count();
                 } else if sec_idx == idx {
                     for (item_idx, t) in sec.tracks.iter().enumerate() {
-                        track_num += 1;
+                        raw_num += 1;
+                        let num = next_display_num(t, &mut track_num);
                         if track_matches_query(pl, &sec.title, t, &q) {
                             matching.push(TrackEntry {
-                                num: track_num,
+                                num,
+                                raw_num,
                                 section_idx: Some(idx),
                                 item_idx,
                                 sec_name: &sec.title,
@@ -1559,7 +1592,7 @@ fn view_compact_track_row<'a>(
 
     let mut card_row = row![
         side_line,
-        text(entry.num.to_string())
+        text(format_track_num(entry.num))
             .size(11.5)
             .font(state.mono_font)
             .color(p.dim)
@@ -1667,7 +1700,7 @@ fn view_compact_track_row<'a>(
         .on_right_press(Message::OpenTrackContextMenu(
             entry.section_idx,
             entry.item_idx,
-            entry.num,
+            entry.raw_num,
             t.id.clone(),
             raw_title.to_string(),
             is_retryable,
@@ -1860,10 +1893,11 @@ fn view_grid_track_card<'a>(
         .map(|sec| format!("{}:{:02}", sec / 60, sec % 60))
         .unwrap_or_else(|| "--:--".to_string());
     let uploader = track_uploader(pl, t);
+    let num_str = format_track_num(entry.num);
     let sub = if uploader.is_empty() {
-        format!("{} · {dur}", entry.num)
+        format!("{num_str} · {dur}")
     } else {
-        format!("{} · {uploader} · {dur}", entry.num)
+        format!("{num_str} · {uploader} · {dur}")
     };
 
     let raw_title = display_track_title(pl, t);
@@ -1877,7 +1911,7 @@ fn view_grid_track_card<'a>(
             .on_press(Message::OpenUrl(channel_url))
             .style(move |_, s| style::link_text_button(p, matches!(s, button::Status::Hovered)));
         row![
-            text(format!("{} · ", entry.num))
+            text(format!("{num_str} · "))
                 .size(11.0)
                 .color(p.muted)
                 .wrapping(text::Wrapping::None),
@@ -2051,7 +2085,7 @@ fn view_grid_track_card<'a>(
         .on_right_press(Message::OpenTrackContextMenu(
             entry.section_idx,
             entry.item_idx,
-            entry.num,
+            entry.raw_num,
             t.id.clone(),
             raw_title.to_string(),
             is_retryable,
@@ -2067,6 +2101,25 @@ fn view_grid_track_card<'a>(
     } else {
         clickable_card.into()
     }
+}
+
+fn counts_in_remote_order(
+    pl: &super::LoadedPlaylist,
+    t: &crate::markdown::Track,
+    include_queued: bool,
+) -> bool {
+    if !pl.archived_ids.contains(&t.id) {
+        return true;
+    }
+    include_queued
+        && pl
+            .cached_tracks
+            .iter()
+            .any(|c| c.id == t.id && c.queued_for_push)
+}
+
+fn format_track_num(num: Option<usize>) -> String {
+    num.map_or_else(|| "—".to_string(), |n| n.to_string())
 }
 
 fn track_status(downloaded: bool, unavail: bool) -> StatusFilter {
