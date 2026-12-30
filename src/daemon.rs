@@ -248,6 +248,8 @@ pub fn spawn_detached(home: &Path) -> Result<String, String> {
         ));
     }
 
+    // Clear any stale pause flag from the previous session so starting the daemon runs immediately.
+    let _ = set_paused(home, false);
     let log_path = log_file_path(home);
     spawn_detached_ypm(home, &["daemon"], "YPM_DAEMON_DETACHED")?;
 
