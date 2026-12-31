@@ -2143,11 +2143,11 @@ fn format_track_num(num: Option<usize>) -> String {
 }
 
 fn track_status(downloaded: bool, archived: bool, unavailable: bool) -> StatusFilter {
-    if archived || (downloaded && unavailable) {
+    if downloaded && (archived || unavailable) {
         StatusFilter::Archived
     } else if downloaded {
         StatusFilter::Downloaded
-    } else if unavailable {
+    } else if archived || unavailable {
         StatusFilter::Deleted
     } else {
         StatusFilter::Pending
@@ -3375,4 +3375,19 @@ pub fn view_push_diff_modal<'a>(
             left: 0.0,
         })
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn track_status_requires_download_for_archived() {
+        assert_eq!(track_status(true, true, false), StatusFilter::Archived);
+        assert_eq!(track_status(true, false, true), StatusFilter::Archived);
+        assert_eq!(track_status(false, true, false), StatusFilter::Deleted);
+        assert_eq!(track_status(false, false, true), StatusFilter::Deleted);
+        assert_eq!(track_status(true, false, false), StatusFilter::Downloaded);
+        assert_eq!(track_status(false, false, false), StatusFilter::Pending);
+    }
 }
