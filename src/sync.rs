@@ -1140,18 +1140,12 @@ fn prepare_remote_sync(
             sections: Vec::new(),
         }
     };
-    // Preserve any real titles/uploaders already recorded in `.md` before syncing remote placeholders.
-    for t in doc.all_tracks() {
-        if !markdown::needs_metadata(&t.title, &t.id) && !is_unavailable_title(&t.title) {
-            let entry = track_cache.ensure_mut(&t.id);
-            if entry.title.trim().is_empty() || is_unavailable_title(&entry.title) {
-                entry.title = t.title.clone();
-            }
-            if entry.uploader.trim().is_empty() && !t.uploader.trim().is_empty() {
-                entry.uploader = t.uploader.clone();
-            }
-        }
-    }
+    let is_remote_only = pl.source_of_truth == config::SourceOfTruth::Remote;
+    seed_track_cache_from_doc(
+        &doc,
+        &mut track_cache,
+        is_remote_only && cfg.archive_mode == config::ArchiveMode::Safe,
+    );
 
     let prev_archived: HashSet<String> = track_cache
         .tracks
@@ -1164,7 +1158,6 @@ fn prepare_remote_sync(
         .iter()
         .map(String::as_str)
         .collect();
-    let is_remote_only = pl.source_of_truth == config::SourceOfTruth::Remote;
     let prev_base = (!is_remote_only && !prev_remote_set.is_empty()).then_some(&prev_remote_set);
     let before_titles: HashMap<String, String> = doc
         .all_tracks()
@@ -1544,6 +1537,26 @@ fn sync_with_remote(
     cache::append_history(home, &summary);
     let deferred = matches!(pass, DownloadPass::FreshOnly).then_some((doc, track_cache));
     Ok((summary, deferred))
+}
+
+/// Preserves real titles/uploaders from `.md` in `track_cache` before syncing remote data.
+/// When `seed_bare_ids` is true (read-only + Safe archive), bare URLs are seeded too so pull #1 archives consistently.
+fn seed_track_cache_from_doc(doc: &PlaylistDoc, track_cache: &mut TrackCache, seed_bare_ids: bool) {
+    for t in doc.all_tracks() {
+        let has_real_title =
+            !markdown::needs_metadata(&t.title, &t.id) && !is_unavailable_title(&t.title);
+        if has_real_title {
+            let entry = track_cache.ensure_mut(&t.id);
+            if entry.title.trim().is_empty() || is_unavailable_title(&entry.title) {
+                entry.title = t.title.clone();
+            }
+            if entry.uploader.trim().is_empty() && !t.uploader.trim().is_empty() {
+                entry.uploader = t.uploader.clone();
+            }
+        } else if seed_bare_ids {
+            let _ = track_cache.ensure_mut(&t.id);
+        }
+    }
 }
 
 fn restore_cached_titles(doc: &mut PlaylistDoc, track_cache: &TrackCache) {
@@ -3685,5 +3698,30 @@ mod tests {
         tags.extend_from_slice(comment.as_bytes());
 
         assert_eq!(extract_picture_from_opus_tags(&tags).as_deref(), Some(fake_img.as_slice()));
+    }
+
+    #[test]
+    fn seed_bare_ids_archives_missing_bare_url_on_first_safe_pull() {
+        let doc = markdown::parse(
+            "# Sample\n* [Live Track](https://youtu.be/test_vid_live)\n* https://youtu.be/test_vid_bare\n",
+            "Sample",
+            "",
+        );
+        let remote = vec![markdown::RemoteTrack {
+            id: "test_vid_live".to_string(),
+            title: "Live Track".to_string(),
+            uploader: "Sample Creator".to_string(),
+        }];
+
+        let mut tc = TrackCache::default();
+        seed_track_cache_from_doc(&doc, &mut tc, true);
+        cache::upsert_remote_tracks(&mut tc, &remote, config::ArchiveMode::Safe, true);
+        assert!(tc.find("test_vid_bare").unwrap().archived);
+        assert!(!tc.find("test_vid_live").unwrap().archived);
+
+        // Non-safe / non-read-only keeps bare URLs unseeded until hydrated.
+        let mut tc_both = TrackCache::default();
+        seed_track_cache_from_doc(&doc, &mut tc_both, false);
+        assert!(tc_both.find("test_vid_bare").is_none());
     }
 }
