@@ -1650,7 +1650,109 @@ fn tracks_needing_metadata(
         .collect()
 }
 
+const WATCH_VIDEOS_BATCH_SIZE: usize = 50;
+
+fn watch_videos_url(ids: &[&str]) -> String {
+    format!(
+        "https://www.youtube.com/watch_videos?video_ids={}",
+        ids.join(",")
+    )
+}
+
+/// Fetches basic track metadata (`title`, `uploader`, `duration`, `channel_id`) via YouTube's
+/// `watch_videos` temporary playlist in chunks of 50. Omitted/dead IDs are simply absent from the map.
+fn fetch_tracks_batch(
+    ytdlp: &Path,
+    browser: &str,
+    ids: &[String],
+    cancel: Option<&AtomicBool>,
+) -> HashMap<String, (RemoteTrack, Option<u64>, String)> {
+    let mut resolved = HashMap::new();
+    for chunk in ids.chunks(WATCH_VIDEOS_BATCH_SIZE) {
+        if is_cancelled(cancel) {
+            break;
+        }
+        let id_refs: Vec<&str> = chunk.iter().map(String::as_str).collect();
+        let url = watch_videos_url(&id_refs);
+        let args = [
+            "--flat-playlist",
+            "--compat-options",
+            "no-youtube-channel-redirect",
+            "-J",
+            &url,
+        ];
+        let Ok(out) = run_ytdlp_with_cookie_fallback(ytdlp, browser, &args, cancel) else {
+            continue;
+        };
+        let raw = String::from_utf8_lossy(&out.stdout);
+        let Ok(mut pl) = parse_ytdlp_playlist_json(&raw, &url) else {
+            continue;
+        };
+        for t in pl.tracks {
+            if is_unavailable_title(&t.title) {
+                continue;
+            }
+            let dur = pl.durations.remove(&t.id).flatten();
+            let cid = pl.channel_ids.remove(&t.id).unwrap_or_default();
+            resolved.insert(t.id.clone(), (t, dur, cid));
+        }
+    }
+    resolved
+}
+
+fn unresolved_metadata_ids(
+    missing: &[(String, bool)],
+    resolved: &HashMap<String, (RemoteTrack, Option<u64>, String)>,
+) -> Vec<(String, bool)> {
+    missing
+        .iter()
+        .filter(|(id, _)| !resolved.contains_key(id))
+        .cloned()
+        .collect()
+}
+
+fn apply_hydrated_track(
+    home: &Path,
+    doc: &mut PlaylistDoc,
+    track_cache: &mut TrackCache,
+    id: &str,
+    needs_title: bool,
+    info: &RemoteTrack,
+    dur: Option<u64>,
+    channel_id: &str,
+) {
+    let entry = track_cache.ensure_mut(id);
+    if needs_title || entry.title.trim().is_empty() {
+        entry.title = info.title.clone();
+    }
+    if !info.uploader.is_empty() && (needs_title || entry.uploader.trim().is_empty()) {
+        entry.uploader = info.uploader.clone();
+    }
+    if dur.is_some() {
+        entry.duration = dur;
+    }
+    if !channel_id.is_empty() && entry.channel_id.trim().is_empty() {
+        entry.channel_id = channel_id.to_string();
+    }
+    if needs_title {
+        let _ = ensure_track_thumb(home, id);
+        let apply = |tracks: &mut Vec<markdown::Track>| {
+            for t in tracks.iter_mut().filter(|t| t.id == id) {
+                t.title = info.title.clone();
+                if t.uploader.trim().is_empty() && !info.uploader.is_empty() {
+                    t.uploader = info.uploader.clone();
+                }
+            }
+        };
+        apply(&mut doc.root_tracks);
+        for sec in &mut doc.sections {
+            apply(&mut sec.tracks);
+        }
+    }
+}
+
 /// Fetches metadata for tracks missing a real title (and missing durations when `fill_missing_durations` is true).
+/// Uses batched `watch_videos` lookups for 2+ tracks, then falls back to parallel single-track lookups for omitted IDs.
 #[allow(clippy::too_many_arguments)]
 fn hydrate_missing_track_metadata(
     home: &Path,
@@ -1668,53 +1770,81 @@ fn hydrate_missing_track_metadata(
     }
 
     let mut updated = false;
-    for (id, needs_title) in missing {
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            break;
+    let batch_resolved = if missing.len() >= 2 && !is_cancelled(cancel) {
+        if let Ok(ytdlp) = require_ytdlp(home, cfg) {
+            let ids: Vec<String> = missing.iter().map(|(id, _)| id.clone()).collect();
+            emit(
+                log_tx,
+                format!(
+                    "[{playlist_name}] Fetching metadata for {} track(s)...",
+                    ids.len()
+                ),
+            );
+            fetch_tracks_batch(&ytdlp, &cfg.cookies_from_browser, &ids, cancel)
+        } else {
+            HashMap::new()
         }
-        emit(
-            log_tx,
-            format!("[{playlist_name}] Fetching metadata for {id}..."),
-        );
-        match fetch_single_track_info(home, cfg, &id) {
-            Ok((info, dur)) => {
-                let entry = track_cache.ensure_mut(&id);
-                if needs_title || entry.title.trim().is_empty() {
-                    entry.title = info.title.clone();
+    } else {
+        HashMap::new()
+    };
+
+    for (id, needs_title) in &missing {
+        if let Some((info, dur, cid)) = batch_resolved.get(id) {
+            apply_hydrated_track(home, doc, track_cache, id, *needs_title, info, *dur, cid);
+            updated = true;
+        }
+    }
+
+    let fallback = unresolved_metadata_ids(&missing, &batch_resolved);
+    if fallback.is_empty() || is_cancelled(cancel) {
+        return updated;
+    }
+
+    let worker_count = cfg.download_concurrency.max(1).min(fallback.len());
+    let queue = Mutex::new(VecDeque::from(fallback));
+    let results: Mutex<Vec<(String, bool, Result<(RemoteTrack, Option<u64>), String>)>> =
+        Mutex::new(Vec::new());
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| loop {
+                if is_cancelled(cancel) {
+                    break;
                 }
-                if !info.uploader.is_empty() && (needs_title || entry.uploader.trim().is_empty()) {
-                    entry.uploader = info.uploader.clone();
-                }
-                if dur.is_some() {
-                    entry.duration = dur;
-                }
-                if needs_title {
-                    let _ = ensure_track_thumb(home, &id);
-                    let apply = |tracks: &mut Vec<markdown::Track>| {
-                        for t in tracks.iter_mut().filter(|t| t.id == id) {
-                            t.title = info.title.clone();
-                            if t.uploader.trim().is_empty() && !info.uploader.is_empty() {
-                                t.uploader = info.uploader.clone();
-                            }
-                        }
-                    };
-                    apply(&mut doc.root_tracks);
-                    for sec in &mut doc.sections {
-                        apply(&mut sec.tracks);
-                    }
-                }
-                updated = true;
-            }
-            Err(err) => {
-                if is_unavailable_error(&err) {
-                    let entry = track_cache.ensure_mut(&id);
-                    entry.unavailable = true;
-                    updated = true;
-                }
+                let next = queue.lock().ok().and_then(|mut q| q.pop_front());
+                let Some((id, needs_title)) = next else {
+                    break;
+                };
                 emit(
                     log_tx,
-                    format!("[{playlist_name}] Metadata lookup failed for {id}: {err}"),
+                    format!("[{playlist_name}] Fetching metadata for {id}..."),
                 );
+                let res = fetch_single_track_info(home, cfg, &id);
+                if let Ok(mut out) = results.lock() {
+                    out.push((id, needs_title, res));
+                }
+            });
+        }
+    });
+
+    if let Ok(finished) = results.into_inner() {
+        for (id, needs_title, res) in finished {
+            match res {
+                Ok((info, dur)) => {
+                    apply_hydrated_track(home, doc, track_cache, &id, needs_title, &info, dur, "");
+                    updated = true;
+                }
+                Err(err) => {
+                    if is_unavailable_error(&err) {
+                        let entry = track_cache.ensure_mut(&id);
+                        entry.unavailable = true;
+                        updated = true;
+                    }
+                    emit(
+                        log_tx,
+                        format!("[{playlist_name}] Metadata lookup failed for {id}: {err}"),
+                    );
+                }
             }
         }
     }
@@ -3929,5 +4059,35 @@ mod tests {
         assert!(connect(&home, &mut cfg, "nonexistent_mix.md", None, None, None)
             .unwrap_err()
             .contains("Markdown file not found"));
+    }
+
+    #[test]
+    fn watch_videos_url_and_unresolved_fallback_filter() {
+        assert_eq!(
+            watch_videos_url(&["vid_a", "vid_b", "vid_c"]),
+            "https://www.youtube.com/watch_videos?video_ids=vid_a,vid_b,vid_c"
+        );
+        let missing = vec![
+            ("vid_a".to_string(), true),
+            ("vid_dead".to_string(), true),
+            ("vid_c".to_string(), false),
+        ];
+        let mut resolved = HashMap::new();
+        resolved.insert(
+            "vid_a".to_string(),
+            (
+                RemoteTrack {
+                    id: "vid_a".to_string(),
+                    title: "Track A".to_string(),
+                    uploader: "Creator".to_string(),
+                },
+                Some(120),
+                "UC_TEST".to_string(),
+            ),
+        );
+        assert_eq!(
+            unresolved_metadata_ids(&missing, &resolved),
+            vec![("vid_dead".to_string(), true), ("vid_c".to_string(), false)]
+        );
     }
 }
