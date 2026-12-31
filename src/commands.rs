@@ -92,6 +92,9 @@ pub fn run(
                 } else {
                     out.push("Daemon is not running.".to_string());
                 }
+                if all {
+                    out.extend(daemon::stop_sandbox_daemons(home));
+                }
             }
             if stop_gui {
                 if daemon::stop_gui(home)? {
@@ -112,7 +115,9 @@ pub fn run(
                 Some(pid) => format!("GUI is running (pid {pid})."),
                 None => "GUI is not running.".to_string(),
             };
-            Ok(vec![daemon_line, gui_line])
+            let mut lines = vec![daemon_line, gui_line];
+            lines.extend(daemon::sandbox_statuses(home));
+            Ok(lines)
         }
         Command::List { playlist, filter } => match playlist {
             Some(name) => format_playlist_tracks(home, cfg, &name, filter.as_deref(), color),

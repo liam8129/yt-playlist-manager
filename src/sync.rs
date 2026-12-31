@@ -1218,7 +1218,16 @@ fn prepare_remote_sync(
         }
     }
     restore_cached_titles(&mut doc, &track_cache);
-    hydrate_missing_track_metadata(home, cfg, &pl.name, &mut doc, &mut track_cache, log_tx, None);
+    hydrate_missing_track_metadata(
+        home,
+        cfg,
+        &pl.name,
+        &mut doc,
+        &mut track_cache,
+        false,
+        log_tx,
+        None,
+    );
 
     let serialized = markdown::serialize(&doc);
     let needs_write = !md_path.is_file() || fs::read_to_string(&md_path).ok().as_deref() != Some(&serialized);
@@ -1376,7 +1385,7 @@ fn sync_local_only(
     }
     emit(
         log_tx,
-        format!("[{}] Push-only: skipping remote changes (syncing local audio)...", pl.name),
+        format!("[{}] Checking metadata and pending local tracks...", pl.name),
     );
     let raw = fs::read_to_string(&md_path)
         .map_err(|e| format!("Failed reading {}: {e}", md_path.display()))?;
@@ -1389,6 +1398,7 @@ fn sync_local_only(
         &pl.name,
         &mut doc,
         &mut track_cache,
+        true,
         log_tx,
         cancel,
     );
@@ -1416,7 +1426,7 @@ fn sync_local_only(
         format!("[{}] Sync {reason} ({newly_downloaded} downloaded).", pl.name)
     } else {
         format!(
-            "[{}] local only (skipped remote pull) | audio: {newly_downloaded} downloaded, {failed_now} failed | {m3u8_count} .m3u8 file(s)",
+            "[{}] local only | audio: {newly_downloaded} downloaded, {failed_now} failed | {m3u8_count} .m3u8 file(s)",
             pl.name
         )
     };
@@ -1558,29 +1568,43 @@ fn restore_cached_titles(doc: &mut PlaylistDoc, track_cache: &TrackCache) {
     }
 }
 
-/// Fetches metadata for tracks still missing a real title (e.g. raw pasted video URLs).
+/// Fetches metadata for tracks missing a real title (and missing durations when `fill_missing_durations` is true).
+#[allow(clippy::too_many_arguments)]
 fn hydrate_missing_track_metadata(
     home: &Path,
     cfg: &Config,
     playlist_name: &str,
     doc: &mut PlaylistDoc,
     track_cache: &mut TrackCache,
+    fill_missing_durations: bool,
     log_tx: Option<&Sender<SyncEvent>>,
     cancel: Option<&AtomicBool>,
 ) -> bool {
     let mut seen = HashSet::new();
-    let missing_ids: Vec<String> = doc
+    let missing: Vec<(String, bool)> = doc
         .all_tracks()
         .into_iter()
-        .filter(|t| markdown::needs_metadata(&t.title, &t.id) && seen.insert(t.id.clone()))
-        .map(|t| t.id.clone())
+        .filter_map(|t| {
+            let needs_title = markdown::needs_metadata(&t.title, &t.id);
+            let cached = track_cache.find(&t.id);
+            let is_dead = is_unavailable_title(&t.title)
+                || cached.is_some_and(|c| c.unavailable || c.archived);
+            let needs_dur = fill_missing_durations
+                && !is_dead
+                && cached.is_none_or(|c| c.duration.is_none());
+            if (needs_title || needs_dur) && seen.insert(t.id.clone()) {
+                Some((t.id.clone(), needs_title))
+            } else {
+                None
+            }
+        })
         .collect();
-    if missing_ids.is_empty() {
+    if missing.is_empty() {
         return false;
     }
 
     let mut updated = false;
-    for id in missing_ids {
+    for (id, needs_title) in missing {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             break;
         }
@@ -1591,25 +1615,29 @@ fn hydrate_missing_track_metadata(
         match fetch_single_track_info(home, cfg, &id) {
             Ok((info, dur)) => {
                 let entry = track_cache.ensure_mut(&id);
-                entry.title = info.title.clone();
-                if !info.uploader.is_empty() {
+                if needs_title || entry.title.trim().is_empty() {
+                    entry.title = info.title.clone();
+                }
+                if !info.uploader.is_empty() && (needs_title || entry.uploader.trim().is_empty()) {
                     entry.uploader = info.uploader.clone();
                 }
                 if dur.is_some() {
                     entry.duration = dur;
                 }
-                let _ = ensure_track_thumb(home, &id);
-                let apply = |tracks: &mut Vec<markdown::Track>| {
-                    for t in tracks.iter_mut().filter(|t| t.id == id) {
-                        t.title = info.title.clone();
-                        if t.uploader.trim().is_empty() && !info.uploader.is_empty() {
-                            t.uploader = info.uploader.clone();
+                if needs_title {
+                    let _ = ensure_track_thumb(home, &id);
+                    let apply = |tracks: &mut Vec<markdown::Track>| {
+                        for t in tracks.iter_mut().filter(|t| t.id == id) {
+                            t.title = info.title.clone();
+                            if t.uploader.trim().is_empty() && !info.uploader.is_empty() {
+                                t.uploader = info.uploader.clone();
+                            }
                         }
+                    };
+                    apply(&mut doc.root_tracks);
+                    for sec in &mut doc.sections {
+                        apply(&mut sec.tracks);
                     }
-                };
-                apply(&mut doc.root_tracks);
-                for sec in &mut doc.sections {
-                    apply(&mut sec.tracks);
                 }
                 updated = true;
             }

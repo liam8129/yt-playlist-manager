@@ -153,6 +153,49 @@ pub fn pause(home: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Stops any running daemons inside `<real_home>/.ypm-dev-sandbox/*` and returns status lines.
+pub fn stop_sandbox_daemons(real_home: &Path) -> Vec<String> {
+    let root = real_home.with_file_name(".ypm-dev-sandbox");
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        match stop(&dir) {
+            Ok(true) => lines.push(format!("Sandbox daemon '{name}' stopped.")),
+            Ok(false) => {}
+            Err(err) => lines.push(format!("Sandbox daemon '{name}': {err}")),
+        }
+    }
+    lines
+}
+
+/// Reports any running or paused daemons inside `<real_home>/.ypm-dev-sandbox/*`.
+pub fn sandbox_statuses(real_home: &Path) -> Vec<String> {
+    let root = real_home.with_file_name(".ypm-dev-sandbox");
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        if let Some(st) = status(&dir) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let state = if st.paused { "paused" } else { "running" };
+            lines.push(format!("Sandbox daemon '{name}' is {state} (pid {}).", st.pid));
+        }
+    }
+    lines
+}
+
 /// Requests a clean shutdown of the background daemon. Returns `Ok(false)` if none is running.
 pub fn stop(home: &Path) -> Result<bool, String> {
     let Some(_) = status(home) else {
