@@ -1581,6 +1581,34 @@ fn restore_cached_titles(doc: &mut PlaylistDoc, track_cache: &TrackCache) {
     }
 }
 
+/// Returns unique `(id, needs_title)` pairs to look up, skipping known unavailable or archived tracks.
+fn tracks_needing_metadata(
+    doc: &PlaylistDoc,
+    track_cache: &TrackCache,
+    fill_missing_durations: bool,
+) -> Vec<(String, bool)> {
+    let mut seen = HashSet::new();
+    doc.all_tracks()
+        .into_iter()
+        .filter_map(|t| {
+            let cached = track_cache.find(&t.id);
+            let is_dead = is_unavailable_title(&t.title)
+                || cached.is_some_and(|c| c.unavailable || c.archived);
+            if is_dead {
+                return None;
+            }
+            let needs_title = markdown::needs_metadata(&t.title, &t.id);
+            let needs_dur =
+                fill_missing_durations && cached.is_none_or(|c| c.duration.is_none());
+            if (needs_title || needs_dur) && seen.insert(t.id.clone()) {
+                Some((t.id.clone(), needs_title))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 /// Fetches metadata for tracks missing a real title (and missing durations when `fill_missing_durations` is true).
 #[allow(clippy::too_many_arguments)]
 fn hydrate_missing_track_metadata(
@@ -1593,25 +1621,7 @@ fn hydrate_missing_track_metadata(
     log_tx: Option<&Sender<SyncEvent>>,
     cancel: Option<&AtomicBool>,
 ) -> bool {
-    let mut seen = HashSet::new();
-    let missing: Vec<(String, bool)> = doc
-        .all_tracks()
-        .into_iter()
-        .filter_map(|t| {
-            let needs_title = markdown::needs_metadata(&t.title, &t.id);
-            let cached = track_cache.find(&t.id);
-            let is_dead = is_unavailable_title(&t.title)
-                || cached.is_some_and(|c| c.unavailable || c.archived);
-            let needs_dur = fill_missing_durations
-                && !is_dead
-                && cached.is_none_or(|c| c.duration.is_none());
-            if (needs_title || needs_dur) && seen.insert(t.id.clone()) {
-                Some((t.id.clone(), needs_title))
-            } else {
-                None
-            }
-        })
-        .collect();
+    let missing = tracks_needing_metadata(doc, track_cache, fill_missing_durations);
     if missing.is_empty() {
         return false;
     }
@@ -1655,6 +1665,11 @@ fn hydrate_missing_track_metadata(
                 updated = true;
             }
             Err(err) => {
+                if is_unavailable_error(&err) {
+                    let entry = track_cache.ensure_mut(&id);
+                    entry.unavailable = true;
+                    updated = true;
+                }
                 emit(
                     log_tx,
                     format!("[{playlist_name}] Metadata lookup failed for {id}: {err}"),
@@ -3723,5 +3738,43 @@ mod tests {
         let mut tc_both = TrackCache::default();
         seed_track_cache_from_doc(&doc, &mut tc_both, false);
         assert!(tc_both.find("test_vid_bare").is_none());
+    }
+
+    #[test]
+    fn tracks_needing_metadata_skips_unavailable_and_archived() {
+        let doc = markdown::parse(
+            "# Sample\n* https://youtu.be/v_dead\n* https://youtu.be/v_arch\n* https://youtu.be/v_new\n* [Titled](https://youtu.be/v_nodur)\n",
+            "Sample",
+            "",
+        );
+        let tc = TrackCache {
+            tracks: vec![
+                cache::CachedTrack {
+                    id: "v_dead".to_string(),
+                    unavailable: true,
+                    ..Default::default()
+                },
+                cache::CachedTrack {
+                    id: "v_arch".to_string(),
+                    archived: true,
+                    ..Default::default()
+                },
+                cache::CachedTrack {
+                    id: "v_nodur".to_string(),
+                    title: "Titled".to_string(),
+                    duration: None,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let pull_list = tracks_needing_metadata(&doc, &tc, false);
+        assert_eq!(pull_list, vec![("v_new".to_string(), true)]);
+
+        let local_list = tracks_needing_metadata(&doc, &tc, true);
+        assert_eq!(
+            local_list,
+            vec![("v_new".to_string(), true), ("v_nodur".to_string(), false)]
+        );
     }
 }
