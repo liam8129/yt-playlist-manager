@@ -142,7 +142,18 @@ pub fn run(home: &Path, cfg: &Config, target: &str, dry_run: bool, yes: bool) ->
         return Ok(());
     }
 
+    let target_vids = ctx.target_vids.clone();
+    let target_titles = ctx.target_titles.clone();
+    let skip_remote_ids = ctx.skip_remote_ids.clone();
     let summary = apply_context(home, cfg, ctx, None)?;
+    finalize_push(
+        home,
+        &pl.name,
+        &target_vids,
+        &target_titles,
+        &skip_remote_ids,
+        &summary,
+    );
     println!(
         "Push complete: deleted {}, added {}, reordered {}.",
         summary.deleted, summary.added, summary.moves
@@ -282,7 +293,27 @@ pub fn execute_with_logs(
     let ctx = prepare_context(home, cfg, &pl.name, log_tx)?;
     let target_vids = ctx.target_vids.clone();
     let target_titles = ctx.target_titles.clone();
+    let skip_remote_ids = ctx.skip_remote_ids.clone();
     let summary = apply_context(home, cfg, ctx, log_tx)?;
+    finalize_push(
+        home,
+        &pl.name,
+        &target_vids,
+        &target_titles,
+        &skip_remote_ids,
+        &summary,
+    );
+    Ok(summary)
+}
+
+fn finalize_push(
+    home: &Path,
+    target: &str,
+    target_vids: &[String],
+    target_titles: &HashMap<String, String>,
+    skip_remote_ids: &HashSet<String>,
+    summary: &PushSummary,
+) {
     let synced_items: Vec<RemoteItem> = target_vids
         .iter()
         .enumerate()
@@ -292,7 +323,7 @@ pub fn execute_with_logs(
             title: target_titles.get(vid).cloned().unwrap_or_else(|| vid.clone()),
         })
         .collect();
-    save_push_snapshot(home, target, &synced_items);
+    save_push_snapshot(home, target, &synced_items, skip_remote_ids);
     crate::cache::append_history(
         home,
         format!(
@@ -300,7 +331,6 @@ pub fn execute_with_logs(
             summary.added, summary.deleted, summary.moves
         ),
     );
-    Ok(summary)
 }
 
 fn record_push_check_meta(home: &Path, target: &str, remote_count: usize) {
@@ -313,8 +343,14 @@ fn record_push_check_meta(home: &Path, target: &str, remote_count: usize) {
     let _ = crate::cache::save_track_cache(home, target, &tc);
 }
 
-fn save_push_snapshot(home: &Path, target: &str, items: &[RemoteItem]) {
+fn save_push_snapshot(
+    home: &Path,
+    target: &str,
+    items: &[RemoteItem],
+    keep_on_remote: &HashSet<String>,
+) {
     let mut tc = crate::cache::load_track_cache(home, target);
+    let seen: HashSet<&str> = items.iter().map(|i| i.video_id.as_str()).collect();
     let remote: Vec<crate::markdown::RemoteTrack> = items
         .iter()
         .map(|i| crate::markdown::RemoteTrack {
@@ -323,8 +359,14 @@ fn save_push_snapshot(home: &Path, target: &str, items: &[RemoteItem]) {
             uploader: String::new(),
         })
         .collect();
-    crate::cache::upsert_remote_tracks(&mut tc, &remote, config::ArchiveMode::Safe, false);
-    tc.remote_count = Some(items.len());
+    // Use `Disabled` so push-deleted tracks aren't fake-archived; clear `on_remote` on absent entries instead.
+    crate::cache::upsert_remote_tracks(&mut tc, &remote, config::ArchiveMode::Disabled, false);
+    for entry in &mut tc.tracks {
+        if !seen.contains(entry.id.as_str()) && !keep_on_remote.contains(&entry.id) {
+            entry.on_remote = false;
+        }
+    }
+    tc.remote_count = Some(tc.tracks.iter().filter(|t| t.on_remote).count());
     tc.push_checked_at_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -704,29 +746,40 @@ fn apply_context(
             .map_err(|e| format!("Failed adding {vid}: {e}"))?;
     }
 
+    let mut raw_remote_after_edit: Option<Vec<RemoteItem>> = None;
     if !to_delete.is_empty() || !to_add.is_empty() {
         emit_log(
             log_tx,
             "Refreshing remote playlist state before reordering...",
         );
-        ctx.remote_items = fetch_remote_items(&ctx.session, &ctx.playlist_id)?.0;
-        ctx.remote_items
-            .retain(|item| !ctx.skip_remote_ids.contains(&item.video_id));
+        let mut raw = fetch_remote_items(&ctx.session, &ctx.playlist_id)?.0;
+        ctx.remote_items = raw
+            .iter()
+            .filter(|item| !ctx.skip_remote_ids.contains(&item.video_id))
+            .cloned()
+            .collect();
         // YouTube's browse endpoint can briefly return stale counts right after edits.
         for delay_ms in [400u64, 700, 1200, 1800] {
             if ctx.remote_items.len() == ctx.target_vids.len() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(delay_ms));
-            ctx.remote_items = fetch_remote_items(&ctx.session, &ctx.playlist_id)?.0;
-            ctx.remote_items
-                .retain(|item| !ctx.skip_remote_ids.contains(&item.video_id));
+            raw = fetch_remote_items(&ctx.session, &ctx.playlist_id)?.0;
+            ctx.remote_items = raw
+                .iter()
+                .filter(|item| !ctx.skip_remote_ids.contains(&item.video_id))
+                .cloned()
+                .collect();
         }
+        raw_remote_after_edit = Some(raw);
     }
 
     let (planned, display_moves) =
         plan_moves_for_items(&ctx.remote_items, &ctx.target_vids, &ctx.target_titles);
     if ctx.remote_items.len() != ctx.target_vids.len() {
+        if let Some(raw) = &raw_remote_after_edit {
+            save_push_snapshot(home, &ctx.playlist_name, raw, &HashSet::new());
+        }
         return Err(format!(
             "Safety abort before reorder: remote count ({}) != local count ({}).",
             ctx.remote_items.len(),
@@ -1712,6 +1765,76 @@ mod tests {
         assert_eq!(plan.to_delete.len(), 1);
         assert_eq!(plan.to_delete[0].id, "v_dead_removed");
         assert_eq!(plan.reorder_moves, 0);
+    }
+
+    #[test]
+    fn save_push_snapshot_clears_removed_on_remote_and_unarchives_pushed() {
+        let dir = std::env::temp_dir().join(format!(
+            "ypm_push_snap_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let tc = crate::cache::TrackCache {
+            tracks: vec![
+                crate::cache::CachedTrack {
+                    id: "v_del".to_string(),
+                    title: "Deleted Track".to_string(),
+                    on_remote: true,
+                    ..Default::default()
+                },
+                crate::cache::CachedTrack {
+                    id: "v_queued".to_string(),
+                    title: "Queued Track".to_string(),
+                    archived: true,
+                    queued_for_push: true,
+                    on_remote: false,
+                    ..Default::default()
+                },
+                crate::cache::CachedTrack {
+                    id: "v_arch".to_string(),
+                    title: "Archived Track".to_string(),
+                    archived: true,
+                    on_remote: false,
+                    ..Default::default()
+                },
+                crate::cache::CachedTrack {
+                    id: "v_dead_kept".to_string(),
+                    title: "Dead Kept".to_string(),
+                    unavailable: true,
+                    on_remote: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        crate::cache::save_track_cache(&dir, "Mix", &tc).unwrap();
+        let synced = vec![RemoteItem {
+            video_id: "v_queued".to_string(),
+            set_video_id: "v_queued#0".to_string(),
+            title: "Queued Track".to_string(),
+        }];
+        let keep: HashSet<String> = ["v_dead_kept".to_string()].into_iter().collect();
+        save_push_snapshot(&dir, "Mix", &synced, &keep);
+        let after = crate::cache::load_track_cache(&dir, "Mix");
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(after.remote_count, Some(2));
+        assert!(after.push_checked_at_epoch > 0);
+        let del = after.find("v_del").unwrap();
+        assert!(!del.on_remote);
+        assert!(!del.archived);
+        let queued = after.find("v_queued").unwrap();
+        assert!(queued.on_remote);
+        assert!(!queued.archived);
+        assert!(!queued.queued_for_push);
+        let arch = after.find("v_arch").unwrap();
+        assert!(arch.archived);
+        assert!(!arch.on_remote);
+        let dead_kept = after.find("v_dead_kept").unwrap();
+        assert!(dead_kept.on_remote);
+        assert!(dead_kept.unavailable);
     }
 
     #[test]
