@@ -613,6 +613,10 @@ fn switch_profile(
     state.home = target_home;
     state.dev_sandbox = is_sandbox;
     state.dev_sandbox_hide_tools = is_sandbox && hide_tools;
+    // Start tailing from the new profile's EOF so switching sandboxes doesn't replay old daemon.log history.
+    state.daemon_log_pos = fs::metadata(crate::daemon::log_file_path(&state.home))
+        .map(|m| m.len())
+        .unwrap_or(0);
     state.cfg = config::load_or_create(&state.home).unwrap_or_default();
     state.gui_cfg = persist::load_gui_config(&state.home);
     super::workers::set_thumb_quality(&state.gui_cfg.thumb_quality);

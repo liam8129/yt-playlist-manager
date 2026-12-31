@@ -632,6 +632,34 @@ pub fn extract_playlist_id(url: &str) -> Option<String> {
     None
 }
 
+/// Resolves a section by exact case-insensitive title or unique prefix match.
+/// Returns `Ok(None)` when nothing matches, or `Err` listing candidates when ambiguous.
+pub fn resolve_section<'a>(sections: &'a [Section], query: &str) -> Result<Option<&'a Section>, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if let Some(exact) = sections.iter().find(|s| s.title.eq_ignore_ascii_case(trimmed)) {
+        return Ok(Some(exact));
+    }
+    let needle = trimmed.to_lowercase();
+    let matches: Vec<&Section> = sections
+        .iter()
+        .filter(|s| s.title.to_lowercase().starts_with(&needle))
+        .collect();
+    match matches.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some(*one)),
+        many => {
+            let names: Vec<&str> = many.iter().map(|s| s.title.as_str()).collect();
+            Err(format!(
+                "Multiple sections start with '{trimmed}': {}. Please specify more of the name.",
+                names.join(", ")
+            ))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -912,5 +940,30 @@ https://example.com/playlist?list=TEST_01
         assert!(formatted.contains("* [](https://youtu.be/test_vid_003)"));
         assert!(formatted.contains("* [Sample Four](https://youtu.be/test_vid_004)"));
         assert!(formatted.contains("Not a link https://youtu.be/test_vid_005"));
+    }
+
+    #[test]
+    fn resolve_section_matches_exact_unique_prefix_and_reports_ambiguity() {
+        let doc = parse(
+            "# Sample\n\n## Alpha Beats\n## Alt & Soul\n## Ambient Mix\n",
+            "Sample",
+            "",
+        );
+        assert_eq!(
+            resolve_section(&doc.sections, "alpha beats").unwrap().map(|s| s.title.as_str()),
+            Some("Alpha Beats")
+        );
+        assert_eq!(
+            resolve_section(&doc.sections, "alt").unwrap().map(|s| s.title.as_str()),
+            Some("Alt & Soul")
+        );
+        assert_eq!(
+            resolve_section(&doc.sections, "missing").unwrap().map(|s| s.title.as_str()),
+            None
+        );
+        let err = resolve_section(&doc.sections, "a").unwrap_err();
+        assert!(err.contains("Alpha Beats"));
+        assert!(err.contains("Alt & Soul"));
+        assert!(err.contains("Ambient Mix"));
     }
 }

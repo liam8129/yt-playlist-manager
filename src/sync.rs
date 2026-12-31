@@ -627,11 +627,7 @@ pub fn reset_playlist_downloads(
             doc.all_tracks().into_iter().map(|t| t.id.clone()).collect(),
         ),
         Some(target) => {
-            if let Some(sec) = doc
-                .sections
-                .iter()
-                .find(|s| s.title.eq_ignore_ascii_case(target))
-            {
+            if let Some(sec) = markdown::resolve_section(&doc.sections, target)? {
                 (
                     format!("section '{}' in '{}'", sec.title, pl.name),
                     sec.tracks.iter().map(|t| t.id.clone()).collect(),

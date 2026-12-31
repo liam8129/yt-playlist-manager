@@ -545,7 +545,7 @@ fn format_playlist_tracks(
             (pretty.to_string(), matched)
         }
         Some(f) => {
-            let Some(sec) = doc.sections.iter().find(|s| s.title.eq_ignore_ascii_case(f)) else {
+            let Some(sec) = markdown::resolve_section(&doc.sections, f)? else {
                 let mut avail = vec!["all", "downloaded", "pending", "unavailable", "archived"]
                     .into_iter()
                     .map(str::to_string)
