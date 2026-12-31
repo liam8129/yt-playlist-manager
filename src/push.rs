@@ -79,6 +79,7 @@ struct PushContext {
     playlist_id: String,
     target_vids: Vec<String>,
     target_titles: HashMap<String, String>,
+    skip_remote_ids: HashSet<String>,
     session: InnerTubeSession,
     remote_items: Vec<RemoteItem>,
 }
@@ -201,6 +202,30 @@ fn invert_hunk_header(header: &str) -> String {
     format!("@@ -{new_range} +{old_range} @@")
 }
 
+/// Returns `(skip_local, skip_remote)` ID sets for push diffing and execution.
+/// Unavailable tracks kept in `.md` are skipped on both sides; ones removed from `.md` can still be deleted remotely.
+fn push_filter_ids(
+    tracks: &[crate::cache::CachedTrack],
+    doc: &markdown::PlaylistDoc,
+    include_queued: bool,
+) -> (HashSet<String>, HashSet<String>) {
+    let doc_ids: HashSet<String> = doc.all_tracks().into_iter().map(|t| t.id.clone()).collect();
+    let mut skip_local = HashSet::new();
+    let mut skip_remote = HashSet::new();
+    for item in tracks {
+        let skip_archived = item.archived && !(include_queued && item.queued_for_push);
+        if item.unavailable {
+            skip_local.insert(item.id.clone());
+            if doc_ids.contains(&item.id) {
+                skip_remote.insert(item.id.clone());
+            }
+        } else if skip_archived {
+            skip_local.insert(item.id.clone());
+        }
+    }
+    (skip_local, skip_remote)
+}
+
 /// Computes push diff offline using cached ordered tracks and local Markdown.
 /// When `include_queued` is true (`Both`/`Local`), archived tracks marked `queued_for_push` stay included.
 pub fn preview_from_snapshot(
@@ -209,15 +234,11 @@ pub fn preview_from_snapshot(
     doc: &markdown::PlaylistDoc,
     include_queued: bool,
 ) -> PushPreview {
-    let archived_ids: HashSet<&str> = snapshot
-        .iter()
-        .filter(|item| item.archived && !(include_queued && item.queued_for_push))
-        .map(|item| item.id.as_str())
-        .collect();
+    let (skip_local, skip_remote) = push_filter_ids(snapshot, doc, include_queued);
     let active_tracks: Vec<&markdown::Track> = doc
         .all_tracks()
         .into_iter()
-        .filter(|t| !archived_ids.contains(t.id.as_str()))
+        .filter(|t| !skip_local.contains(&t.id))
         .collect();
     let target_vids: Vec<String> = active_tracks.iter().map(|t| t.id.clone()).collect();
     let target_titles: HashMap<String, String> = active_tracks
@@ -226,7 +247,7 @@ pub fn preview_from_snapshot(
         .collect();
     let remote_items: Vec<RemoteItem> = snapshot
         .iter()
-        .filter(|item| item.on_remote && !item.archived)
+        .filter(|item| item.on_remote && !item.archived && !skip_remote.contains(&item.id))
         .enumerate()
         .map(|(i, item)| RemoteItem {
             video_id: item.id.clone(),
@@ -330,18 +351,13 @@ fn prepare_context(
     let doc = markdown::parse(&raw_md, &pl.name, &pl.url);
     let tc = crate::cache::load_track_cache(home, &pl.name);
     let include_queued = pl.source_of_truth != config::SourceOfTruth::Remote;
-    let archived_ids: HashSet<&str> = tc
-        .tracks
-        .iter()
-        .filter(|t| t.archived && !(include_queued && t.queued_for_push))
-        .map(|t| t.id.as_str())
-        .collect();
+    let (skip_local, skip_remote_ids) = push_filter_ids(&tc.tracks, &doc, include_queued);
 
-    // Skip archived entries from cache so locally preserved unavailable tracks aren't re-added remotely.
+    // Skip archived and unavailable entries so locally preserved dead tracks aren't re-added remotely.
     let active_tracks: Vec<&markdown::Track> = doc
         .all_tracks()
         .into_iter()
-        .filter(|t| !archived_ids.contains(t.id.as_str()))
+        .filter(|t| !skip_local.contains(&t.id))
         .collect();
     if active_tracks.is_empty() {
         return Err(format!(
@@ -366,7 +382,8 @@ fn prepare_context(
     if log_tx.is_some() {
         emit_log(log_tx, format!("Fetching remote items for '{}'...", pl.name));
     }
-    let (remote_items, is_editable, can_reorder) = fetch_remote_items(&session, &playlist_id)?;
+    let (mut remote_items, is_editable, can_reorder) = fetch_remote_items(&session, &playlist_id)?;
+    remote_items.retain(|item| !skip_remote_ids.contains(&item.video_id));
     if log_tx.is_some() {
         emit_log(
             log_tx,
@@ -391,6 +408,7 @@ fn prepare_context(
         playlist_id,
         target_vids,
         target_titles,
+        skip_remote_ids,
         session,
         remote_items,
     })
@@ -692,6 +710,8 @@ fn apply_context(
             "Refreshing remote playlist state before reordering...",
         );
         ctx.remote_items = fetch_remote_items(&ctx.session, &ctx.playlist_id)?.0;
+        ctx.remote_items
+            .retain(|item| !ctx.skip_remote_ids.contains(&item.video_id));
         // YouTube's browse endpoint can briefly return stale counts right after edits.
         for delay_ms in [400u64, 700, 1200, 1800] {
             if ctx.remote_items.len() == ctx.target_vids.len() {
@@ -699,6 +719,8 @@ fn apply_context(
             }
             std::thread::sleep(Duration::from_millis(delay_ms));
             ctx.remote_items = fetch_remote_items(&ctx.session, &ctx.playlist_id)?.0;
+            ctx.remote_items
+                .retain(|item| !ctx.skip_remote_ids.contains(&item.video_id));
         }
     }
 
@@ -1647,6 +1669,49 @@ mod tests {
         assert_eq!(pull.to_delete[0].id, "v_local");
         assert!(pull.diff_lines.iter().any(|r| r.kind == DiffKind::Delete && r.old_num == Some(2)));
         assert_eq!(invert_hunk_header("@@ -1,3 +4,5 @@"), "@@ -4,5 +1,3 @@");
+    }
+
+    #[test]
+    fn preview_from_snapshot_skips_unavailable_tracks_in_doc() {
+        let snapshot = vec![
+            crate::cache::CachedTrack {
+                id: "v_live".to_string(),
+                title: "Live Track".to_string(),
+                on_remote: true,
+                ..Default::default()
+            },
+            crate::cache::CachedTrack {
+                id: "v_dead_local".to_string(),
+                title: "".to_string(),
+                unavailable: true,
+                on_remote: false,
+                ..Default::default()
+            },
+            crate::cache::CachedTrack {
+                id: "v_dead_kept".to_string(),
+                title: "Dead Kept".to_string(),
+                unavailable: true,
+                on_remote: true,
+                ..Default::default()
+            },
+            crate::cache::CachedTrack {
+                id: "v_dead_removed".to_string(),
+                title: "Dead Removed".to_string(),
+                unavailable: true,
+                on_remote: true,
+                ..Default::default()
+            },
+        ];
+        let doc = markdown::parse(
+            "# Mix\n* [Live Track](https://youtu.be/v_live)\n* [](https://youtu.be/v_dead_local)\n* [Dead Kept](https://youtu.be/v_dead_kept)\n",
+            "Mix",
+            "",
+        );
+        let plan = preview_from_snapshot("Mix", &snapshot, &doc, true);
+        assert!(plan.to_add.is_empty());
+        assert_eq!(plan.to_delete.len(), 1);
+        assert_eq!(plan.to_delete[0].id, "v_dead_removed");
+        assert_eq!(plan.reorder_moves, 0);
     }
 
     #[test]
