@@ -443,6 +443,20 @@ pub(super) fn handle_window(state: &mut AppState, msg: Message) -> Task<Message>
             }
             out_task
         }
+        Message::RefreshImagesFinished(res) => match res {
+            Ok(lines) => {
+                state.track_thumbs.clear();
+                state.attempted_thumbs.clear();
+                state.attempted_disk_thumbs.clear();
+                reload_all(state);
+                let mut tasks = vec![spawn_media_backfill(state), spawn_cached_thumbs_decode(state)];
+                for line in lines {
+                    tasks.push(push_highlight(state, line));
+                }
+                Task::batch(tasks)
+            }
+            Err(err) => push_err(state, err),
+        },
         Message::TrayShown(clicked_at) => {
             push_highlight(
                 state,

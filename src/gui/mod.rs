@@ -316,6 +316,7 @@ fn boot(
     let icons = Icons::load();
     let saved = persist::load(&home);
     let gui_cfg = persist::load_gui_config(&home);
+    workers::set_thumb_quality(&gui_cfg.thumb_quality);
 
     let page = match saved.page.as_str() {
         "PlaylistDetail" => NavPage::PlaylistDetail,
@@ -445,7 +446,6 @@ fn boot(
         color_wheel_handle,
         home,
         real_home,
-        dev_mode: false,
         dev_sandbox: false,
         dev_sandbox_hide_tools: false,
         dev_break_innertube: false,

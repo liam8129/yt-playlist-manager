@@ -305,20 +305,42 @@ pub(super) fn spawn_cached_thumbs_decode(state: &mut AppState) -> Task<Message> 
 
     let pl_idx = state.active_pl;
     let home = state.home.clone();
+    let media_dir = config::resolve_media_downloads_dir(&state.home, &state.cfg);
     bg_task(
         move || {
+            let quality = thumb_quality();
+            let (target_w, target_h) = thumb_target_size(quality);
+            let use_opus = quality >= 1;
+            let manifest = use_opus.then(|| cache::load_manifest(&home));
             let mut decoded = Vec::new();
             for id in batch_ids {
+                if let Some(m) = &manifest
+                    && let Some(rel) = m.tracks.get(&id)
+                    && let Some(bytes) = sync::extract_embedded_artwork(&media_dir.join(rel))
+                    && let Some((w, h, rgba, _)) =
+                        decode_track_rgba_ext_size(&bytes, target_w, target_h)
+                {
+                    decoded.push((id, w, h, rgba));
+                    continue;
+                }
                 let path = home
                     .join("cache")
                     .join("thumbs")
                     .join(format!("{}.jpg", sanitize_name(&id)));
                 if let Ok(bytes) = fs::read(&path) {
-                    if let Some((w, h, rgba, needs_shrink)) = decode_track_rgba_ext(&bytes) {
+                    if let Some((w, h, rgba, needs_shrink)) =
+                        decode_track_rgba_ext_size(&bytes, DISK_THUMB_W, DISK_THUMB_H)
+                    {
                         if needs_shrink {
                             save_normalized_thumb_jpg(&path, w, h, &rgba);
                         }
-                        decoded.push((id, w, h, rgba));
+                        if target_w == DISK_THUMB_W && target_h == DISK_THUMB_H {
+                            decoded.push((id, w, h, rgba));
+                        } else if let Some((dw, dh, drgba, _)) =
+                            decode_track_rgba_ext_size(&bytes, target_w, target_h)
+                        {
+                            decoded.push((id, dw, dh, drgba));
+                        }
                     }
                 }
             }
@@ -379,25 +401,63 @@ fn save_normalized_thumb_jpg(path: &Path, w: u32, h: u32, rgba: &[u8]) {
     }
 }
 
-/// Decodes track thumbnails to exact 16:9 (`240x135`):
+const DISK_THUMB_W: u32 = 480;
+const DISK_THUMB_H: u32 = 270;
+
+// 0 = standard (240x135), 1 = high (480x270 + opus), 2 = max (1280x720 + opus).
+static THUMB_QUALITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub(super) fn set_thumb_quality(quality: &str) {
+    let val = match quality {
+        "high" => 1,
+        "max" => 2,
+        _ => 0,
+    };
+    THUMB_QUALITY.store(val, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(super) fn uses_opus_thumbs() -> bool {
+    thumb_quality() >= 1
+}
+
+fn thumb_quality() -> u8 {
+    THUMB_QUALITY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn thumb_target_size(quality: u8) -> (u32, u32) {
+    match quality {
+        0 => (240, 135),
+        2 => (1280, 720),
+        _ => (480, 270),
+    }
+}
+
+/// Decodes track thumbnails to exact 16:9 matching the selected `thumb_quality` setting:
 /// crops 4:3 letterbox bars when present, or pads uncropped 4:3 covers with black bars
 /// so `ContentFit::Cover` never chops off heads/text or leaves rounding slivers on 16:9 cards.
 pub(super) fn decode_track_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    decode_track_rgba_ext(bytes).map(|(w, h, rgba, _)| (w, h, rgba))
+    let (target_w, target_h) = thumb_target_size(thumb_quality());
+    decode_track_rgba_ext_size(bytes, target_w, target_h).map(|(w, h, rgba, _)| (w, h, rgba))
 }
 
 fn decode_track_rgba_ext(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>, bool)> {
-    const TARGET_W: u32 = 240;
-    const TARGET_H: u32 = 135;
+    decode_track_rgba_ext_size(bytes, DISK_THUMB_W, DISK_THUMB_H)
+}
+
+fn decode_track_rgba_ext_size(
+    bytes: &[u8],
+    target_w: u32,
+    target_h: u32,
+) -> Option<(u32, u32, Vec<u8>, bool)> {
 
     let mut img = ::image::load_from_memory(bytes).ok()?;
     let (w, h) = (img.width(), img.height());
     // Fast path: already normalized on disk, skip resize and bar detection completely.
-    if w == TARGET_W && h == TARGET_H {
+    if w == target_w && h == target_h {
         let rgba = img.to_rgba8();
-        return Some((TARGET_W, TARGET_H, rgba.into_raw(), false));
+        return Some((target_w, target_h, rgba.into_raw(), false));
     }
-    let needs_shrink = w > TARGET_W || h > TARGET_H || (w >= 4 && h >= 4 && w * 3 == h * 4);
+    let needs_shrink = w > target_w || h > target_h || (w >= 4 && h >= 4 && w * 3 == h * 4);
     if w >= 4 && h >= 4 && w * 3 == h * 4 {
         if has_letterbox_bars(&img) {
             let crop_h = (h * 3) / 4;
@@ -405,22 +465,22 @@ fn decode_track_rgba_ext(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>, bool)> {
             img = img.crop_imm(0, y, w, crop_h);
         } else {
             let scaled = img
-                .resize(TARGET_W, TARGET_H, ::image::imageops::FilterType::Triangle)
+                .resize(target_w, target_h, ::image::imageops::FilterType::CatmullRom)
                 .to_rgba8();
             let (sw, sh) = (scaled.width(), scaled.height());
             let mut canvas = ::image::RgbaImage::from_pixel(
-                TARGET_W,
-                TARGET_H,
+                target_w,
+                target_h,
                 ::image::Rgba([0, 0, 0, 255]),
             );
-            let x_off = i64::from(TARGET_W.saturating_sub(sw) / 2);
-            let y_off = i64::from(TARGET_H.saturating_sub(sh) / 2);
+            let x_off = i64::from(target_w.saturating_sub(sw) / 2);
+            let y_off = i64::from(target_h.saturating_sub(sh) / 2);
             ::image::imageops::overlay(&mut canvas, &scaled, x_off, y_off);
-            return Some((TARGET_W, TARGET_H, canvas.into_raw(), true));
+            return Some((target_w, target_h, canvas.into_raw(), true));
         }
     }
-    if img.width() > TARGET_W || img.height() > TARGET_H {
-        img = img.resize(TARGET_W, TARGET_H, ::image::imageops::FilterType::Triangle);
+    if img.width() > target_w || img.height() > target_h {
+        img = img.resize(target_w, target_h, ::image::imageops::FilterType::CatmullRom);
     }
     let rgba = img.to_rgba8();
     Some((rgba.width(), rgba.height(), rgba.into_raw(), needs_shrink))
@@ -555,7 +615,8 @@ pub(super) fn spawn_missing_covers(state: &mut AppState) -> Task<Message> {
 }
 
 pub(super) fn spawn_missing_thumbs(state: &mut AppState) -> Task<Message> {
-    if state.playlists.is_empty() {
+    // High/Max read artwork straight from downloaded `.opus` files, skipping duplicate `cache/thumbs/` fetches.
+    if uses_opus_thumbs() || state.playlists.is_empty() {
         return Task::none();
     }
     let mut seen = HashSet::new();

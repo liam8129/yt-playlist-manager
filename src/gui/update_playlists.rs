@@ -767,7 +767,9 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             bg_task(
                 move || {
                     let (track, dur) = sync::fetch_single_track_info(&home, &cfg, &vid)?;
-                    let thumb = sync::ensure_track_thumb(&home, &vid);
+                    let thumb = (!super::workers::uses_opus_thumbs())
+                        .then(|| sync::ensure_track_thumb(&home, &vid))
+                        .flatten();
                     Ok((pl_idx, sec_idx, item_idx, track, dur, thumb))
                 },
                 Message::AddSongFinished,

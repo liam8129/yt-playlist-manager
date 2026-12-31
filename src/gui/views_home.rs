@@ -4,8 +4,8 @@ use super::style;
 use super::{AppState, Message, NavPage};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    Column, Row, button, column, container, image, row, rule, scrollable, space, stack, svg, text,
-    text_input,
+    Column, Row, button, column, container, image, mouse_area, row, rule, scrollable, space,
+    stack, svg, text, text_input,
 };
 use iced::{ContentFit, Element, Length, Padding};
 
@@ -390,7 +390,13 @@ pub fn view_add_playlist_page(state: &AppState) -> Element<'_, Message> {
         text(super::copy::ADD_PLAYLIST_SUBTITLE)
             .size(12.5)
             .color(p.muted),
-        row![browse_btn, input, btn].spacing(8).align_y(Vertical::Center),
+        row![
+            browse_btn,
+            mouse_area(input).on_right_press(Message::PasteInto(super::PasteTarget::ConnectUrl)),
+            btn,
+        ]
+        .spacing(8)
+        .align_y(Vertical::Center),
     ]
     .spacing(14);
 

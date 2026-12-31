@@ -2168,9 +2168,9 @@ fn track_failure_description(pl: &super::LoadedPlaylist, t: &crate::markdown::Tr
                 .iter()
                 .any(|c| c.id == t.id && c.queued_for_push);
             if queued {
-                "Removed from playlist, or privated/unavailable on YouTube. (Queued for push)".to_string()
+                "Is not in online playlist, or is privated/unavailable on YouTube. (Queued for push)".to_string()
             } else {
-                "Removed from playlist, or privated/unavailable on YouTube.".to_string()
+                "Is not in online playlist, or is privated/unavailable on YouTube.".to_string()
             }
         }
         _ => "A download hasn't been attempted yet.".to_string(),
@@ -2376,8 +2376,8 @@ fn view_raw_editor(state: &AppState, p: style::Palette) -> Element<'_, Message> 
         Some(Message::RawAction),
     );
 
-    let code_layer: Element<'_, Message> = container(stack![match_overlay, editor])
-        .width(raw_w)
+    let code_layer: Element<'_, Message> = mouse_area(container(stack![match_overlay, editor]).width(raw_w))
+        .on_right_press(Message::PasteInto(super::PasteTarget::RawEditor))
         .into();
 
     let scroll_box = line_numbered_scroll(
@@ -2586,7 +2586,7 @@ pub fn view_add_song_modal<'a>(
     let mut content = column![
         text("Add Song").size(18).color(p.text),
         text(target_desc).size(12).color(p.muted),
-        input,
+        mouse_area(input).on_right_press(Message::PasteInto(super::PasteTarget::AddSong)),
     ]
     .spacing(10);
 

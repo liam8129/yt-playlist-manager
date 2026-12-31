@@ -112,8 +112,8 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::SettingsSearchChanged(..)
         | Message::ScrollSettingsBy(..)
         | Message::ConsoleInputChanged(..)
-        | Message::PasteConsoleClipboard
-        | Message::ConsoleClipboardRead(..)
+        | Message::PasteInto(..)
+        | Message::PasteRead(..)
         | Message::SubmitConsoleCommand
         | Message::ConsoleHistoryStep(..)
         | Message::ConsoleHistoryApply(..)
@@ -123,6 +123,7 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::TogglePaneBorders(..)
         | Message::ToggleStatusCircles(..)
         | Message::TogglePlaylistOwner(..)
+        | Message::EditThumbQuality(..)
         | Message::ToggleCloseToTray(..)
         | Message::EditConsoleMode(..)
         | Message::EditBgColor(..)
@@ -183,6 +184,7 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::TrayAction(..)
         | Message::TrayShown(..)
         | Message::ConsoleCmdFinished { .. }
+        | Message::RefreshImagesFinished(..)
         | Message::StartWindowResize(..)
         | Message::StopDrag
         | Message::BootReady(..)

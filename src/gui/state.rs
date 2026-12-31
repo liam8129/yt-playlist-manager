@@ -263,6 +263,7 @@ pub struct SettingsForm {
     pub show_pane_borders: bool,
     pub show_status_circles: bool,
     pub show_playlist_owner: bool,
+    pub thumb_quality: String,
     pub close_to_tray: bool,
     pub console_mode: String,
     pub bg_color: String,
@@ -394,7 +395,6 @@ impl Icons {
 pub struct AppState {
     pub home: PathBuf,
     pub real_home: PathBuf,
-    pub dev_mode: bool,
     pub dev_sandbox: bool,
     pub dev_sandbox_hide_tools: bool,
     pub dev_break_innertube: bool,
@@ -568,6 +568,15 @@ pub struct AppState {
 }
 
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteTarget {
+    Console,
+    ConnectUrl,
+    AddSong,
+    Search,
+    RawEditor,
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     SelectPage(NavPage),
@@ -693,8 +702,8 @@ pub enum Message {
     SettingsSearchChanged(String),
     ScrollSettingsBy(f32),
     ConsoleInputChanged(String),
-    PasteConsoleClipboard,
-    ConsoleClipboardRead(Option<String>),
+    PasteInto(PasteTarget),
+    PasteRead(PasteTarget, Option<String>),
     SubmitConsoleCommand,
     ConsoleCmdFinished {
         result: Result<Vec<String>, String>,
@@ -702,6 +711,7 @@ pub enum Message {
         is_check: bool,
         quit_after: bool,
     },
+    RefreshImagesFinished(Result<Vec<String>, String>),
     ConsoleHistoryStep(isize),
     ConsoleHistoryApply(isize, bool),
     EditBrowser(String),
@@ -710,6 +720,7 @@ pub enum Message {
     TogglePaneBorders(bool),
     ToggleStatusCircles(bool),
     TogglePlaylistOwner(bool),
+    EditThumbQuality(String),
     ToggleCloseToTray(bool),
     TrayAction(super::tray::TrayAction, std::time::Instant),
     TrayShown(std::time::Instant),
@@ -843,6 +854,7 @@ impl SettingsForm {
             show_pane_borders: gui.show_pane_borders,
             show_status_circles: gui.show_status_circles,
             show_playlist_owner: gui.show_playlist_owner,
+            thumb_quality: gui.thumb_quality.clone(),
             close_to_tray: gui.close_to_tray,
             console_mode: gui.console_mode.clone(),
             bg_color: gui.bg_color.clone(),

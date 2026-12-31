@@ -214,27 +214,76 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
             }
             Task::none()
         }
-        Message::PasteConsoleClipboard => {
-            iced::clipboard::read().map(Message::ConsoleClipboardRead)
+        Message::PasteInto(target) => {
+            iced::clipboard::read().map(move |maybe_text| Message::PasteRead(target, maybe_text))
         }
-        Message::ConsoleClipboardRead(maybe_text) => {
-            let mut tasks = vec![operation::focus(state.console_input_id.clone())];
-            if let Some(raw) = maybe_text {
-                let cleaned = raw
-                    .trim_matches(|c| c == '\r' || c == '\n')
+        Message::PasteRead(target, maybe_text) => {
+            let Some(raw) = maybe_text else {
+                return Task::none();
+            };
+            let single_line = || {
+                raw.trim_matches(|c| c == '\r' || c == '\n')
                     .replace("\r\n", " ")
-                    .replace(['\r', '\n'], " ");
-                if !cleaned.is_empty() {
-                    state.console_input.push_str(&cleaned);
-                    state.console_history_idx = None;
-                    tasks.push(operation::move_cursor_to_end(state.console_input_id.clone()));
+                    .replace(['\r', '\n'], " ")
+            };
+            match target {
+                super::PasteTarget::Console => {
+                    let mut tasks = vec![operation::focus(state.console_input_id.clone())];
+                    let cleaned = single_line();
+                    if !cleaned.is_empty() {
+                        state.console_input.push_str(&cleaned);
+                        state.console_history_idx = None;
+                        tasks.push(operation::move_cursor_to_end(state.console_input_id.clone()));
+                    }
+                    if !state.console_at_bottom {
+                        state.console_at_bottom = true;
+                        tasks.push(operation::snap_to_end(state.console_id.clone()));
+                    }
+                    Task::batch(tasks)
+                }
+                super::PasteTarget::ConnectUrl => {
+                    let cleaned = single_line();
+                    if !cleaned.is_empty() {
+                        state.connect_url.push_str(&cleaned);
+                        state.connect_error = None;
+                    }
+                    Task::none()
+                }
+                super::PasteTarget::AddSong => {
+                    let cleaned = single_line();
+                    if !cleaned.is_empty()
+                        && let Some(m) = &mut state.add_song_modal
+                    {
+                        m.input.push_str(&cleaned);
+                        m.error = None;
+                    }
+                    Task::none()
+                }
+                super::PasteTarget::Search => {
+                    let cleaned = single_line();
+                    if !cleaned.is_empty() {
+                        if state.page == NavPage::Settings {
+                            state.settings_query.push_str(&cleaned);
+                        } else {
+                            state.query.push_str(&cleaned);
+                            refresh_raw_match_cache(state);
+                        }
+                    }
+                    Task::batch([
+                        operation::focus(state.search_id.clone()),
+                        operation::move_cursor_to_end(state.search_id.clone()),
+                    ])
+                }
+                super::PasteTarget::RawEditor => {
+                    if raw.is_empty() {
+                        Task::none()
+                    } else {
+                        Task::done(Message::RawAction(iced::widget::text_editor::Action::Edit(
+                            iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(raw)),
+                        )))
+                    }
                 }
             }
-            if !state.console_at_bottom {
-                state.console_at_bottom = true;
-                tasks.push(operation::snap_to_end(state.console_id.clone()));
-            }
-            Task::batch(tasks)
         }
         Message::SubmitConsoleCommand => {
             let raw = std::mem::take(&mut state.console_input);
@@ -314,6 +363,15 @@ pub(super) fn handle_settings(state: &mut AppState, msg: Message) -> Task<Messag
         Message::TogglePlaylistOwner(v) => {
             state.settings.show_playlist_owner = v;
             persist_settings(state, false)
+        }
+        Message::EditThumbQuality(q) => {
+            state.settings.thumb_quality = q.clone();
+            super::workers::set_thumb_quality(&q);
+            state.track_thumbs.clear();
+            state.attempted_disk_thumbs.clear();
+            let save_task = persist_settings(state, false);
+            let decode_task = spawn_cached_thumbs_decode(state);
+            Task::batch([save_task, decode_task])
         }
         Message::ToggleCloseToTray(v) => {
             state.settings.close_to_tray = v;

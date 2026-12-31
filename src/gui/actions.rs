@@ -493,7 +493,9 @@ pub(super) fn save_raw_md(state: &mut AppState) -> Task<Message> {
             for id in missing_ids {
                 match sync::fetch_single_track_info(&home, &cfg, &id) {
                     Ok((track, dur)) => {
-                        let thumb = sync::ensure_track_thumb(&home, &id);
+                        let thumb = (!super::workers::uses_opus_thumbs())
+                            .then(|| sync::ensure_track_thumb(&home, &id))
+                            .flatten();
                         fetched.push((track, dur, thumb));
                     }
                     Err(err) => errors.push((id, err)),
@@ -861,6 +863,7 @@ pub(super) fn persist_settings(state: &mut AppState, reload_dirs: bool) -> Task<
     state.gui_cfg.show_pane_borders = state.settings.show_pane_borders;
     state.gui_cfg.show_status_circles = state.settings.show_status_circles;
     state.gui_cfg.show_playlist_owner = state.settings.show_playlist_owner;
+    state.gui_cfg.thumb_quality = state.settings.thumb_quality.clone();
     state.gui_cfg.close_to_tray = state.settings.close_to_tray;
     state.gui_cfg.console_mode = state.settings.console_mode.clone();
     update_color_setting(&state.settings.bg_color, &mut state.gui_cfg.bg_color);

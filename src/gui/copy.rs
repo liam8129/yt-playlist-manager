@@ -47,6 +47,11 @@ pub const COLOR_WHEEL_HINT: &str = "Drag the wheel for hue & saturation; slider 
 pub const PANE_BORDERS_DESC: &str = "Dividing lines between sidebar, sections, and main panes.";
 pub const STATUS_CIRCLES_DESC: &str = "Colored status circles on track rows and cards.";
 pub const PLAYLIST_OWNER_DESC: &str = "Channel avatar and owner name on playlists.";
+pub const THUMB_QUALITY_DESC: &str = "\
+Resolution for decoded track thumbnails (High/Max read embedded .opus art instead of caching thumbs, so artwork appears once a track is downloaded).
+Standard (240x135): Lowest RAM usage (uses cached thumbs).
+High (480x270): Sharp grid cards with balanced RAM.
+Max (1280x720): Full source resolution (higher RAM on large playlists).";
 pub const CLOSE_TO_TRAY_DESC: &str = "Hide ypm to the system tray instead of exiting when clicking Close.";
 pub const CONSOLE_MODE_DESC: &str = "Where the Console opens (docked, separate window, or system terminal).";
 pub const THEME_PRESETS_DESC: &str = "Save and switch between different color combinations.";

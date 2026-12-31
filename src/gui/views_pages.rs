@@ -1004,6 +1004,25 @@ pub fn view_settings_page(state: &AppState) -> Element<'_, Message> {
     ));
     pers_items = pers_items.push(setting_dropdown_row(
         p,
+        "Thumbnail quality",
+        super::copy::THUMB_QUALITY_DESC,
+        &["Standard (240x135)", "High (480x270)", "Max (1280x720)"],
+        Some(match s.thumb_quality.as_str() {
+            "high" => "High (480x270)",
+            "max" => "Max (1280x720)",
+            _ => "Standard (240x135)",
+        }),
+        |chosen| {
+            let key = match chosen {
+                "High (480x270)" => "high",
+                "Max (1280x720)" => "max",
+                _ => "standard",
+            };
+            Message::EditThumbQuality(key.to_string())
+        },
+    ));
+    pers_items = pers_items.push(setting_dropdown_row(
+        p,
         "Close to tray",
         super::copy::CLOSE_TO_TRAY_DESC,
         &["Enabled", "Disabled"],

@@ -270,6 +270,8 @@ pub(super) fn drain_daemon_log(state: &mut AppState) -> Task<Message> {
     if should_reload {
         reload_all(state);
         sync_raw_editor_if_visible(state);
+        // Retry tracks that had no `.opus` yet when they were still pending.
+        state.attempted_disk_thumbs.clear();
         Task::batch([scroll, spawn_cached_thumbs_decode(state), spawn_media_backfill(state)])
     } else {
         scroll
@@ -352,34 +354,7 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
         return Task::none();
     }
     let echo = push_log(state, format!("> {trimmed}"));
-    if trimmed.eq_ignore_ascii_case("/dev") {
-        state.dev_mode = !state.dev_mode;
-        if state.dev_mode {
-            return Task::batch([
-                echo,
-                push_highlight(state, "Dev mode enabled (type /dev --help for commands, or /dev to exit)."),
-            ]);
-        }
-        return Task::batch([echo, push_log(state, "Dev mode disabled.")]);
-    }
-    let effective = if state.dev_mode {
-        let first = trimmed
-            .split_whitespace()
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if matches!(
-            first.as_str(),
-            "sandbox" | "innertube" | "dump-ytdlp" | "dump-innertube" | "refresh-images"
-        ) {
-            format!("/dev {trimmed}")
-        } else {
-            trimmed.to_string()
-        }
-    } else {
-        trimmed.to_string()
-    };
-    let parsed = match cli::parse_line(&effective) {
+    let parsed = match cli::parse_line(trimmed) {
         Ok(cmd) => cmd,
         Err(err) => return Task::batch([echo, push_err(state, err)]),
     };
@@ -672,6 +647,7 @@ fn switch_profile(
     state.dev_sandbox_hide_tools = is_sandbox && hide_tools;
     state.cfg = config::load_or_create(&state.home).unwrap_or_default();
     state.gui_cfg = persist::load_gui_config(&state.home);
+    super::workers::set_thumb_quality(&state.gui_cfg.thumb_quality);
     state.settings = SettingsForm::from_config(&state.home, &state.cfg, &state.gui_cfg);
     state.active_pl = 0;
     state.active_section = None;
@@ -722,7 +698,7 @@ fn run_dev_command(state: &mut AppState, sub: Option<&str>, param: Option<&str>)
             if arg.eq_ignore_ascii_case("list") {
                 let profiles = list_sandbox_profiles(&state.real_home);
                 if profiles.is_empty() {
-                    return push_log(state, "No sandbox profiles yet. Run `sandbox create <name> [deps]`.");
+                    return push_log(state, "No sandbox profiles yet. Run `/dev sandbox create <name> [deps]`.");
                 }
                 let active_dir = state.dev_sandbox.then(|| state.home.clone());
                 let lines: Vec<String> = profiles
@@ -754,7 +730,7 @@ fn run_dev_command(state: &mut AppState, sub: Option<&str>, param: Option<&str>)
                     return push_err(state, "Wait for active tasks to finish before deleting sandboxes.");
                 }
                 if rest.is_empty() {
-                    return push_err(state, "Usage: sandbox delete <name|--all>");
+                    return push_err(state, "Usage: /dev sandbox delete <name|--all>");
                 }
                 if rest.eq_ignore_ascii_case("--all") {
                     let root = sandboxes_root(&state.real_home);
@@ -796,7 +772,7 @@ fn run_dev_command(state: &mut AppState, sub: Option<&str>, param: Option<&str>)
             if first.eq_ignore_ascii_case("create") {
                 let (name, use_system_deps) = parse_sandbox_name_and_deps(rest);
                 if name.is_empty() {
-                    return push_err(state, "Usage: sandbox create <name> [deps]");
+                    return push_err(state, "Usage: /dev sandbox create <name> [deps]");
                 }
                 let dir = sandbox_profile_home(&state.real_home, &name);
                 return switch_profile(state, dir, true, !use_system_deps);
@@ -819,7 +795,7 @@ fn run_dev_command(state: &mut AppState, sub: Option<&str>, param: Option<&str>)
                 if !dir.join("config.toml").is_file() {
                     return push_err(
                         state,
-                        format!("Sandbox profile '{profile_name}' not found. Run `sandbox create {profile_name} [deps]`."),
+                        format!("Sandbox profile '{profile_name}' not found. Run `/dev sandbox create {profile_name} [deps]`."),
                     );
                 }
                 if state.dev_sandbox
@@ -869,27 +845,18 @@ fn run_dev_command(state: &mut AppState, sub: Option<&str>, param: Option<&str>)
                 sub: Some("refresh-images".to_string()),
                 param: param.map(str::to_string),
             };
-            match commands::run(&state.home, &mut state.cfg, cmd, false, true) {
-                Ok(lines) => {
-                    state.track_thumbs.clear();
-                    state.attempted_thumbs.clear();
-                    state.attempted_disk_thumbs.clear();
-                    reload_all(state);
-                    let mut tasks = vec![spawn_media_backfill(state), spawn_cached_thumbs_decode(state)];
-                    for line in lines {
-                        tasks.push(push_highlight(state, line));
-                    }
-                    Task::batch(tasks)
-                }
-                Err(err) => push_err(state, err),
-            }
+            let home = state.home.clone();
+            let mut cfg = state.cfg.clone();
+            let start_log = push_log(state, "Refreshing images...");
+            let work = bg_task(
+                move || commands::run(&home, &mut cfg, cmd, false, true),
+                Message::RefreshImagesFinished,
+            );
+            Task::batch([start_log, work])
         }
         _ => {
-            let tasks: Vec<Task<Message>> = commands::dev_help_lines()
-                .into_iter()
-                .map(|line| push_log(state, line))
-                .collect();
-            Task::batch(tasks)
+            let text = cli::format_help(Some("/dev"), true);
+            push_log(state, text.trim_end().to_string())
         }
     }
 }

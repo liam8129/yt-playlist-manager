@@ -1398,7 +1398,7 @@ fn view_titlebar<'a>(
 
     let mut search_row = row![
         super::tint_svg(&state.icons.search, 12.5, p.muted),
-        search_input,
+        mouse_area(search_input).on_right_press(Message::PasteInto(super::PasteTarget::Search)),
     ]
     .spacing(7)
     .align_y(Vertical::Center);
@@ -1769,7 +1769,7 @@ fn console_inner(
         }),
     )
     .on_press(Message::FocusConsoleInput)
-    .on_right_press(Message::PasteConsoleClipboard);
+    .on_right_press(Message::PasteInto(super::PasteTarget::Console));
 
     let mut body = Column::new().width(Length::Fill);
     if !is_window {

@@ -727,6 +727,7 @@ pub fn connect_url_only(
         return Err("Enter a playlist URL or choose a valid .md file.".to_string());
     }
     let url = normalize_playlist_url(cleaned);
+    validate_playlist_url(&url)?;
     let ytdlp = require_ytdlp(home, cfg)?;
 
     emit(log_tx, "Fetching playlist metadata...");
@@ -2016,6 +2017,132 @@ fn build_clean_output_template(
     media_dir.join(format!("%(title).110B{suffix}.%(ext)s"))
 }
 
+/// Reads embedded artwork bytes (`METADATA_BLOCK_PICTURE`) from an Ogg Opus file without spawning `ffmpeg`.
+pub fn extract_embedded_artwork(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+
+    let mut file = fs::File::open(path).ok()?;
+    let mut header = [0u8; 27];
+    let mut packet_idx = 0usize;
+    let mut opus_tags = Vec::new();
+    const MAX_TAGS_BYTES: usize = 16 * 1024 * 1024;
+
+    loop {
+        if file.read_exact(&mut header).is_err() || &header[0..4] != b"OggS" {
+            break;
+        }
+        let header_type = header[5];
+        let num_segs = header[26] as usize;
+        let mut segs = vec![0u8; num_segs];
+        if file.read_exact(&mut segs).is_err() {
+            break;
+        }
+        let body_len: usize = segs.iter().map(|&b| b as usize).sum();
+        let mut body = vec![0u8; body_len];
+        if file.read_exact(&mut body).is_err() {
+            break;
+        }
+
+        // Handle packet boundaries across Ogg lacing segments (255 = continues, < 255 = ends).
+        let is_cont = (header_type & 0x01) != 0;
+        let mut off = 0usize;
+        if packet_idx == 1 && !is_cont && !opus_tags.is_empty() {
+            break;
+        }
+        for seg_len in segs {
+            let n = seg_len as usize;
+            if packet_idx == 1 {
+                if opus_tags.len() + n > MAX_TAGS_BYTES {
+                    return None;
+                }
+                opus_tags.extend_from_slice(&body[off..off + n]);
+            }
+            off += n;
+            if seg_len < 255 {
+                if packet_idx == 1 {
+                    return extract_picture_from_opus_tags(&opus_tags);
+                }
+                packet_idx += 1;
+            }
+        }
+    }
+
+    if !opus_tags.is_empty() {
+        return extract_picture_from_opus_tags(&opus_tags);
+    }
+    None
+}
+
+fn extract_picture_from_opus_tags(tags: &[u8]) -> Option<Vec<u8>> {
+    if tags.len() < 16 || &tags[0..8] != b"OpusTags" {
+        return None;
+    }
+    let read_u32_le = |pos: usize| -> Option<usize> {
+        let slice = tags.get(pos..pos + 4)?;
+        Some(u32::from_le_bytes(slice.try_into().ok()?) as usize)
+    };
+    let vendor_len = read_u32_le(8)?;
+    let mut pos = 12usize.checked_add(vendor_len)?;
+    let count = read_u32_le(pos)?;
+    pos += 4;
+    for _ in 0..count {
+        let len = read_u32_le(pos)?;
+        pos += 4;
+        let end = pos.checked_add(len)?;
+        let entry = tags.get(pos..end)?;
+        pos = end;
+        if let Some((key, val)) = std::str::from_utf8(entry).ok().and_then(|s| s.split_once('='))
+            && key.eq_ignore_ascii_case("METADATA_BLOCK_PICTURE")
+        {
+            let decoded = base64_decode(val)?;
+            return parse_flac_picture_block(&decoded);
+        }
+    }
+    None
+}
+
+fn parse_flac_picture_block(block: &[u8]) -> Option<Vec<u8>> {
+    let read_u32_be = |pos: usize| -> Option<usize> {
+        let slice = block.get(pos..pos + 4)?;
+        Some(u32::from_be_bytes(slice.try_into().ok()?) as usize)
+    };
+    let mime_len = read_u32_be(4)?;
+    let mut pos = 8usize.checked_add(mime_len)?;
+    let desc_len = read_u32_be(pos)?;
+    pos = pos.checked_add(4)?.checked_add(desc_len)?;
+    // Skip width, height, depth, colors (4 * u32 = 16 bytes).
+    pos = pos.checked_add(16)?;
+    let data_len = read_u32_be(pos)?;
+    pos = pos.checked_add(4)?;
+    let end = pos.checked_add(data_len)?;
+    Some(block.get(pos..end)?.to_vec())
+}
+
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\t' | b'\r' | b'\n' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
 /// Reads the first 64 KB of an audio file header to extract the embedded `watch?v=<id>` tag.
 fn extract_embedded_video_id(path: &Path) -> Option<String> {
     use std::io::Read;
@@ -2890,6 +3017,22 @@ pub fn normalize_playlist_url(input: &str) -> String {
     trimmed.to_string()
 }
 
+/// Rejects playlist IDs containing characters YouTube never uses (e.g. stray `\` or punctuation).
+pub fn validate_playlist_url(url: &str) -> Result<(), String> {
+    let Some(id) = markdown::extract_playlist_id(url) else {
+        return Ok(());
+    };
+    if let Some(bad) = id
+        .chars()
+        .find(|c| !c.is_ascii_alphanumeric() && *c != '-' && *c != '_')
+    {
+        return Err(format!(
+            "Invalid playlist ID '{id}': unexpected character '{bad}'. Check for stray typos in the URL."
+        ));
+    }
+    Ok(())
+}
+
 fn choose_playlist_name(title: &str, id: &str) -> String {
     let trimmed = title.trim();
     if !trimmed.is_empty() {
@@ -2910,6 +3053,17 @@ mod tests {
         assert_eq!(
             normalize_playlist_url("https://example.com/watch?v=test_vid_001&list=PL_TEST_01"),
             "https://www.youtube.com/playlist?list=PL_TEST_01"
+        );
+        assert!(validate_playlist_url("https://www.youtube.com/playlist?list=PL_TEST_01").is_ok());
+        assert!(
+            validate_playlist_url("https://www.youtube.com/playlist?list=PL_TEST_01\\")
+                .unwrap_err()
+                .contains("unexpected character '\\'")
+        );
+        assert!(
+            validate_playlist_url("https://www.youtube.com/playlist?list=PL TEST")
+                .unwrap_err()
+                .contains("unexpected character ' '")
         );
         assert_eq!(
             normalize_playlist_url("https://example.com/custom"),
@@ -3377,5 +3531,47 @@ mod tests {
 
         let unframed = b"https://example.com/watch?v=test_vid_037\0\0\0DESCRIPTION=";
         assert_eq!(extract_watch_id_from_bytes(unframed).as_deref(), Some("test_vid_03"));
+    }
+
+    #[test]
+    fn extract_picture_from_opus_tags_decodes_flac_block() {
+        let fake_img = b"\xFF\xD8\xFF\xE0FAKEJPG";
+        let mut block = Vec::new();
+        block.extend_from_slice(&3u32.to_be_bytes()); // front cover
+        let mime = b"image/jpeg";
+        block.extend_from_slice(&(mime.len() as u32).to_be_bytes());
+        block.extend_from_slice(mime);
+        block.extend_from_slice(&0u32.to_be_bytes()); // desc len
+        block.extend_from_slice(&1280u32.to_be_bytes());
+        block.extend_from_slice(&720u32.to_be_bytes());
+        block.extend_from_slice(&24u32.to_be_bytes());
+        block.extend_from_slice(&0u32.to_be_bytes());
+        block.extend_from_slice(&(fake_img.len() as u32).to_be_bytes());
+        block.extend_from_slice(fake_img);
+
+        // Simple test base64 encoder for synthetic block.
+        const ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut b64 = String::new();
+        for chunk in block.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+            let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            b64.push(ALPHA[((n >> 18) & 63) as usize] as char);
+            b64.push(ALPHA[((n >> 12) & 63) as usize] as char);
+            b64.push(if chunk.len() > 1 { ALPHA[((n >> 6) & 63) as usize] as char } else { '=' });
+            b64.push(if chunk.len() > 2 { ALPHA[(n & 63) as usize] as char } else { '=' });
+        }
+
+        let comment = format!("METADATA_BLOCK_PICTURE={b64}");
+        let mut tags = Vec::new();
+        tags.extend_from_slice(b"OpusTags");
+        tags.extend_from_slice(&4u32.to_le_bytes());
+        tags.extend_from_slice(b"test");
+        tags.extend_from_slice(&1u32.to_le_bytes());
+        tags.extend_from_slice(&(comment.len() as u32).to_le_bytes());
+        tags.extend_from_slice(comment.as_bytes());
+
+        assert_eq!(extract_picture_from_opus_tags(&tags).as_deref(), Some(fake_img.as_slice()));
     }
 }

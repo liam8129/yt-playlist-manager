@@ -20,6 +20,7 @@ pub struct GuiConfig {
     pub show_pane_borders: bool,
     pub show_status_circles: bool,
     pub show_playlist_owner: bool,
+    pub thumb_quality: String,
     pub close_to_tray: bool,
     pub console_mode: String,
     pub bg_color: String,
@@ -36,6 +37,7 @@ impl Default for GuiConfig {
             show_pane_borders: false,
             show_status_circles: true,
             show_playlist_owner: true,
+            thumb_quality: "standard".to_string(),
             close_to_tray: true,
             console_mode: "in_app".to_string(),
             bg_color: String::new(),
@@ -228,6 +230,7 @@ mod tests {
         let mut gui_cfg = GuiConfig {
             light_mode: true,
             console_mode: "window".to_string(),
+            thumb_quality: "max".to_string(),
             bg_color: "#112233".to_string(),
             ..Default::default()
         };
@@ -235,6 +238,7 @@ mod tests {
         gui_cfg = load_gui_config(&dir);
         assert!(gui_cfg.light_mode);
         assert_eq!(gui_cfg.console_mode, "window");
+        assert_eq!(gui_cfg.thumb_quality, "max");
         assert_eq!(gui_cfg.bg_color, "#112233");
         assert_eq!(loaded.track_layout, "Grid");
         assert!(!loaded.sections_open);

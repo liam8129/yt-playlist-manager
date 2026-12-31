@@ -398,7 +398,10 @@ pub fn run(
             Some("sandbox" | "innertube") => {
                 Err("This /dev subcommand is only available in the GUI console.".to_string())
             }
-            _ => Ok(dev_help_lines()),
+            _ => Ok(crate::cli::format_help(Some("/dev"), false)
+                .lines()
+                .map(str::to_string)
+                .collect()),
         },
     }
 }
@@ -411,21 +414,6 @@ fn resolve_dump_target(cfg: &config::Config, target: &str) -> Result<(String, St
     }
     let pl = config::resolve_playlist(cfg, target)?;
     Ok((pl.name.clone(), pl.url.clone()))
-}
-
-pub fn dev_help_lines() -> Vec<String> {
-    vec![
-        "/dev                              - toggle dev mode".to_string(),
-        "refresh-images [playlist]         - refresh covers, avatars, and track thumbnails".to_string(),
-        "dump-ytdlp <playlist|url>         - save raw yt-dlp playlist JSON to cache/logs".to_string(),
-        "dump-innertube <playlist|url>     - save raw InnerTube playlist JSON to cache/logs".to_string(),
-        "sandbox                           - toggle default sandbox / exit current (GUI only)".to_string(),
-        "sandbox list                      - list sandbox profiles (GUI only)".to_string(),
-        "sandbox create <name> [deps]      - create & enter profile (deps = use system tools)".to_string(),
-        "sandbox <name> [deps]             - switch to existing profile (deps = use system tools)".to_string(),
-        "sandbox delete <name|--all>       - delete a profile or all profiles (GUI only)".to_string(),
-        "innertube                         - toggle fake Push failure (GUI only)".to_string(),
-    ]
 }
 
 fn classify_track_status(
