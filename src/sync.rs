@@ -128,19 +128,54 @@ pub fn validate_existing_md_file(
         doc.title.trim().to_string()
     };
 
-    let playlists_root = config::resolve_path(home, &cfg.playlists_dir);
-    let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let abs_root = fs::canonicalize(&playlists_root).unwrap_or(playlists_root);
-    let md_file_setting = if abs_path.parent() == Some(abs_root.as_path()) {
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| path.display().to_string())
-    } else {
-        path.display().to_string()
-    };
+    let md_file_setting = rel_md_setting(home, cfg, path, &name);
 
     Ok((name, url, md_file_setting))
+}
+
+/// Connects a local `.md` file or remote playlist URL using `source` (defaults to `Remote`).
+pub fn connect(
+    home: &Path,
+    cfg: &mut Config,
+    raw_input: &str,
+    source: Option<config::SourceOfTruth>,
+    log_tx: Option<&Sender<SyncEvent>>,
+    cancel: Option<&AtomicBool>,
+) -> Result<(PlaylistConfig, String), String> {
+    let cleaned = raw_input
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .trim();
+    if cleaned.is_empty() {
+        return Err("Enter a playlist URL or valid .md file path.".to_string());
+    }
+    let chosen = source.unwrap_or(config::SourceOfTruth::Remote);
+    let is_local_md = looks_like_local_md_input(cleaned);
+    let (mut pl, msg) = if is_local_md && chosen == config::SourceOfTruth::Local {
+        let res = register_existing_md(home, cfg, Path::new(cleaned))?;
+        if let Some(sender) = log_tx {
+            let _ = sender.send(SyncEvent::Log(res.1.clone()));
+        }
+        res
+    } else if is_local_md {
+        connect_local_md(home, cfg, Path::new(cleaned), chosen, log_tx, cancel)?
+    } else {
+        connect_url_only(home, cfg, cleaned, log_tx, cancel)?
+    };
+    if let Some(mode) = source {
+        let target_url = normalize_playlist_url(&pl.url);
+        if let Some(entry) = cfg
+            .playlists
+            .iter_mut()
+            .find(|p| normalize_playlist_url(&p.url) == target_url)
+            && entry.source_of_truth != mode
+        {
+            entry.source_of_truth = mode;
+            pl.source_of_truth = mode;
+            config::save(home, cfg)?;
+        }
+    }
+    Ok((pl, msg))
 }
 
 pub fn looks_like_local_md_input(trimmed: &str) -> bool {
@@ -165,6 +200,31 @@ fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     }
 }
 
+fn normalized_md_and_root(home: &Path, cfg: &Config, md_path: &Path) -> (PathBuf, PathBuf) {
+    let playlists_root = config::resolve_path(home, &cfg.playlists_dir);
+    let abs_md =
+        strip_verbatim_prefix(&fs::canonicalize(md_path).unwrap_or_else(|_| md_path.to_path_buf()));
+    let abs_root = strip_verbatim_prefix(
+        &fs::canonicalize(&playlists_root).unwrap_or(playlists_root),
+    );
+    (abs_md, abs_root)
+}
+
+/// Returns a relative filename when `md_path` sits directly inside `playlists_dir`, or a clean absolute path otherwise.
+pub fn rel_md_setting(home: &Path, cfg: &Config, md_path: &Path, fallback_name: &str) -> String {
+    let (abs_src, abs_root) = normalized_md_and_root(home, cfg, md_path);
+    if abs_src.parent() == Some(abs_root.as_path()) {
+        md_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{}.md", sanitize_name(fallback_name)))
+    } else {
+        // Keep external `.md` files in place instead of copying them into `.ypm/playlists/`.
+        abs_src.to_string_lossy().to_string()
+    }
+}
+
 /// Validates an existing `.md` file and registers (or updates) it in `config.toml` at its current path.
 pub fn register_existing_md(
     home: &Path,
@@ -172,21 +232,8 @@ pub fn register_existing_md(
     md_path: &Path,
 ) -> Result<(PlaylistConfig, String), String> {
     let (name, url, _) = validate_existing_md_file(home, cfg, md_path)?;
-
-    let playlists_root = config::resolve_path(home, &cfg.playlists_dir);
-    let abs_src = strip_verbatim_prefix(&fs::canonicalize(md_path).unwrap_or_else(|_| md_path.to_path_buf()));
-    let abs_root = strip_verbatim_prefix(&fs::canonicalize(&playlists_root).unwrap_or_else(|_| playlists_root.clone()));
-
-    let md_file_setting = if abs_src.parent() == Some(abs_root.as_path()) {
-        md_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{}.md", sanitize_name(&name)))
-    } else {
-        // Keep external `.md` files in place instead of copying them into `.ypm/playlists/`.
-        abs_src.to_string_lossy().to_string()
-    };
+    let (abs_src, _) = normalized_md_and_root(home, cfg, md_path);
+    let md_file_setting = rel_md_setting(home, cfg, md_path, &name);
 
     if let Some(idx) = cfg.playlists.iter().position(|p| p.url == url) {
         cfg.playlists[idx].md_file = md_file_setting;
@@ -498,9 +545,7 @@ pub fn migrate_global_dir(
 
 /// Returns true when `md_path` lives outside the configured global `playlists_dir`.
 pub fn is_external_md(home: &Path, cfg: &Config, md_path: &Path) -> bool {
-    let playlists_root = config::resolve_path(home, &cfg.playlists_dir);
-    let abs_md = strip_verbatim_prefix(&fs::canonicalize(md_path).unwrap_or_else(|_| md_path.to_path_buf()));
-    let abs_root = strip_verbatim_prefix(&fs::canonicalize(&playlists_root).unwrap_or_else(|_| playlists_root));
+    let (abs_md, abs_root) = normalized_md_and_root(home, cfg, md_path);
     abs_md.parent() != Some(abs_root.as_path())
 }
 
@@ -1847,8 +1892,8 @@ fn download_missing_tracks(
                         break;
                     };
 
-                    let downloading_msg =
-                        format!("[{playlist_name}] Downloading: {} ({})", item.title, item.id);
+    let title_label = display_track_title(&item.title, &item.id, None);
+    let downloading_msg = format!("[{playlist_name}] Downloading: {title_label} ({})", item.id);
                     println!("{downloading_msg}");
                     if let Some(sender) = log_tx {
                         let _ = sender.send(SyncEvent::TrackDownloading {
@@ -1910,7 +1955,8 @@ fn download_missing_tracks(
                             }
                             let msg = format!(
                                 "[{playlist_name}] [failed] {} ({}): {err}",
-                                item.title, item.id
+                                display_track_title(&item.title, &item.id, None),
+                                item.id
                             );
                             eprintln!("  {msg}");
                             if let Some(sender) = log_tx {
@@ -1949,6 +1995,50 @@ fn download_missing_tracks(
         let _ = cache::save_manifest(home, guard.manifest);
     }
     (guard.downloaded, guard.failed, guard.network_lost)
+}
+
+/// Normalized track status shared across CLI (`ypm list`), GUI Home, and playlist views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackStatus {
+    Downloaded,
+    Pending,
+    Unavailable,
+    Archived,
+}
+
+/// Option A rule: only tracks with a local audio file can be `Archived`.
+pub fn classify_track_status(downloaded: bool, archived: bool, unavailable: bool) -> TrackStatus {
+    if downloaded && (archived || unavailable) {
+        TrackStatus::Archived
+    } else if downloaded {
+        TrackStatus::Downloaded
+    } else if archived || unavailable {
+        TrackStatus::Unavailable
+    } else {
+        TrackStatus::Pending
+    }
+}
+
+/// Picks a non-empty display title, preferring `cached` over unavailable placeholders and falling back to `id`.
+pub fn display_track_title<'a>(raw: &'a str, id: &'a str, cached: Option<&'a str>) -> &'a str {
+    let raw_t = raw.trim();
+    if is_unavailable_title(raw_t) || raw_t.is_empty() {
+        if let Some(c) = cached.map(str::trim).filter(|s| !s.is_empty()) {
+            return c;
+        }
+        return id;
+    }
+    raw_t
+}
+
+/// Picks a non-empty uploader string, falling back to `cached` metadata when `.md` omits it.
+pub fn display_track_uploader<'a>(raw: &'a str, cached: Option<&'a str>) -> &'a str {
+    let raw_t = raw.trim();
+    if !raw_t.is_empty() {
+        raw_t
+    } else {
+        cached.map(str::trim).unwrap_or("")
+    }
 }
 
 pub fn is_unavailable_title(title: &str) -> bool {
@@ -2038,7 +2128,8 @@ pub fn download_one_track(
                 manifest.failed.insert(track_id.to_string(), err.clone());
             }
             let _ = cache::save_manifest(home, &manifest);
-            Err(format!("[{playlist_name}] [failed] {track_title} ({track_id}): {err}"))
+            let shown_title = display_track_title(&track_title, &track_id, None);
+            Err(format!("[{playlist_name}] [failed] {shown_title} ({track_id}): {err}"))
         }
     }
 }
@@ -3776,5 +3867,71 @@ mod tests {
             local_list,
             vec![("v_new".to_string(), true), ("v_nodur".to_string(), false)]
         );
+    }
+
+    #[test]
+    fn external_md_and_rel_setting_handle_missing_managed_and_external_paths() {
+        let dir = std::env::temp_dir().join(format!(
+            "ypm_md_paths_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let pl_dir = dir.join("playlists");
+        let ext_dir = dir.join("outside");
+        fs::create_dir_all(&pl_dir).unwrap();
+        fs::create_dir_all(&ext_dir).unwrap();
+        let cfg = Config {
+            playlists_dir: PathBuf::from("playlists"),
+            ..Default::default()
+        };
+
+        // Missing file inside an existing playlists_dir should still count as managed (not external).
+        let missing_managed = pl_dir.join("Missing Mix.md");
+        assert!(!is_external_md(&dir, &cfg, &missing_managed));
+        assert_eq!(
+            rel_md_setting(&dir, &cfg, &missing_managed, "Missing Mix"),
+            "Missing Mix.md"
+        );
+
+        let ext_file = ext_dir.join("External Mix.md");
+        assert!(is_external_md(&dir, &cfg, &ext_file));
+        assert_eq!(
+            rel_md_setting(&dir, &cfg, &ext_file, "External Mix"),
+            strip_verbatim_prefix(&ext_file).to_string_lossy()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shared_track_status_and_display_fallbacks() {
+        assert_eq!(classify_track_status(true, true, false), TrackStatus::Archived);
+        assert_eq!(classify_track_status(true, false, true), TrackStatus::Archived);
+        assert_eq!(classify_track_status(false, true, false), TrackStatus::Unavailable);
+        assert_eq!(classify_track_status(false, false, true), TrackStatus::Unavailable);
+        assert_eq!(classify_track_status(true, false, false), TrackStatus::Downloaded);
+        assert_eq!(classify_track_status(false, false, false), TrackStatus::Pending);
+
+        assert_eq!(display_track_title("", "vid01", None), "vid01");
+        assert_eq!(display_track_title("[Private video]", "vid01", Some("Saved Title")), "Saved Title");
+        assert_eq!(display_track_title("[Deleted video]", "vid01", Some("  ")), "vid01");
+        assert_eq!(display_track_title("Real Title", "vid01", Some("Cached")), "Real Title");
+
+        assert_eq!(display_track_uploader("", Some("Cached Creator")), "Cached Creator");
+        assert_eq!(display_track_uploader("MD Creator", Some("Cached Creator")), "MD Creator");
+        assert_eq!(display_track_uploader("  ", None), "");
+    }
+
+    #[test]
+    fn connect_rejects_empty_and_missing_md_without_url_fallthrough() {
+        let mut cfg = Config::default();
+        let home = PathBuf::from(".");
+        assert!(connect(&home, &mut cfg, "   ", None, None, None)
+            .unwrap_err()
+            .contains("Enter a playlist URL"));
+        assert!(connect(&home, &mut cfg, "nonexistent_mix.md", None, None, None)
+            .unwrap_err()
+            .contains("Markdown file not found"));
     }
 }

@@ -411,52 +411,14 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
                     let start_log = push_log(state, format!("Connecting {cleaned}..."));
                     let work = bg_task(
                         move || {
-                            if is_local_md && chosen_mode == config::SourceOfTruth::Local {
-                                let (mut pl, msg) = sync::register_existing_md(
-                                    &home,
-                                    &mut cfg,
-                                    Path::new(&cleaned),
-                                )?;
-                                let target_url = sync::normalize_playlist_url(&pl.url);
-                                if let Some(entry) = cfg
-                                    .playlists
-                                    .iter_mut()
-                                    .find(|p| sync::normalize_playlist_url(&p.url) == target_url)
-                                {
-                                    entry.source_of_truth = chosen_mode;
-                                    pl.source_of_truth = chosen_mode;
-                                }
-                                config::save(&home, &cfg)?;
-                                Ok((pl, msg))
-                            } else if is_local_md {
-                                sync::connect_local_md(
-                                    &home,
-                                    &mut cfg,
-                                    Path::new(&cleaned),
-                                    chosen_mode,
-                                    Some(&tx),
-                                    Some(&cancel),
-                                )
-                            } else {
-                                let (mut pl, msg) = sync::connect_url_only(
-                                    &home,
-                                    &mut cfg,
-                                    &cleaned,
-                                    Some(&tx),
-                                    Some(&cancel),
-                                )?;
-                                if chosen_mode != config::SourceOfTruth::Remote {
-                                    let target_url = sync::normalize_playlist_url(&pl.url);
-                                    if let Some(entry) = cfg.playlists.iter_mut().find(|p| {
-                                        sync::normalize_playlist_url(&p.url) == target_url
-                                    }) {
-                                        entry.source_of_truth = chosen_mode;
-                                        pl.source_of_truth = chosen_mode;
-                                    }
-                                    config::save(&home, &cfg)?;
-                                }
-                                Ok((pl, msg))
-                            }
+                            sync::connect(
+                                &home,
+                                &mut cfg,
+                                &cleaned,
+                                Some(chosen_mode),
+                                Some(&tx),
+                                Some(&cancel),
+                            )
                         },
                         Message::ConnectFinished,
                     );
@@ -502,6 +464,9 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
                             lines.push("Daemon stopped.".to_string());
                         } else {
                             lines.push("Daemon is not running.".to_string());
+                        }
+                        if all {
+                            lines.extend(crate::daemon::stop_sandbox_daemons(&home));
                         }
                         Ok(lines)
                     },

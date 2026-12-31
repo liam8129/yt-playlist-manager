@@ -20,19 +20,24 @@ pub(super) fn trigger_daemon_sync(
     target: Option<String>,
     force: bool,
 ) -> Task<Message> {
-    if !state.daemon_alive {
-        return push_log(
-            state,
-            "Daemon is not running. Start it to pull.",
-        );
+    let _ = sync::discover_folder_playlists(&state.home, &mut state.cfg);
+    match daemon::status(&state.home) {
+        None => {
+            return push_log(
+                state,
+                "Daemon is not running. Start it to pull.",
+            );
+        }
+        Some(st) if st.paused => {
+            return push_log(
+                state,
+                "Daemon is paused. Resume it to pull.",
+            );
+        }
+        Some(_) => {}
     }
-    if !state.daemon_running {
-        return push_log(
-            state,
-            "Daemon is paused. Resume it to pull.",
-        );
-    }
-    let is_syncing = state.daemon_next_sync_epoch.is_none();
+    let is_syncing = sync::active_sync_pid(&state.home).is_some()
+        || state.daemon_next_sync_epoch.is_none();
     if is_syncing && !force {
         return push_log(
             state,

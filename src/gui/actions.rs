@@ -117,7 +117,6 @@ pub(super) fn apply_move_track(
     let log_task = persist_doc_change(
         state,
         pl_idx,
-        0,
         format!("Moved '{title}' to position #{pos_num}"),
     );
     Task::batch([log_task, restore_tracks_scroll(state)])
@@ -126,7 +125,6 @@ pub(super) fn apply_move_track(
 pub(super) fn persist_doc_change(
     state: &mut AppState,
     pl_idx: usize,
-    remote_delta: isize,
     log_msg: String,
 ) -> Task<Message> {
     let Some(pl) = state.playlists.get_mut(pl_idx) else {
@@ -157,16 +155,6 @@ pub(super) fn persist_doc_change(
     pl.raw_md = serialized;
     if pl_idx == state.active_pl {
         state.push_preview = None;
-    }
-    if remote_delta != 0 {
-        let mut tc = cache::load_track_cache(&state.home, &pl.name);
-        if let Some(cnt) = tc.remote_count.as_mut() {
-            *cnt = ((*cnt as isize) + remote_delta).max(0) as usize;
-        }
-        pl.remote_count = tc.remote_count;
-        let _ = cache::save_track_cache(&state.home, &pl.name, &tc);
-    }
-    if pl_idx == state.active_pl {
         sync_raw_editor_if_visible(state);
     }
     push_log(state, log_msg)

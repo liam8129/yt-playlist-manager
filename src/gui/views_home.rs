@@ -196,7 +196,10 @@ fn view_home_playlist_card<'a>(
         .doc
         .all_tracks()
         .iter()
-        .filter(|t| state.downloaded_ids.contains(&t.id))
+        .filter(|t| {
+            super::views_tracks::track_status_for(state, pl, t)
+                == super::persist::StatusFilter::Downloaded
+        })
         .count();
 
     let thumb: Element<'_, Message> = match &pl.cover_handle {
@@ -272,7 +275,10 @@ fn view_home_section_card<'a>(
     let downloaded = sec
         .tracks
         .iter()
-        .filter(|t| state.downloaded_ids.contains(&t.id))
+        .filter(|t| {
+            super::views_tracks::track_status_for(state, pl, t)
+                == super::persist::StatusFilter::Downloaded
+        })
         .count();
 
     let thumb_handle = sec

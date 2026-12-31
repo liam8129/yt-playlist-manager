@@ -17,7 +17,6 @@ use iced::widget::{image, operation};
 use iced::Task;
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -106,17 +105,14 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             let md_path = config::resolve_playlist_md_path(&state.home, &state.cfg, cfg_pl);
             let md_exists = md_path.is_file();
             let dl_dir = config::resolve_playlist_library_dir(&state.home, &state.cfg, cfg_pl);
-            let pl_dir = config::resolve_path(&state.home, &state.cfg.playlists_dir);
-            let abs_md = fs::canonicalize(&md_path).unwrap_or_else(|_| md_path.clone());
-            let abs_dir = fs::canonicalize(&pl_dir).unwrap_or(pl_dir);
-            let inside = abs_md.parent() == Some(abs_dir.as_path());
+            let external_md = sync::is_external_md(&state.home, &state.cfg, &md_path);
             state.delete_playlist_modal = Some(DeletePlaylistModal {
                 playlist_idx: menu.playlist_idx,
                 name: cfg_pl.name.clone(),
                 md_path: md_path.display().to_string(),
                 md_exists,
                 downloads_dir: dl_dir.display().to_string(),
-                external_md: !inside,
+                external_md,
                 delete_external_md: false,
                 error: None,
             });
@@ -680,7 +676,6 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             persist_doc_change(
                 state,
                 menu.playlist_idx,
-                -1,
                 format!("Deleted '{}'", removed.title),
             )
         }
@@ -778,23 +773,19 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
         Message::AddSongFinished(res) => match res {
             Ok((pl_idx, sec_idx, item_idx, remote_track, dur, thumb)) => {
                 state.add_song_modal = None;
-                let mut log_msg = format!("Added track {}", remote_track.id);
-                if let Some(pl) = state.playlists.get_mut(pl_idx) {
+                let log_msg = if let Some(pl) = state.playlists.get_mut(pl_idx) {
+                    if pl.file_missing || !pl.md_path.is_file() {
+                        return push_err(
+                            state,
+                            "Cannot add songs while the playlist .md file is missing.",
+                        );
+                    }
                     let track = markdown::Track {
                         id: remote_track.id.clone(),
                         title: remote_track.title.clone(),
                         uploader: remote_track.uploader.clone(),
                     };
                     markdown::insert_track_at(&mut pl.doc, sec_idx, item_idx, track);
-                    let serialized = markdown::serialize(&pl.doc);
-                    if let Some(parent) = pl.md_path.parent() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                    if let Err(err) = fs::write(&pl.md_path, &serialized) {
-                        let msg = format!("Failed writing {}: {err}", pl.md_path.display());
-                        return push_err(state, msg);
-                    }
-                    pl.raw_md = serialized;
                     pl.durations.insert(remote_track.id.clone(), dur);
                     if !remote_track.uploader.is_empty() {
                         pl.uploaders
@@ -815,12 +806,11 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                     pl.unavailable_ids.remove(&remote_track.id);
                     let _ = cache::save_track_cache(&state.home, &pl.name, &tc);
                     pl.cached_tracks = tc.tracks;
-                    log_msg = format!("Added '{}' to '{}'", remote_track.title, pl.name);
-                }
-                if pl_idx == state.active_pl {
-                    state.push_preview = None;
-                    sync_raw_editor_if_visible(state);
-                }
+                    format!("Added '{}' to '{}'", remote_track.title, pl.name)
+                } else {
+                    format!("Added track {}", remote_track.id)
+                };
+                let persist_task = persist_doc_change(state, pl_idx, log_msg.clone());
                 if let Some(bytes) = thumb {
                     if let Some((w, h, rgba)) = decode_track_rgba(&bytes) {
                         state
@@ -828,7 +818,7 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                             .insert(remote_track.id, image::Handle::from_rgba(w, h, rgba));
                     }
                 }
-                push_highlight(state, log_msg)
+                Task::batch([persist_task, push_highlight(state, log_msg)])
             }
             Err(err) => {
                 if let Some(m) = &mut state.add_song_modal {
@@ -1078,67 +1068,6 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                 return Task::none();
             }
 
-            if is_local_md && chosen_mode == config::SourceOfTruth::Local {
-                return match sync::register_existing_md(
-                    &state.home,
-                    &mut state.cfg,
-                    Path::new(&raw_input),
-                ) {
-                    Ok((mut pl, added_msg)) => {
-                        let target_url = sync::normalize_playlist_url(&pl.url);
-                        if let Some(cfg_pl) = state
-                            .cfg
-                            .playlists
-                            .iter_mut()
-                            .find(|p| sync::normalize_playlist_url(&p.url) == target_url)
-                        {
-                            cfg_pl.source_of_truth = chosen_mode;
-                            pl.source_of_truth = chosen_mode;
-                        }
-                        if let Err(err) = config::save(&state.home, &state.cfg) {
-                            return push_err(state, format!("Failed saving config.toml: {err}"));
-                        }
-                        state.connect_url.clear();
-                        state.connect_source_of_truth = config::SourceOfTruth::Remote;
-                        reload_all(state);
-                        let target_idx = state
-                            .playlists
-                            .iter()
-                            .position(|p| sync::normalize_playlist_url(&p.url) == target_url)
-                            .unwrap_or_else(|| state.playlists.len().saturating_sub(1));
-                        let select_task = select_playlist_view(state, target_idx, None);
-                        let log_task = push_highlight(state, added_msg);
-                        let backfill_task = spawn_media_backfill(state);
-                        let sync_task = if !state.daemon_alive {
-                            push_log(
-                                state,
-                                format!(
-                                    "Connected '{}'. Start the daemon to download tracks.",
-                                    pl.name
-                                ),
-                            )
-                        } else if !state.daemon_running {
-                            push_log(
-                                state,
-                                format!(
-                                    "Connected '{}'. Resume the daemon to download tracks.",
-                                    pl.name
-                                ),
-                            )
-                        } else if state.online && !state.missing_tools.contains(&"yt-dlp") {
-                            trigger_daemon_sync(state, Some(pl.name), false)
-                        } else {
-                            Task::none()
-                        };
-                        Task::batch([log_task, select_task, backfill_task, sync_task])
-                    }
-                    Err(err) => {
-                        state.connect_error = Some(err.clone());
-                        push_err(state, format!("Connect error: {err}"))
-                    }
-                };
-            }
-
             state.busy = true;
             let scroll = push_log(state, format!("Connecting {raw_input}..."));
             let (tx, rx) = mpsc::channel();
@@ -1150,18 +1079,14 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
             let mut cfg = state.cfg.clone();
             let work = bg_task(
                 move || {
-                    if is_local_md {
-                        sync::connect_local_md(
-                            &home,
-                            &mut cfg,
-                            Path::new(&raw_input),
-                            chosen_mode,
-                            Some(&tx),
-                            Some(&cancel),
-                        )
-                    } else {
-                        sync::connect_url_only(&home, &mut cfg, &raw_input, Some(&tx), Some(&cancel))
-                    }
+                    sync::connect(
+                        &home,
+                        &mut cfg,
+                        &raw_input,
+                        Some(chosen_mode),
+                        Some(&tx),
+                        Some(&cancel),
+                    )
                 },
                 Message::ConnectFinished,
             );

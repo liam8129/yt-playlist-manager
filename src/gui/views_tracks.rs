@@ -765,7 +765,7 @@ pub(super) fn active_track_counts(state: &AppState) -> (usize, usize) {
     let mut count_track = |sec_name: &str, t: &crate::markdown::Track| {
         if track_matches_query(pl, sec_name, t, &q) {
             matched += 1;
-            if !state.downloaded_ids.contains(&t.id) && is_track_unavailable(pl, t) {
+            if track_status_for(state, pl, t) == StatusFilter::Deleted {
                 unavail += 1;
             }
         }
@@ -1148,26 +1148,18 @@ fn display_track_title<'a>(
     pl: &'a super::LoadedPlaylist,
     t: &'a crate::markdown::Track,
 ) -> &'a str {
-    if crate::sync::is_unavailable_title(&t.title) {
-        if let Some(cached) = pl.cached_titles.get(&t.id) {
-            return cached.as_str();
-        }
-    }
-    t.title.as_str()
-}
-
-fn is_track_unavailable(pl: &super::LoadedPlaylist, t: &crate::markdown::Track) -> bool {
-    pl.archived_ids.contains(&t.id)
-        || pl.unavailable_ids.contains(&t.id)
-        || crate::sync::is_unavailable_title(&t.title)
+    crate::sync::display_track_title(
+        &t.title,
+        &t.id,
+        pl.cached_titles.get(&t.id).map(String::as_str),
+    )
 }
 
 fn track_uploader<'a>(pl: &'a super::LoadedPlaylist, t: &'a crate::markdown::Track) -> &'a str {
-    if !t.uploader.trim().is_empty() {
-        t.uploader.trim()
-    } else {
-        pl.uploaders.get(&t.id).map(String::as_str).unwrap_or("")
-    }
+    crate::sync::display_track_uploader(
+        &t.uploader,
+        pl.uploaders.get(&t.id).map(String::as_str),
+    )
 }
 
 fn track_channel_url(pl: &super::LoadedPlaylist, video_id: &str, uploader: &str) -> String {
@@ -2142,19 +2134,7 @@ fn format_track_num(num: Option<usize>) -> String {
     num.map_or_else(|| "—".to_string(), |n| n.to_string())
 }
 
-fn track_status(downloaded: bool, archived: bool, unavailable: bool) -> StatusFilter {
-    if downloaded && (archived || unavailable) {
-        StatusFilter::Archived
-    } else if downloaded {
-        StatusFilter::Downloaded
-    } else if archived || unavailable {
-        StatusFilter::Deleted
-    } else {
-        StatusFilter::Pending
-    }
-}
-
-fn track_status_for(
+pub(super) fn track_status_for(
     state: &AppState,
     pl: &super::LoadedPlaylist,
     t: &crate::markdown::Track,
@@ -2163,7 +2143,12 @@ fn track_status_for(
     let archived = pl.archived_ids.contains(&t.id);
     let unavailable =
         pl.unavailable_ids.contains(&t.id) || crate::sync::is_unavailable_title(&t.title);
-    track_status(downloaded, archived, unavailable)
+    match crate::sync::classify_track_status(downloaded, archived, unavailable) {
+        crate::sync::TrackStatus::Archived => StatusFilter::Archived,
+        crate::sync::TrackStatus::Downloaded => StatusFilter::Downloaded,
+        crate::sync::TrackStatus::Unavailable => StatusFilter::Deleted,
+        crate::sync::TrackStatus::Pending => StatusFilter::Pending,
+    }
 }
 
 fn track_failure_description(pl: &super::LoadedPlaylist, t: &crate::markdown::Track) -> String {
@@ -3375,19 +3360,4 @@ pub fn view_push_diff_modal<'a>(
             left: 0.0,
         })
         .into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn track_status_requires_download_for_archived() {
-        assert_eq!(track_status(true, true, false), StatusFilter::Archived);
-        assert_eq!(track_status(true, false, true), StatusFilter::Archived);
-        assert_eq!(track_status(false, true, false), StatusFilter::Deleted);
-        assert_eq!(track_status(false, false, true), StatusFilter::Deleted);
-        assert_eq!(track_status(true, false, false), StatusFilter::Downloaded);
-        assert_eq!(track_status(false, false, false), StatusFilter::Pending);
-    }
 }

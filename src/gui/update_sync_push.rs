@@ -34,8 +34,10 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                     "Locate the missing .md file before syncing this playlist.",
                 );
             }
-            let force =
-                state.daemon_alive && state.daemon_running && state.daemon_next_sync_epoch.is_none();
+            let force = sync::active_sync_pid(&state.home).is_some()
+                || (state.daemon_alive
+                    && state.daemon_running
+                    && state.daemon_next_sync_epoch.is_none());
             trigger_daemon_sync(
                 state,
                 state.playlists.get(state.active_pl).map(|p| p.name.clone()),
@@ -303,16 +305,14 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
             let Some(chosen) = maybe_path else {
                 return Task::none();
             };
-            let playlists_root = config::resolve_path(&state.home, &state.cfg.playlists_dir);
-            let rel_or_abs = if chosen.parent() == Some(playlists_root.as_path()) {
-                chosen
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| chosen.display().to_string())
-            } else {
-                chosen.display().to_string()
-            };
+            let fallback_name = state
+                .cfg
+                .playlists
+                .get(pl_idx)
+                .map(|p| p.name.as_str())
+                .unwrap_or("playlist");
+            let rel_or_abs =
+                sync::rel_md_setting(&state.home, &state.cfg, &chosen, fallback_name);
             if let Some(cfg_pl) = state.cfg.playlists.get_mut(pl_idx) {
                 cfg_pl.md_file = rel_or_abs;
             }

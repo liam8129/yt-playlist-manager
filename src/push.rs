@@ -120,6 +120,7 @@ pub fn run(home: &Path, cfg: &Config, target: &str, dry_run: bool, yes: bool) ->
 
     println!("Starting InnerTube session with {} cookies...", cookie_browser_name(cfg));
     let ctx = prepare_context(home, cfg, &pl.name, None)?;
+    record_push_check_meta(home, &pl.name, ctx.remote_items.len());
     let plan = build_preview(&ctx);
 
     println!(
@@ -129,6 +130,18 @@ pub fn run(home: &Path, cfg: &Config, target: &str, dry_run: bool, yes: bool) ->
     print_plan(&plan);
 
     if plan.to_delete.is_empty() && plan.to_add.is_empty() && plan.reorder_moves == 0 {
+        finalize_push(
+            home,
+            &pl.name,
+            &ctx.target_vids,
+            &ctx.target_titles,
+            &ctx.skip_remote_ids,
+            &PushSummary {
+                deleted: 0,
+                added: 0,
+                moves: 0,
+            },
+        );
         println!("Playlist is already 100% in sync.");
         return Ok(());
     }
@@ -324,13 +337,15 @@ fn finalize_push(
         })
         .collect();
     save_push_snapshot(home, target, &synced_items, skip_remote_ids);
-    crate::cache::append_history(
-        home,
-        format!(
-            "Pushed '{target}': +{} added, -{} deleted, {} moved",
-            summary.added, summary.deleted, summary.moves
-        ),
-    );
+    if summary.added > 0 || summary.deleted > 0 || summary.moves > 0 {
+        crate::cache::append_history(
+            home,
+            format!(
+                "Pushed '{target}': +{} added, -{} deleted, {} moved",
+                summary.added, summary.deleted, summary.moves
+            ),
+        );
+    }
 }
 
 fn record_push_check_meta(home: &Path, target: &str, remote_count: usize) {
@@ -709,13 +724,13 @@ fn apply_context(
     let (to_delete, to_add) = compute_delete_and_add(&ctx.remote_items, &ctx.target_vids);
 
     for (idx, item) in to_delete.iter().enumerate() {
+        let label = crate::sync::display_track_title(&item.title, &item.video_id, None);
         emit_log(
             log_tx,
             format!(
-                "  [-] Deleting ({}/{}): {} ({})",
+                "  [-] Deleting ({}/{}): {label} ({})",
                 idx + 1,
                 to_delete.len(),
-                item.title,
                 item.video_id
             ),
         );
@@ -729,11 +744,8 @@ fn apply_context(
     }
 
     for (idx, vid) in to_add.iter().enumerate() {
-        let title = ctx
-            .target_titles
-            .get(vid)
-            .map(String::as_str)
-            .unwrap_or(vid);
+        let raw_title = ctx.target_titles.get(vid).map(String::as_str).unwrap_or("");
+        let title = crate::sync::display_track_title(raw_title, vid, None);
         emit_log(
             log_tx,
             format!("  [+] Adding ({}/{}): {title} ({vid})", idx + 1, to_add.len()),
@@ -843,7 +855,8 @@ fn print_plan(plan: &PushPreview) {
     println!("\n=== Push Plan: {} ===", plan.playlist);
     println!("  Delete remotely : {} track(s)", plan.to_delete.len());
     for item in plan.to_delete.iter().take(10) {
-        println!("    - {} ({})", item.title, item.id);
+        let label = crate::sync::display_track_title(&item.title, &item.id, None);
+        println!("    - {label} ({})", item.id);
     }
     if plan.to_delete.len() > 10 {
         println!("    ... and {} more", plan.to_delete.len() - 10);
@@ -851,7 +864,8 @@ fn print_plan(plan: &PushPreview) {
 
     println!("  Add remotely    : {} track(s)", plan.to_add.len());
     for item in plan.to_add.iter().take(10) {
-        println!("    + {} ({})", item.title, item.id);
+        let label = crate::sync::display_track_title(&item.title, &item.id, None);
+        println!("    + {label} ({})", item.id);
     }
     if plan.to_add.len() > 10 {
         println!("    ... and {} more", plan.to_add.len() - 10);

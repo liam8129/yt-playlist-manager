@@ -69,15 +69,21 @@ pub fn run(
             }
         }
         Command::Pause => {
-            if daemon::is_paused(home) {
-                return Ok(vec!["Daemon is already paused.".to_string()]);
+            match daemon::status(home) {
+                None => return Err("Daemon is not running. Run `ypm daemon` first.".to_string()),
+                Some(st) if st.paused => return Ok(vec!["Daemon is already paused.".to_string()]),
+                Some(_) => {}
             }
             daemon::pause(home)?;
             Ok(vec!["Daemon paused.".to_string()])
         }
         Command::Resume => {
-            if !daemon::is_paused(home) {
-                return Ok(vec!["Daemon is already running.".to_string()]);
+            match daemon::status(home) {
+                None => return Err("Daemon is not running. Run `ypm daemon` first.".to_string()),
+                Some(st) if !st.paused => {
+                    return Ok(vec!["Daemon is already running.".to_string()]);
+                }
+                Some(_) => {}
             }
             daemon::set_paused(home, false)?;
             Ok(vec!["Daemon resumed.".to_string()])
@@ -152,48 +158,25 @@ pub fn run(
             Ok(lines)
         }
         Command::Connect { url, source } => {
-            let cleaned = url.trim().trim_matches(|c| c == '"' || c == '\'').trim();
-            let path = PathBuf::from(cleaned);
+            let (pl, msg) = sync::connect(home, cfg, &url, source, None, None)?;
             let mut out = Vec::new();
-            let pl = if sync::looks_like_local_md_input(cleaned) && path.is_file() {
-                let effective_mode = source.unwrap_or(config::SourceOfTruth::Remote);
-                if effective_mode == config::SourceOfTruth::Local {
-                    let (mut pl, msg) = sync::register_existing_md(home, cfg, &path)?;
-                    out.push(msg);
-                    if let Some(entry) = cfg.playlists.iter_mut().find(|p| p.name == pl.name) {
-                        entry.source_of_truth = effective_mode;
-                        pl.source_of_truth = effective_mode;
-                        config::save(home, cfg)?;
-                    }
-                    pl
-                } else {
-                    let (pl, msg) =
-                        sync::connect_local_md(home, cfg, &path, effective_mode, None, None)?;
-                    if !interactive_stdin {
-                        out.push(msg);
-                    }
-                    pl
-                }
-            } else {
-                let (mut pl, msg) = sync::connect_url_only(home, cfg, &url, None, None)?;
-                if !interactive_stdin {
-                    out.push(msg);
-                }
-                if let Some(mode) = source
-                    && let Some(entry) = cfg.playlists.iter_mut().find(|p| p.name == pl.name)
-                {
-                    entry.source_of_truth = mode;
-                    pl.source_of_truth = mode;
-                    config::save(home, cfg)?;
-                }
-                pl
-            };
+            let is_local_only_md = sync::looks_like_local_md_input(
+                url.trim().trim_matches(|c| c == '"' || c == '\'').trim(),
+            ) && source == Some(config::SourceOfTruth::Local);
+            if !interactive_stdin || is_local_only_md {
+                out.push(msg);
+            }
             if daemon::status(home).is_some_and(|st| !st.paused) {
-                let _ = daemon::trigger_sync(home);
+                let _ = daemon::trigger_sync_target(home, Some(&pl.name));
                 out.push(format!("Syncing '{}'.", pl.name));
             } else {
+                let arg = if pl.name.contains(' ') {
+                    format!("\"{}\"", pl.name)
+                } else {
+                    pl.name.clone()
+                };
                 out.push(format!(
-                    "Connected '{}'. Run `ypm daemon` to download tracks.",
+                    "Connected '{}'. Run `ypm daemon` and `ypm pull {arg} --wait` to download tracks.",
                     pl.name
                 ));
             }
@@ -470,33 +453,25 @@ fn resolve_dump_target(cfg: &config::Config, target: &str) -> Result<(String, St
     Ok((pl.name.clone(), pl.url.clone()))
 }
 
-fn classify_track_status(
+fn track_status_for_cli(
     t: &markdown::Track,
     manifest: &cache::Manifest,
     downloads_root: &Path,
     archived_ids: &std::collections::HashSet<&str>,
     unavail_ids: &std::collections::HashSet<&str>,
-) -> &'static str {
+) -> sync::TrackStatus {
     let is_dl = manifest
         .tracks
         .get(&t.id)
         .is_some_and(|rel| downloads_root.join(rel).is_file());
-    let is_unavail = archived_ids.contains(t.id.as_str())
-        || unavail_ids.contains(t.id.as_str())
+    let is_archived = archived_ids.contains(t.id.as_str());
+    let is_unavail = unavail_ids.contains(t.id.as_str())
         || sync::is_unavailable_title(&t.title)
         || manifest
             .failed
             .get(&t.id)
             .is_some_and(|err| sync::is_unavailable_error(err));
-    if is_dl && is_unavail {
-        "archived"
-    } else if is_dl {
-        "downloaded"
-    } else if is_unavail {
-        "unavailable"
-    } else {
-        "pending"
-    }
+    sync::classify_track_status(is_dl, is_archived, is_unavail)
 }
 
 fn format_playlist_tracks(
@@ -535,17 +510,17 @@ fn format_playlist_tracks(
 
     let all = doc.all_tracks();
     let raw_filter = filter.map(str::trim).filter(|s| !s.is_empty());
-    let (label, rows): (String, Vec<(&markdown::Track, &'static str)>) = match raw_filter {
+    let (label, rows): (String, Vec<(&markdown::Track, sync::TrackStatus)>) = match raw_filter {
         None => (
             "All".to_string(),
             all.into_iter()
-                .map(|t| (t, classify_track_status(t, &manifest, &downloads_root, &archived_ids, &unavail_ids)))
+                .map(|t| (t, track_status_for_cli(t, &manifest, &downloads_root, &archived_ids, &unavail_ids)))
                 .collect(),
         ),
         Some(f) if f.eq_ignore_ascii_case("all") => (
             "All".to_string(),
             all.into_iter()
-                .map(|t| (t, classify_track_status(t, &manifest, &downloads_root, &archived_ids, &unavail_ids)))
+                .map(|t| (t, track_status_for_cli(t, &manifest, &downloads_root, &archived_ids, &unavail_ids)))
                 .collect(),
         ),
         Some(f)
@@ -554,17 +529,16 @@ fn format_playlist_tracks(
                 "downloaded" | "pending" | "unavailable" | "archived"
             ) =>
         {
-            let want = f.to_ascii_lowercase();
-            let pretty = match want.as_str() {
-                "downloaded" => "Downloaded",
-                "pending" => "Pending",
-                "unavailable" => "Unavailable",
-                _ => "Archived",
+            let (pretty, want) = match f.to_ascii_lowercase().as_str() {
+                "downloaded" => ("Downloaded", sync::TrackStatus::Downloaded),
+                "pending" => ("Pending", sync::TrackStatus::Pending),
+                "unavailable" => ("Unavailable", sync::TrackStatus::Unavailable),
+                _ => ("Archived", sync::TrackStatus::Archived),
             };
             let matched = all
                 .into_iter()
                 .filter_map(|t| {
-                    let st = classify_track_status(t, &manifest, &downloads_root, &archived_ids, &unavail_ids);
+                    let st = track_status_for_cli(t, &manifest, &downloads_root, &archived_ids, &unavail_ids);
                     (st == want).then_some((t, st))
                 })
                 .collect();
@@ -588,7 +562,7 @@ fn format_playlist_tracks(
             let matched = sec
                 .tracks
                 .iter()
-                .map(|t| (t, classify_track_status(t, &manifest, &downloads_root, &archived_ids, &unavail_ids)))
+                .map(|t| (t, track_status_for_cli(t, &manifest, &downloads_root, &archived_ids, &unavail_ids)))
                 .collect();
             (sec.title.clone(), matched)
         }
@@ -620,16 +594,26 @@ fn format_playlist_tracks(
     } else {
         let num_w = count.to_string().len();
         for (i, (t, st)) in rows.iter().enumerate() {
-            let title = if t.uploader.trim().is_empty() {
-                t.title.clone()
+            let cached = tc.find(&t.id);
+            let shown_title = sync::display_track_title(
+                &t.title,
+                &t.id,
+                cached.map(|c| c.title.as_str()),
+            );
+            let shown_uploader = sync::display_track_uploader(
+                &t.uploader,
+                cached.map(|c| c.uploader.as_str()),
+            );
+            let title = if shown_uploader.is_empty() {
+                shown_title.to_string()
             } else {
-                format!("{} {}", t.title, paint(&format!("- {}", t.uploader), "90"))
+                format!("{shown_title} {}", paint(&format!("- {shown_uploader}"), "90"))
             };
             let badge = match *st {
-                "downloaded" => paint("[D]", "32"),
-                "unavailable" => paint("[U]", "31"),
-                "pending" => paint("[P]", "33"),
-                _ => paint("[A]", "90"),
+                sync::TrackStatus::Downloaded => paint("[D]", "32"),
+                sync::TrackStatus::Unavailable => paint("[U]", "31"),
+                sync::TrackStatus::Pending => paint("[P]", "33"),
+                sync::TrackStatus::Archived => paint("[A]", "90"),
             };
             lines.push(format!("  {:>num_w$}. {title} {badge}", i + 1));
         }
@@ -664,7 +648,11 @@ fn format_playlist_list(home: &Path, cfg: &mut Config, color: bool) -> Vec<Strin
             .ok()
             .map(|raw| markdown::parse(&raw, &pl.name, &pl.url));
         let tracks = doc.as_ref().map(|d| d.all_tracks()).unwrap_or_default();
-        let total = tracks.len();
+        let total = if doc.is_some() {
+            tracks.len()
+        } else {
+            tc.remote_count.unwrap_or(0)
+        };
         let sec_count = doc.as_ref().map(|d| d.sections.len()).unwrap_or(0);
         let sec_word = if sec_count == 1 { "section" } else { "sections" };
         let track_word = if total == 1 { "track" } else { "tracks" };
@@ -687,11 +675,11 @@ fn format_playlist_list(home: &Path, cfg: &mut Config, color: bool) -> Vec<Strin
             let (mut downloaded, mut unavailable, mut pending, mut archived) =
                 (0usize, 0usize, 0usize, 0usize);
             for t in tracks {
-                match classify_track_status(t, &manifest, &downloads_root, &archived_ids, &unavail_ids) {
-                    "archived" => archived += 1,
-                    "downloaded" => downloaded += 1,
-                    "unavailable" => unavailable += 1,
-                    _ => pending += 1,
+                match track_status_for_cli(t, &manifest, &downloads_root, &archived_ids, &unavail_ids) {
+                    sync::TrackStatus::Archived => archived += 1,
+                    sync::TrackStatus::Downloaded => downloaded += 1,
+                    sync::TrackStatus::Unavailable => unavailable += 1,
+                    sync::TrackStatus::Pending => pending += 1,
                 }
             }
             lines.push(format!(
