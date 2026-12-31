@@ -372,6 +372,17 @@ pub fn run(
                 }
                 Ok(out)
             }
+            Some("reset-downloads") => {
+                let raw_arg = param
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "Usage: /dev reset-downloads <playlist> [section|video_id]".to_string())?;
+                let _ = sync::discover_folder_playlists(home, cfg);
+                let (pl_name, scope) = split_playlist_and_scope(cfg, raw_arg)?;
+                let msg = sync::reset_playlist_downloads(home, cfg, &pl_name, scope.as_deref())?;
+                Ok(vec![msg])
+            }
             Some("dump-ytdlp") => {
                 let target = param
                     .as_deref()
@@ -404,6 +415,44 @@ pub fn run(
                 .collect()),
         },
     }
+}
+
+fn split_playlist_and_scope(
+    cfg: &config::Config,
+    raw: &str,
+) -> Result<(String, Option<String>), String> {
+    if let Ok(pl) = config::resolve_playlist(cfg, raw) {
+        return Ok((pl.name.clone(), None));
+    }
+    let lower = raw.to_ascii_lowercase();
+    let mut best: Option<&config::PlaylistConfig> = None;
+    for pl in &cfg.playlists {
+        let name_lower = pl.name.to_ascii_lowercase();
+        if let Some(after) = lower.strip_prefix(&name_lower)
+            && after.starts_with(char::is_whitespace)
+            && best.is_none_or(|b| pl.name.len() > b.name.len())
+        {
+            best = Some(pl);
+        }
+    }
+    if let Some(pl) = best {
+        let byte_idx = raw
+            .char_indices()
+            .nth(pl.name.chars().count())
+            .map(|(i, _)| i)
+            .unwrap_or(raw.len());
+        let rest = raw[byte_idx..].trim();
+        let scope = (!rest.is_empty()).then(|| rest.to_string());
+        return Ok((pl.name.clone(), scope));
+    }
+    // Fall back to first whitespace-separated token so prefix resolution errors stay clear.
+    let (head, tail) = raw
+        .split_once(char::is_whitespace)
+        .map(|(a, b)| (a.trim(), b.trim()))
+        .unwrap_or((raw, ""));
+    let pl = config::resolve_playlist(cfg, head)?;
+    let scope = (!tail.is_empty()).then(|| tail.to_string());
+    Ok((pl.name.clone(), scope))
 }
 
 fn resolve_dump_target(cfg: &config::Config, target: &str) -> Result<(String, String), String> {

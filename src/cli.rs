@@ -554,13 +554,14 @@ pub fn format_help(topic: Option<&str>, color: bool) -> String {
                 let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("ypm gui", color));
             }
             "/dev" | "dev" => {
-                let _ = writeln!(out, "Developer utilities for debugging, sandboxes, and image tests\n");
+                let _ = writeln!(out, "Utilities to make testing easier\n");
                 let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("/dev <SUBCOMMAND> [OPTIONS]", color));
                 let _ = writeln!(out, "\n{}", style_hdr("Commands:", color));
                 write_entries(
                     &mut out,
                     &[
                         ("refresh-images [playlist]", "Refresh covers, avatars, and track thumbnails"),
+                        ("reset-downloads <playlist> [section|id]", "Clear unshared downloads & reset status to Pending"),
                         ("dump-ytdlp <playlist|url>", "Save raw yt-dlp playlist JSON to cache/logs"),
                         ("dump-innertube <playlist|url>", "Save raw InnerTube playlist JSON to cache/logs"),
                         ("sandbox", "Toggle default sandbox / exit current (GUI)"),

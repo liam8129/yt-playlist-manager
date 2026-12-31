@@ -558,6 +558,90 @@ fn remove_unshared_media(
     deleted_ids
 }
 
+/// Resets a playlist, section, or single track back to undownloaded (`Pending`) by deleting
+/// unshared audio/thumbnails, clearing manifest entries, and resetting archive/unavailable flags.
+pub fn reset_playlist_downloads(
+    home: &Path,
+    cfg: &Config,
+    playlist_name: &str,
+    scope: Option<&str>,
+) -> Result<String, String> {
+    let pl = config::resolve_playlist(cfg, playlist_name)?;
+    let md_path = config::resolve_playlist_md_path(home, cfg, pl);
+    let raw = fs::read_to_string(&md_path)
+        .map_err(|e| format!("Failed reading {}: {e}", md_path.display()))?;
+    let doc = markdown::parse(&raw, &pl.name, &pl.url);
+    let mut tc = cache::load_track_cache(home, &pl.name);
+
+    let (scope_label, target_ids): (String, HashSet<String>) = match scope
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => (
+            format!("playlist '{}'", pl.name),
+            doc.all_tracks().into_iter().map(|t| t.id.clone()).collect(),
+        ),
+        Some(target) => {
+            if let Some(sec) = doc
+                .sections
+                .iter()
+                .find(|s| s.title.eq_ignore_ascii_case(target))
+            {
+                (
+                    format!("section '{}' in '{}'", sec.title, pl.name),
+                    sec.tracks.iter().map(|t| t.id.clone()).collect(),
+                )
+            } else if target.eq_ignore_ascii_case("root") {
+                (
+                    format!("root tracks in '{}'", pl.name),
+                    doc.root_tracks.iter().map(|t| t.id.clone()).collect(),
+                )
+            } else if let Some(vid) = markdown::parse_song_id(target)
+                && (doc.all_tracks().iter().any(|t| t.id == vid) || tc.find(&vid).is_some())
+            {
+                (
+                    format!("track '{vid}' in '{}'", pl.name),
+                    [vid].into_iter().collect(),
+                )
+            } else {
+                return Err(format!(
+                    "No section or video ID matching '{target}' in '{}'.",
+                    pl.name
+                ));
+            }
+        }
+    };
+
+    if target_ids.is_empty() {
+        return Ok(format!("No tracks found in {scope_label}."));
+    }
+
+    let deleted_audio = remove_unshared_media(home, cfg, &target_ids, Some(&pl.name));
+    let mut tc_changed = false;
+    for t in &mut tc.tracks {
+        if target_ids.contains(&t.id) && (t.archived || t.unavailable || t.queued_for_push) {
+            t.archived = false;
+            t.unavailable = false;
+            t.queued_for_push = false;
+            tc_changed = true;
+        }
+    }
+    if tc_changed {
+        cache::save_track_cache(home, &pl.name, &tc)?;
+    }
+
+    let skipped_shared = target_ids.len().saturating_sub(deleted_audio.len());
+    let shared_note = if skipped_shared > 0 {
+        format!(" ({skipped_shared} kept because shared or not downloaded)")
+    } else {
+        String::new()
+    };
+    Ok(format!(
+        "Reset {scope_label}: removed {} audio file(s){shared_note}.",
+        deleted_audio.len()
+    ))
+}
+
 /// Removes a playlist from `config.toml` and deletes its downloads, cached metadata, artwork, unshared thumbnails, and optional `.md` file.
 pub fn delete_playlist_data(
     home: &Path,
@@ -1292,7 +1376,7 @@ fn sync_local_only(
     }
     emit(
         log_tx,
-        format!("[{}] Local source of truth: skipping remote pull...", pl.name),
+        format!("[{}] Push-only: skipping remote changes (syncing local audio)...", pl.name),
     );
     let raw = fs::read_to_string(&md_path)
         .map_err(|e| format!("Failed reading {}: {e}", md_path.display()))?;

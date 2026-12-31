@@ -192,11 +192,11 @@ pub(super) fn handle_sync_push(state: &mut AppState, msg: Message) -> Task<Messa
                 }
                 return iced::exit();
             }
-            refresh_active_file_missing(state);
+            let md_task = refresh_active_file_missing(state);
             let mut task = if state.hidden_to_tray {
-                Task::none()
+                md_task
             } else {
-                drain_live_logs(state)
+                Task::batch([md_task, drain_live_logs(state)])
             };
             if state.focus_requested.swap(false, Ordering::Relaxed)
                 && let Some(id) = state.main_window

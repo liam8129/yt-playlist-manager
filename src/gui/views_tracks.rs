@@ -358,7 +358,7 @@ fn view_sections_pane<'a>(
         let mut pend_count = 0usize;
         let mut arch_count = 0usize;
         for t in pl.doc.all_tracks() {
-            match track_status(state.downloaded_ids.contains(&t.id), is_track_unavailable(pl, t)) {
+            match track_status_for(state, pl, t) {
                 StatusFilter::Downloaded => dl_count += 1,
                 StatusFilter::Deleted => del_count += 1,
                 StatusFilter::Pending => pend_count += 1,
@@ -753,7 +753,7 @@ pub(super) fn active_track_counts(state: &AppState) -> (usize, usize) {
         let Some(want) = state.active_status else {
             return true;
         };
-        track_status(state.downloaded_ids.contains(&t.id), is_track_unavailable(pl, t)) == want
+        track_status_for(state, pl, t) == want
     };
     let active_sec = if state.active_status.is_some() {
         None
@@ -829,7 +829,7 @@ fn view_visual_tracks<'a>(
         let Some(want) = state.active_status else {
             return true;
         };
-        track_status(state.downloaded_ids.contains(&t.id), is_track_unavailable(pl, t)) == want
+        track_status_for(state, pl, t) == want
     };
 
     let active_sec = if state.active_status.is_some() {
@@ -2142,16 +2142,28 @@ fn format_track_num(num: Option<usize>) -> String {
     num.map_or_else(|| "—".to_string(), |n| n.to_string())
 }
 
-fn track_status(downloaded: bool, unavail: bool) -> StatusFilter {
-    if downloaded && unavail {
+fn track_status(downloaded: bool, archived: bool, unavailable: bool) -> StatusFilter {
+    if archived || (downloaded && unavailable) {
         StatusFilter::Archived
     } else if downloaded {
         StatusFilter::Downloaded
-    } else if unavail {
+    } else if unavailable {
         StatusFilter::Deleted
     } else {
         StatusFilter::Pending
     }
+}
+
+fn track_status_for(
+    state: &AppState,
+    pl: &super::LoadedPlaylist,
+    t: &crate::markdown::Track,
+) -> StatusFilter {
+    let downloaded = state.downloaded_ids.contains(&t.id);
+    let archived = pl.archived_ids.contains(&t.id);
+    let unavailable =
+        pl.unavailable_ids.contains(&t.id) || crate::sync::is_unavailable_title(&t.title);
+    track_status(downloaded, archived, unavailable)
 }
 
 fn track_failure_description(pl: &super::LoadedPlaylist, t: &crate::markdown::Track) -> String {
@@ -2183,10 +2195,7 @@ fn view_status_pill<'a>(
     pl: &'a super::LoadedPlaylist,
     t: &'a crate::markdown::Track,
 ) -> Element<'a, Message> {
-    let downloaded = state.downloaded_ids.contains(&t.id);
-    let unavail = is_track_unavailable(pl, t);
-
-    let (st_icon, st_label, st_color) = match track_status(downloaded, unavail) {
+    let (st_icon, st_label, st_color) = match track_status_for(state, pl, t) {
         StatusFilter::Archived => (&state.icons.archive, "Archived", p.orange_text),
         StatusFilter::Downloaded => (&state.icons.checkmark, "Downloaded", p.green_text),
         StatusFilter::Deleted => (&state.icons.x, "Unavailable", p.red_text),

@@ -517,6 +517,7 @@ fn boot(
         raw_scroll_y: saved.raw_scroll_y.max(0.0),
         settings_scroll_y: saved.settings_scroll_y.max(0.0),
         gui_state_dirty: false,
+        active_md_stamp: None,
         last_gui_save_at: Instant::now(),
         started_at,
         startup_logged: false,

@@ -35,6 +35,15 @@ pub(super) fn reset_console_log_file(state: &AppState) {
     let _ = fs::write(path, body);
 }
 
+fn trim_logs(state: &mut AppState) {
+    // Avoid draining from the top while scrolled up so the viewport doesn't shift under the user.
+    let cap = if state.console_at_bottom { 2000 } else { 5000 };
+    if state.logs.len() > cap {
+        let excess = state.logs.len() - cap;
+        state.logs.drain(0..excess);
+    }
+}
+
 pub(super) fn push_log_entry(state: &mut AppState, entry: LogLine) -> Task<Message> {
     if let Ok(mut f) = fs::OpenOptions::new()
         .create(true)
@@ -45,10 +54,7 @@ pub(super) fn push_log_entry(state: &mut AppState, entry: LogLine) -> Task<Messa
         let _ = std::io::Write::write_all(&mut f, format!("{plain}\n").as_bytes());
     }
     state.logs.push(entry);
-    if state.logs.len() > 250 {
-        let excess = state.logs.len() - 250;
-        state.logs.drain(0..excess);
-    }
+    trim_logs(state);
     state.console_rev = state.console_rev.wrapping_add(1);
     if (state.console_open || state.console_window.is_some()) && state.console_at_bottom {
         operation::snap_to_end(state.console_id.clone())
@@ -256,10 +262,7 @@ pub(super) fn drain_daemon_log(state: &mut AppState) -> Task<Message> {
     if !added {
         return Task::none();
     }
-    if state.logs.len() > 250 {
-        let excess = state.logs.len() - 250;
-        state.logs.drain(0..excess);
-    }
+    trim_logs(state);
     state.console_rev = state.console_rev.wrapping_add(1);
     let scroll = if (state.console_open || state.console_window.is_some()) && state.console_at_bottom
     {
@@ -839,6 +842,27 @@ fn run_dev_command(state: &mut AppState, sub: Option<&str>, param: Option<&str>)
                 },
             );
             Task::batch([start_log, work])
+        }
+        Some("reset-downloads") => {
+            let cmd = Command::Dev {
+                sub: Some("reset-downloads".to_string()),
+                param: param.map(str::to_string),
+            };
+            match commands::run(&state.home, &mut state.cfg, cmd, false, true) {
+                Ok(lines) => {
+                    state.track_thumbs.clear();
+                    state.attempted_thumbs.clear();
+                    state.attempted_disk_thumbs.clear();
+                    state.push_preview = None;
+                    reload_all(state);
+                    let mut tasks = vec![spawn_cached_thumbs_decode(state)];
+                    for line in lines {
+                        tasks.push(push_highlight(state, line));
+                    }
+                    Task::batch(tasks)
+                }
+                Err(err) => push_err(state, err),
+            }
         }
         Some("refresh-images") => {
             let cmd = Command::Dev {

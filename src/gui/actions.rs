@@ -89,9 +89,9 @@ pub(super) fn select_playlist_view(state: &mut AppState, idx: usize, sec: Option
     state.query.clear();
     state.push_preview = None;
     state.gui_state_dirty = true;
-    refresh_active_file_missing(state);
+    let md_task = refresh_active_file_missing(state);
     sync_raw_editor_if_visible(state);
-    Task::batch([spawn_cached_thumbs_decode(state), spawn_missing_thumbs(state)])
+    Task::batch([md_task, spawn_cached_thumbs_decode(state), spawn_missing_thumbs(state)])
 }
 
 pub(super) fn apply_move_track(
@@ -371,16 +371,20 @@ pub fn clamped_widths_for(window_w: f32, rail_w: f32, sections_w: f32) -> (f32, 
     (rail, sections)
 }
 
-pub(super) fn refresh_active_file_missing(state: &mut AppState) {
-    let Some(pl) = state.playlists.get_mut(state.active_pl) else {
-        return;
+pub(super) fn refresh_active_file_missing(state: &mut AppState) -> Task<Message> {
+    let pl_idx = state.active_pl;
+    let Some(pl) = state.playlists.get_mut(pl_idx) else {
+        state.active_md_stamp = None;
+        return Task::none();
     };
-    let exists = pl.md_path.is_file();
+    let meta = fs::metadata(&pl.md_path).ok().filter(|m| m.is_file());
+    let exists = meta.is_some();
     if !exists && !pl.file_missing {
         let tc = cache::load_track_cache(&state.home, &pl.name);
         pl.file_missing = true;
         pl.doc = super::workers::doc_from_cache(&pl.name, &pl.url, &tc);
         pl.raw_md.clear();
+        state.active_md_stamp = None;
         if state.mode == ViewMode::Raw {
             state.mode = ViewMode::Visual;
         }
@@ -389,12 +393,130 @@ pub(super) fn refresh_active_file_missing(state: &mut AppState) {
         state.push_modal = None;
         state.add_song_modal = None;
         state.active_section = None;
-    } else if exists && pl.file_missing {
+        return Task::none();
+    }
+    let Some(meta) = meta else {
+        state.active_md_stamp = None;
+        return Task::none();
+    };
+    let stamp = (pl.md_path.clone(), meta.len(), meta.modified().ok());
+    if pl.file_missing {
         let raw_md = fs::read_to_string(&pl.md_path).unwrap_or_default();
         pl.doc = markdown::parse(&raw_md, &pl.name, &pl.url);
         pl.raw_md = raw_md;
         pl.file_missing = false;
+        state.active_md_stamp = Some(stamp);
+        return Task::none();
     }
+    if state.active_md_stamp.as_ref() == Some(&stamp) {
+        return Task::none();
+    }
+    state.active_md_stamp = Some(stamp);
+    if state.raw_dirty {
+        return Task::none();
+    }
+    let Ok(orig_md) = fs::read_to_string(&pl.md_path) else {
+        return Task::none();
+    };
+    if orig_md == pl.raw_md {
+        return Task::none();
+    }
+
+    let pl_name = pl.name.clone();
+    let pl_url = pl.url.clone();
+    let md_path = pl.md_path.clone();
+    let (text, missing_ids) = format_links_with_cache(&state.home, &pl_name, &orig_md);
+    if text != orig_md && fs::write(&md_path, &text).is_ok() {
+        if let Ok(new_meta) = fs::metadata(&md_path) {
+            state.active_md_stamp = Some((md_path.clone(), new_meta.len(), new_meta.modified().ok()));
+        }
+    }
+    pl.doc = markdown::parse(&text, &pl_name, &pl_url);
+    pl.raw_md = text;
+    let sec_count = pl.doc.sections.len();
+    state.active_section = state.active_section.filter(|&i| i < sec_count);
+    state.push_preview = None;
+    if let Some(m) = &mut state.push_modal {
+        m.preview = None;
+    }
+    if state.mode == ViewMode::Raw {
+        sync_raw_editor_from_active(state);
+    }
+    sync_push_diff_editor(state);
+
+    if missing_ids.is_empty() {
+        return Task::none();
+    }
+    let log_task = push_highlight(
+        state,
+        format!(
+            "Detected external edit in '{}'. Fetching metadata for {} new link(s)...",
+            pl_name,
+            missing_ids.len()
+        ),
+    );
+    let fetch_task = spawn_raw_metadata_fetch(state, pl_idx, md_path, missing_ids);
+    Task::batch([log_task, fetch_task])
+}
+
+fn format_links_with_cache(
+    home: &Path,
+    pl_name: &str,
+    orig_text: &str,
+) -> (String, Vec<String>) {
+    let needs_ids = markdown::track_ids_needing_format(orig_text);
+    if needs_ids.is_empty() {
+        return (orig_text.to_string(), Vec::new());
+    }
+    let mut cached_meta: HashMap<String, (String, String)> = HashMap::new();
+    let mut missing_ids = Vec::new();
+    let tc = cache::load_track_cache(home, pl_name);
+    for id in &needs_ids {
+        if let Some(entry) = tc.find(id)
+            && !markdown::needs_metadata(&entry.title, id)
+            && !sync::is_unavailable_title(&entry.title)
+        {
+            cached_meta.insert(id.clone(), (entry.title.clone(), entry.uploader.clone()));
+        } else {
+            missing_ids.push(id.clone());
+        }
+    }
+    let text = markdown::format_raw_track_lines(orig_text, &cached_meta);
+    (text, missing_ids)
+}
+
+fn spawn_raw_metadata_fetch(
+    state: &AppState,
+    pl_idx: usize,
+    md_path: PathBuf,
+    missing_ids: Vec<String>,
+) -> Task<Message> {
+    let home = state.home.clone();
+    let cfg = state.cfg.clone();
+    bg_task(
+        move || {
+            let mut fetched = Vec::new();
+            let mut errors = Vec::new();
+            for id in missing_ids {
+                match sync::fetch_single_track_info(&home, &cfg, &id) {
+                    Ok((track, dur)) => {
+                        let thumb = (!super::workers::uses_opus_thumbs())
+                            .then(|| sync::ensure_track_thumb(&home, &id))
+                            .flatten();
+                        fetched.push((track, dur, thumb));
+                    }
+                    Err(err) => errors.push((id, err)),
+                }
+            }
+            (fetched, errors)
+        },
+        move |(fetched, errors)| Message::RawMetadataFinished {
+            pl_idx,
+            md_path,
+            fetched,
+            errors,
+        },
+    )
 }
 
 pub(super) fn normalize_tool_setting(home: &Path, raw: &str, default_name: &str) -> String {
@@ -426,33 +548,17 @@ pub(super) fn save_raw_md(state: &mut AppState) -> Task<Message> {
         );
     }
     let orig_text = state.raw_editor.text();
-    let needs_ids = markdown::track_ids_needing_format(&orig_text);
-    let mut cached_meta: HashMap<String, (String, String)> = HashMap::new();
-    let mut missing_ids = Vec::new();
-    if !needs_ids.is_empty() {
-        let tc = cache::load_track_cache(&state.home, &pl_name);
-        for id in &needs_ids {
-            if let Some(entry) = tc.find(id)
-                && !markdown::needs_metadata(&entry.title, id)
-                && !sync::is_unavailable_title(&entry.title)
-            {
-                cached_meta.insert(id.clone(), (entry.title.clone(), entry.uploader.clone()));
-            } else {
-                missing_ids.push(id.clone());
-            }
-        }
-    }
-    let text = if needs_ids.is_empty() {
-        orig_text.clone()
-    } else {
-        markdown::format_raw_track_lines(&orig_text, &cached_meta)
-    };
+    let needs_count = markdown::track_ids_needing_format(&orig_text).len();
+    let (text, missing_ids) = format_links_with_cache(&state.home, &pl_name, &orig_text);
     if let Some(parent) = md_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     if let Err(err) = fs::write(&md_path, &text) {
         let path_str = md_path.display().to_string();
         return push_err(state, format!("Failed saving {path_str}: {err}"));
+    }
+    if let Ok(meta) = fs::metadata(&md_path) {
+        state.active_md_stamp = Some((md_path.clone(), meta.len(), meta.modified().ok()));
     }
     let formatted_changed = text != orig_text;
     if let Some(pl) = state.playlists.get_mut(pl_idx) {
@@ -472,7 +578,7 @@ pub(super) fn save_raw_md(state: &mut AppState) -> Task<Message> {
     let saved_path = md_path.display().to_string();
     if missing_ids.is_empty() {
         let msg = if formatted_changed {
-            format!("Saved {saved_path} (formatted {} link(s)).", needs_ids.len())
+            format!("Saved {saved_path} (formatted {needs_count} link(s)).")
         } else {
             format!("Saved {saved_path}")
         };
@@ -484,32 +590,7 @@ pub(super) fn save_raw_md(state: &mut AppState) -> Task<Message> {
         state,
         format!("Saved {saved_path}. Fetching metadata for {count} new link(s)..."),
     );
-    let home = state.home.clone();
-    let cfg = state.cfg.clone();
-    let fetch_task = bg_task(
-        move || {
-            let mut fetched = Vec::new();
-            let mut errors = Vec::new();
-            for id in missing_ids {
-                match sync::fetch_single_track_info(&home, &cfg, &id) {
-                    Ok((track, dur)) => {
-                        let thumb = (!super::workers::uses_opus_thumbs())
-                            .then(|| sync::ensure_track_thumb(&home, &id))
-                            .flatten();
-                        fetched.push((track, dur, thumb));
-                    }
-                    Err(err) => errors.push((id, err)),
-                }
-            }
-            (fetched, errors)
-        },
-        move |(fetched, errors)| Message::RawMetadataFinished {
-            pl_idx,
-            md_path,
-            fetched,
-            errors,
-        },
-    );
+    let fetch_task = spawn_raw_metadata_fetch(state, pl_idx, md_path, missing_ids);
     Task::batch([log_task, fetch_task])
 }
 
@@ -646,9 +727,9 @@ pub(super) fn apply_nav_snapshot(state: &mut AppState, snap: NavSnapshot) -> Tas
     state.moving_track = None;
     state.gui_state_dirty = true;
     if state.active_pl != prev_pl {
-        refresh_active_file_missing(state);
+        let md_task = refresh_active_file_missing(state);
         sync_raw_editor_if_visible(state);
-        Task::batch([spawn_cached_thumbs_decode(state), spawn_missing_thumbs(state)])
+        Task::batch([md_task, spawn_cached_thumbs_decode(state), spawn_missing_thumbs(state)])
     } else {
         if state.mode == ViewMode::Raw && !state.raw_dirty {
             sync_raw_editor_from_active(state);

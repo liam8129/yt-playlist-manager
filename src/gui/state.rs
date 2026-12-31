@@ -246,7 +246,11 @@ impl LoadedPlaylist {
     }
 
     pub fn total_count(&self) -> usize {
-        self.remote_count.unwrap_or_else(|| self.doc.all_tracks().len())
+        if self.file_missing {
+            self.remote_count.unwrap_or_else(|| self.doc.all_tracks().len())
+        } else {
+            self.doc.all_tracks().len()
+        }
     }
 }
 
@@ -464,6 +468,7 @@ pub struct AppState {
     pub raw_scroll_y: f32,
     pub settings_scroll_y: f32,
     pub gui_state_dirty: bool,
+    pub active_md_stamp: Option<(PathBuf, u64, Option<std::time::SystemTime>)>,
     pub last_gui_save_at: Instant,
     pub started_at: Instant,
     pub startup_logged: bool,

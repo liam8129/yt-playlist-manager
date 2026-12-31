@@ -95,7 +95,7 @@ pub fn gui_status(home: &Path) -> Option<u32> {
 pub fn stop_gui(home: &Path) -> Result<bool, String> {
     let port_file = gui_port_file_path(home);
     if gui_status(home).is_none() {
-        let _ = fs::remove_file(port_file);
+        remove_stale_port_file(&port_file);
         return Ok(false);
     }
     let _ = send_port_control(&port_file, "STOP");
@@ -107,6 +107,23 @@ pub fn stop_gui(home: &Path) -> Result<bool, String> {
         thread::sleep(Duration::from_millis(100));
     }
     Err("Timed out waiting for GUI to exit.".to_string())
+}
+
+fn remove_stale_port_file(port_file: &Path) {
+    let Ok(raw) = fs::read_to_string(port_file) else {
+        return;
+    };
+    let Ok(port) = raw.trim().parse::<u16>() else {
+        let _ = fs::remove_file(port_file);
+        return;
+    };
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    // Only delete on definite refusal so a temporary timeout never orphans a live process.
+    if let Err(err) = TcpStream::connect_timeout(&addr, Duration::from_millis(250))
+        && err.kind() == std::io::ErrorKind::ConnectionRefused
+    {
+        let _ = fs::remove_file(port_file);
+    }
 }
 
 /// Queries the running background daemon over loopback; ignores stale port files.
@@ -139,7 +156,7 @@ pub fn pause(home: &Path) -> Result<(), String> {
 /// Requests a clean shutdown of the background daemon. Returns `Ok(false)` if none is running.
 pub fn stop(home: &Path) -> Result<bool, String> {
     let Some(_) = status(home) else {
-        let _ = fs::remove_file(port_file_path(home));
+        remove_stale_port_file(&port_file_path(home));
         return Ok(false);
     };
     let _ = send_control(home, "STOP");
@@ -294,14 +311,15 @@ fn start_control_listener(
     sync_cancel: Arc<AtomicBool>,
     wake_target: Arc<Mutex<Option<Option<String>>>>,
     next_sync_epoch: Arc<AtomicU64>,
-) -> Option<PathBuf> {
+) -> Option<(PathBuf, String)> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
     let port = listener.local_addr().ok()?.port();
+    let port_str = port.to_string();
     let port_file = port_file_path(home);
     if let Some(parent) = port_file.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    fs::write(&port_file, port.to_string()).ok()?;
+    fs::write(&port_file, &port_str).ok()?;
     let home_bg = home.to_path_buf();
     let pid = std::process::id();
 
@@ -370,7 +388,7 @@ fn start_control_listener(
             }
         }
     });
-    Some(port_file)
+    Some((port_file, port_str))
 }
 
 fn sleep_for_interval(
@@ -572,8 +590,14 @@ pub fn run(home: &Path, foreground: bool) -> Result<(), String> {
     }
 
     log_daemon(&log_path, foreground, "ypm daemon stopped.");
-    if let Some(pf) = port_file {
-        let _ = fs::remove_file(pf);
+    if let Some((pf, my_port)) = port_file {
+        // Only remove `daemon.port` if it still points to this daemon instance.
+        if fs::read_to_string(&pf)
+            .ok()
+            .is_some_and(|raw| raw.trim() == my_port)
+        {
+            let _ = fs::remove_file(pf);
+        }
     }
     Ok(())
 }
@@ -641,7 +665,7 @@ mod tests {
         assert!(stop_flag.load(Ordering::Relaxed));
         assert!(sync_cancel.load(Ordering::Relaxed));
 
-        let _ = fs::remove_file(pf);
+        let _ = fs::remove_file(pf.0);
         let _ = fs::remove_dir_all(&home);
     }
 }
