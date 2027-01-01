@@ -321,6 +321,10 @@ pub(super) fn handle_playlists(state: &mut AppState, msg: Message) -> Task<Messa
                 Task::none()
             }
         }
+        Message::HoverPlaylistSettings(hov) => {
+            state.hovered_pl_settings = hov;
+            Task::none()
+        }
         Message::SetMode(mode) => {
             if mode == ViewMode::Raw
                 && state

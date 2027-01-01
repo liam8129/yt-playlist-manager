@@ -118,6 +118,7 @@ pub fn run(home: &Path, override_log: Option<PathBuf>) -> Result<(), String> {
         st.redraw_prompt();
     }
 
+    let mut active_home = home.to_path_buf();
     let mut history: Vec<String> = crate::cache::load_command_history(home);
     let mut hist_pos: Option<usize> = None;
 
@@ -125,7 +126,9 @@ pub fn run(home: &Path, override_log: Option<PathBuf>) -> Result<(), String> {
         let stdin = io::stdin();
         for line in stdin.lock().lines().map_while(Result::ok) {
             let trimmed = line.trim().to_string();
-            if !trimmed.is_empty() && !handle_command(home, &term, &trimmed, !has_override_log) {
+            if !trimmed.is_empty()
+                && !handle_command(home, &mut active_home, &term, &trimmed, !has_override_log)
+            {
                 break;
             }
         }
@@ -231,7 +234,7 @@ pub fn run(home: &Path, override_log: Option<PathBuf>) -> Result<(), String> {
                         if history.last().is_none_or(|h| h != &cmd) {
                             crate::cache::push_command_history(home, &mut history, &cmd);
                         }
-                        if !handle_command(home, &term, &cmd, !has_override_log) {
+                        if !handle_command(home, &mut active_home, &term, &cmd, !has_override_log) {
                             break;
                         }
                     }
@@ -321,7 +324,13 @@ fn emit_out(term: &Mutex<TermState>, msg: impl AsRef<str>) {
     }
 }
 
-fn handle_command(home: &Path, term: &Mutex<TermState>, raw: &str, tailing_daemon: bool) -> bool {
+fn handle_command(
+    real_home: &Path,
+    active_home: &mut PathBuf,
+    term: &Mutex<TermState>,
+    raw: &str,
+    tailing_daemon: bool,
+) -> bool {
     let cmd = match cli::parse_line(raw) {
         Ok(c) => c,
         Err(err) => {
@@ -338,14 +347,22 @@ fn handle_command(home: &Path, term: &Mutex<TermState>, raw: &str, tailing_daemo
             let _ = out.flush();
         }
         Command::Console { .. } => emit_out(term, "Already inside ypm console."),
+        Command::Dev {
+            sub: Some(ref s),
+            ref param,
+        } if s == "sandbox" => {
+            handle_console_sandbox(real_home, active_home, term, param.as_deref());
+        }
         other => {
+            let exit_after = matches!(other, Command::Stop { all: true, .. });
             let is_lifecycle = matches!(other, Command::Stop { .. } | Command::Pause | Command::Resume);
-            let daemon_was_alive = is_lifecycle && tailing_daemon && daemon::status(home).is_some();
-            let Ok(mut cfg) = config::load_or_create(home) else {
+            let daemon_was_alive =
+                is_lifecycle && tailing_daemon && daemon::status(active_home).is_some();
+            let Ok(mut cfg) = config::load_or_create(active_home) else {
                 emit_out(term, "error: Failed loading config.toml.");
                 return true;
             };
-            match commands::run(home, &mut cfg, other, false, cli::use_color()) {
+            match commands::run(active_home, &mut cfg, other, false, cli::use_color()) {
                 Ok(lines) => {
                     for line in lines {
                         // The live daemon.log tailer already prints pause, resume, and stop events.
@@ -359,12 +376,130 @@ fn handle_command(home: &Path, term: &Mutex<TermState>, raw: &str, tailing_daemo
                         }
                         emit_out(term, line);
                     }
+                    if exit_after {
+                        return false;
+                    }
                 }
                 Err(err) => emit_out(term, format!("error: {err}")),
             }
         }
     }
     true
+}
+
+fn handle_console_sandbox(
+    real_home: &Path,
+    active_home: &mut PathBuf,
+    term: &Mutex<TermState>,
+    param: Option<&str>,
+) {
+    let arg = param.map(str::trim).unwrap_or("");
+    let in_sandbox = active_home.as_path() != real_home;
+    if arg.eq_ignore_ascii_case("list") {
+        let profiles = config::list_sandbox_profiles(real_home);
+        if profiles.is_empty() {
+            emit_out(term, "No sandbox profiles yet. Run `/dev sandbox create <name> [deps]`.");
+            return;
+        }
+        emit_out(term, "Sandbox profiles:");
+        for name in profiles {
+            let dir = config::sandbox_profile_home(real_home, &name);
+            let mark = if in_sandbox && active_home.as_path() == dir.as_path() {
+                "* "
+            } else {
+                "  "
+            };
+            emit_out(term, format!("{mark}{name}"));
+        }
+        return;
+    }
+
+    let (first, rest) = arg
+        .split_once(char::is_whitespace)
+        .map(|(a, b)| (a, b.trim()))
+        .unwrap_or((arg, ""));
+
+    if first.eq_ignore_ascii_case("delete") || first.eq_ignore_ascii_case("rm") {
+        if rest.is_empty() {
+            emit_out(term, "error: Usage: /dev sandbox delete <name|--all>");
+            return;
+        }
+        if rest.eq_ignore_ascii_case("--all") {
+            if in_sandbox {
+                *active_home = real_home.to_path_buf();
+                emit_out(term, format!("Switched back to real user ({})", active_home.display()));
+            }
+            let root = config::sandboxes_root(real_home);
+            match fs::remove_dir_all(&root) {
+                Ok(()) => emit_out(term, format!("Deleted all sandbox profiles ({})", root.display())),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    emit_out(term, "No sandbox profiles exist.");
+                }
+                Err(e) => emit_out(term, format!("error: Failed deleting sandboxes: {e}")),
+            }
+            return;
+        }
+        let safe = config::sanitize_name(rest);
+        let target_dir = config::sandbox_profile_home(real_home, &safe);
+        if in_sandbox && active_home.as_path() == target_dir.as_path() {
+            *active_home = real_home.to_path_buf();
+            emit_out(term, format!("Switched back to real user ({})", active_home.display()));
+        }
+        match fs::remove_dir_all(&target_dir) {
+            Ok(()) => emit_out(term, format!("Deleted sandbox profile '{safe}' ({})", target_dir.display())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                emit_out(term, format!("Sandbox profile '{safe}' does not exist."));
+            }
+            Err(e) => emit_out(term, format!("error: Failed deleting sandbox '{safe}': {e}")),
+        }
+        return;
+    }
+
+    if first.eq_ignore_ascii_case("create") {
+        let (name, _) = config::parse_sandbox_name_and_deps(rest);
+        if name.is_empty() {
+            emit_out(term, "error: Usage: /dev sandbox create <name> [deps]");
+            return;
+        }
+        let dir = config::sandbox_profile_home(real_home, &name);
+        if let Err(err) = config::load_or_create(&dir) {
+            emit_out(term, format!("error: {err}"));
+            return;
+        }
+        *active_home = dir;
+        emit_out(term, format!("Switched to dev sandbox ({})", active_home.display()));
+        return;
+    }
+
+    let (profile_name, _) = config::parse_sandbox_name_and_deps(arg);
+    if profile_name.is_empty() {
+        if in_sandbox {
+            *active_home = real_home.to_path_buf();
+            emit_out(term, format!("Switched back to real user ({})", active_home.display()));
+        } else {
+            let dir = config::sandbox_profile_home(real_home, "default");
+            let _ = config::load_or_create(&dir);
+            *active_home = dir;
+            emit_out(term, format!("Switched to dev sandbox ({})", active_home.display()));
+        }
+        return;
+    }
+
+    let dir = config::sandbox_profile_home(real_home, &profile_name);
+    if !dir.join("config.toml").is_file() {
+        emit_out(
+            term,
+            format!("error: Sandbox profile '{profile_name}' not found. Run `/dev sandbox create {profile_name} [deps]`."),
+        );
+        return;
+    }
+    if in_sandbox && active_home.as_path() == dir.as_path() {
+        *active_home = real_home.to_path_buf();
+        emit_out(term, format!("Switched back to real user ({})", active_home.display()));
+    } else {
+        *active_home = dir;
+        emit_out(term, format!("Switched to dev sandbox ({})", active_home.display()));
+    }
 }
 
 #[cfg(target_os = "windows")]

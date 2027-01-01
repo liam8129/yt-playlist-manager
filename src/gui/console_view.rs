@@ -410,10 +410,6 @@ fn parse_ansi_spans(
     let mut bold = false;
     let mut underline = false;
     let mut fg_override: Option<Color> = None;
-    let bold_font = Font {
-        weight: iced::font::Weight::Bold,
-        ..base_font
-    };
     let flush = |seg: &mut String,
                  spans: &mut Vec<text::Span<'static, (), Font>>,
                  bold: bool,
@@ -423,9 +419,10 @@ fn parse_ansi_spans(
             return;
         }
         let color = fg_override.unwrap_or(if bold { palette.text } else { base_color });
+        // Stay on `base_font` for bold ANSI spans: `cosmic-text` falls back to a proportional bold font for `Font::MONOSPACE`, breaking column alignment.
         let mut span = text::Span::new(std::mem::take(seg))
             .color(color)
-            .font(if bold { bold_font } else { base_font });
+            .font(base_font);
         if underline {
             span = span.underline(true);
         }

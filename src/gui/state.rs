@@ -254,6 +254,30 @@ impl LoadedPlaylist {
         }
     }
 
+    /// Returns the owner name without `yt-dlp`'s leading `"by "` prefix on collaborative playlists.
+    pub fn clean_owner_name(&self) -> &str {
+        let trimmed = self.owner_name.trim();
+        trimmed
+            .strip_prefix("by ")
+            .or_else(|| trimmed.strip_prefix("By "))
+            .map(str::trim)
+            .unwrap_or(trimmed)
+    }
+
+    /// Comma-separated editor names, falling back to `clean_owner_name()` before InnerTube editors are cached.
+    pub fn editors_label(&self) -> String {
+        if !self.editors.is_empty() {
+            self.editors
+                .iter()
+                .map(|e| e.name.trim())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            self.clean_owner_name().to_string()
+        }
+    }
+
     pub fn total_count(&self) -> usize {
         if self.file_missing {
             self.remote_count.unwrap_or_else(|| self.doc.all_tracks().len())
@@ -345,26 +369,26 @@ pub struct Icons {
 impl Icons {
     pub(super) fn load() -> Self {
         Self {
-            playlists: svg::Handle::from_memory(include_bytes!("../../assets/icons/playlists-icon.svg").as_slice()),
-            settings: svg::Handle::from_memory(include_bytes!("../../assets/icons/settings-icon.svg").as_slice()),
-            play: svg::Handle::from_memory(include_bytes!("../../assets/icons/play-icon.svg").as_slice()),
-            pause: svg::Handle::from_memory(include_bytes!("../../assets/icons/pause-icon.svg").as_slice()),
-            sync: svg::Handle::from_memory(include_bytes!("../../assets/icons/sync-icon.svg").as_slice()),
-            ai: svg::Handle::from_memory(include_bytes!("../../assets/icons/ai-icon.svg").as_slice()),
-            trash: svg::Handle::from_memory(include_bytes!("../../assets/icons/trash-icon.svg").as_slice()),
-            reload: svg::Handle::from_memory(include_bytes!("../../assets/icons/reload-icon.svg").as_slice()),
-            download: svg::Handle::from_memory(include_bytes!("../../assets/icons/download-icon.svg").as_slice()),
-            folder: svg::Handle::from_memory(include_bytes!("../../assets/icons/folder-icon.svg").as_slice()),
-            checkmark: svg::Handle::from_memory(include_bytes!("../../assets/icons/checkmark-icon.svg").as_slice()),
-            archive: svg::Handle::from_memory(include_bytes!("../../assets/icons/archive-icon.svg").as_slice()),
-            x: svg::Handle::from_memory(include_bytes!("../../assets/icons/x-icon.svg").as_slice()),
+            playlists: svg::Handle::from_memory(include_bytes!("../../assets/icons/playlists.svg").as_slice()),
+            settings: svg::Handle::from_memory(include_bytes!("../../assets/icons/settings.svg").as_slice()),
+            play: svg::Handle::from_memory(include_bytes!("../../assets/icons/play.svg").as_slice()),
+            pause: svg::Handle::from_memory(include_bytes!("../../assets/icons/pause.svg").as_slice()),
+            sync: svg::Handle::from_memory(include_bytes!("../../assets/icons/pull.svg").as_slice()),
+            ai: svg::Handle::from_memory(include_bytes!("../../assets/icons/ai.svg").as_slice()),
+            trash: svg::Handle::from_memory(include_bytes!("../../assets/icons/delete.svg").as_slice()),
+            reload: svg::Handle::from_memory(include_bytes!("../../assets/icons/reload.svg").as_slice()),
+            download: svg::Handle::from_memory(include_bytes!("../../assets/icons/download.svg").as_slice()),
+            folder: svg::Handle::from_memory(include_bytes!("../../assets/icons/folder.svg").as_slice()),
+            checkmark: svg::Handle::from_memory(include_bytes!("../../assets/icons/checkmark.svg").as_slice()),
+            archive: svg::Handle::from_memory(include_bytes!("../../assets/icons/archive.svg").as_slice()),
+            x: svg::Handle::from_memory(include_bytes!("../../assets/icons/x.svg").as_slice()),
             plus: svg::Handle::from_memory(
                 b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#000' d='M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z'/></svg>".as_slice(),
             ),
-            search: svg::Handle::from_memory(include_bytes!("../../assets/icons/magnifyingGlass-icon.svg").as_slice()),
-            grid: svg::Handle::from_memory(include_bytes!("../../assets/icons/grid-icon.svg").as_slice()),
-            list: svg::Handle::from_memory(include_bytes!("../../assets/icons/list-icon.svg").as_slice()),
-            console: svg::Handle::from_memory(include_bytes!("../../assets/icons/console-icon.svg").as_slice()),
+            search: svg::Handle::from_memory(include_bytes!("../../assets/icons/magnifying-glass.svg").as_slice()),
+            grid: svg::Handle::from_memory(include_bytes!("../../assets/icons/grid.svg").as_slice()),
+            list: svg::Handle::from_memory(include_bytes!("../../assets/icons/list.svg").as_slice()),
+            console: svg::Handle::from_memory(include_bytes!("../../assets/icons/console.svg").as_slice()),
             chevron_up: svg::Handle::from_memory(
                 b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#000' d='M5.293 14.293l6-6a1 1 0 0 1 1.414 0l6 6a1 1 0 0 1-1.414 1.414L12 10.414l-5.293 5.293a1 1 0 0 1-1.414-1.414z'/></svg>".as_slice(),
             ),
@@ -374,9 +398,9 @@ impl Icons {
             chevron_left: svg::Handle::from_memory(
                 b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='#000' d='M14.293 5.293l-6 6a1 1 0 0 0 0 1.414l6 6a1 1 0 0 0 1.414-1.414L10.414 12l5.293-5.293a1 1 0 0 0-1.414-1.414z'/></svg>".as_slice(),
             ),
-            chevron_right: svg::Handle::from_memory(include_bytes!("../../assets/icons/chevron-right-icon.svg").as_slice()),
-            sections: svg::Handle::from_memory(include_bytes!("../../assets/icons/sections-icon.svg").as_slice()),
-            wrench: svg::Handle::from_memory(include_bytes!("../../assets/icons/wrench-icon.svg").as_slice()),
+            chevron_right: svg::Handle::from_memory(include_bytes!("../../assets/icons/chevron-right.svg").as_slice()),
+            sections: svg::Handle::from_memory(include_bytes!("../../assets/icons/folders.svg").as_slice()),
+            wrench: svg::Handle::from_memory(include_bytes!("../../assets/icons/wrench.svg").as_slice()),
             ytdlp: svg::Handle::from_memory(include_bytes!("../../assets/logos/yt-dlp.svg").as_slice()),
             ffmpeg: svg::Handle::from_memory(include_bytes!("../../assets/logos/ffmpeg.svg").as_slice()),
             firefox: svg::Handle::from_memory(include_bytes!("../../assets/logos/firefox.svg").as_slice()),
@@ -390,16 +414,16 @@ impl Icons {
             git_pr_closed: svg::Handle::from_memory(include_bytes!("../../assets/icons/git-pull-request-closed.svg").as_slice()),
             git_branch_check: svg::Handle::from_memory(include_bytes!("../../assets/icons/git-branch-check.svg").as_slice()),
             git_branch_x: svg::Handle::from_memory(include_bytes!("../../assets/icons/git-branch-x.svg").as_slice()),
-            settings_home: svg::Handle::from_memory(include_bytes!("../../assets/icons/settings-home-icon.svg").as_slice()),
-            dependencies: svg::Handle::from_memory(include_bytes!("../../assets/icons/dependencies-icon.svg").as_slice()),
-            cloud_download: svg::Handle::from_memory(include_bytes!("../../assets/icons/cloud-download-icon.svg").as_slice()),
-            customization: svg::Handle::from_memory(include_bytes!("../../assets/icons/customization-icon.svg").as_slice()),
-            keybinds: svg::Handle::from_memory(include_bytes!("../../assets/icons/keybinds-icon.svg").as_slice()),
-            save: svg::Handle::from_memory(include_bytes!("../../assets/icons/save-icon.svg").as_slice()),
-            update: svg::Handle::from_memory(include_bytes!("../../assets/icons/update-icon.svg").as_slice()),
-            edit: svg::Handle::from_memory(include_bytes!("../../assets/icons/edit-icon.svg").as_slice()),
-            bolt: svg::Handle::from_memory(include_bytes!("../../assets/icons/bolt-icon.svg").as_slice()),
-            error_icon: svg::Handle::from_memory(include_bytes!("../../assets/icons/error-icon.svg").as_slice()),
+            settings_home: svg::Handle::from_memory(include_bytes!("../../assets/icons/settings-home.svg").as_slice()),
+            dependencies: svg::Handle::from_memory(include_bytes!("../../assets/icons/dependencies.svg").as_slice()),
+            cloud_download: svg::Handle::from_memory(include_bytes!("../../assets/icons/cloud-download.svg").as_slice()),
+            customization: svg::Handle::from_memory(include_bytes!("../../assets/icons/customization.svg").as_slice()),
+            keybinds: svg::Handle::from_memory(include_bytes!("../../assets/icons/keybinds.svg").as_slice()),
+            save: svg::Handle::from_memory(include_bytes!("../../assets/icons/save.svg").as_slice()),
+            update: svg::Handle::from_memory(include_bytes!("../../assets/icons/update.svg").as_slice()),
+            edit: svg::Handle::from_memory(include_bytes!("../../assets/icons/edit.svg").as_slice()),
+            bolt: svg::Handle::from_memory(include_bytes!("../../assets/icons/bolt.svg").as_slice()),
+            error_icon: svg::Handle::from_memory(include_bytes!("../../assets/icons/error.svg").as_slice()),
         }
     }
 }
@@ -410,7 +434,6 @@ pub struct AppState {
     pub real_home: PathBuf,
     pub dev_sandbox: bool,
     pub dev_sandbox_hide_tools: bool,
-    pub dev_break_innertube: bool,
     pub cfg: Config,
     pub gui_cfg: persist::GuiConfig,
     pub mono_font: Font,
@@ -419,7 +442,7 @@ pub struct AppState {
     pub console_input_id: Id,
     pub console_at_bottom: bool,
     pub console_rev: u64,
-    pub logo_handle: image::Handle,
+    pub logo_handle: svg::Handle,
     pub icons: Icons,
     pub playlists: Vec<LoadedPlaylist>,
     pub downloaded_ids: HashSet<String>,
@@ -440,6 +463,7 @@ pub struct AppState {
     pub selected_failure_id: Option<String>,
     pub failure_input_id: Id,
     pub hovered_playlist: Option<usize>,
+    pub hovered_pl_settings: bool,
     pub add_song_modal: Option<AddSongModal>,
     pub push_modal: Option<PushModal>,
     pub context_menu: Option<TrackContextMenu>,
@@ -693,6 +717,7 @@ pub enum Message {
     ToggleSections,
     ToggleTools,
     TogglePlaylistSettings,
+    HoverPlaylistSettings(bool),
     OpenPushModal,
     ClosePushModal,
     PreviewPush,

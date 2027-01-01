@@ -69,6 +69,7 @@ pub enum Command {
     },
     Clear,
     Reload,
+    Licenses,
     Exit,
     Dev {
         sub: Option<String>,
@@ -244,6 +245,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         "status" => Ok(Command::Status),
         "clear" => Ok(Command::Clear),
         "reload" => Ok(Command::Reload),
+        "licenses" | "license" => Ok(Command::Licenses),
         "exit" | "quit" => Ok(Command::Exit),
         "open" => {
             let target = match pos.first().map(|s| s.to_ascii_lowercase()).as_deref() {
@@ -371,8 +373,9 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
 }
 
 fn write_entries(out: &mut String, rows: &[(&str, &str)], width: usize, color: bool) {
+    let col = rows.iter().map(|(n, _)| n.len()).max().unwrap_or(0).max(width);
     for (name, desc) in rows {
-        let pad = " ".repeat(width.saturating_sub(name.len()));
+        let pad = " ".repeat(col - name.len());
         let _ = writeln!(out, "  {}{pad}  {}", style_cmd(name, color), style_desc(desc, color));
     }
 }
@@ -541,6 +544,10 @@ pub fn format_help(topic: Option<&str>, color: bool) -> String {
                 let _ = writeln!(out, "Clear the console buffer or terminal screen\n");
                 let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("clear", color));
             }
+            "licenses" | "license" => {
+                let _ = writeln!(out, "Print embedded license and third-party notices\n");
+                let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("ypm licenses", color));
+            }
             "reload" => {
                 let _ = writeln!(out, "Reload config.toml and playlists in the GUI\n");
                 let _ = writeln!(out, "{} {}", style_hdr("Usage:", color), style_cmd("reload", color));
@@ -564,12 +571,12 @@ pub fn format_help(topic: Option<&str>, color: bool) -> String {
                         ("reset-downloads <playlist> [section|id]", "Clear unshared downloads & reset status to Pending"),
                         ("dump-ytdlp <playlist|url>", "Save raw yt-dlp playlist JSON to cache/logs"),
                         ("dump-innertube <playlist|url>", "Save raw InnerTube playlist JSON to cache/logs"),
-                        ("sandbox", "Toggle default sandbox / exit current (GUI)"),
-                        ("sandbox list", "List sandbox profiles (GUI)"),
+                        ("sandbox", "Toggle default sandbox / exit current"),
+                        ("sandbox list", "List sandbox profiles"),
                         ("sandbox create <name> [deps]", "Create & enter profile (deps = use system tools)"),
                         ("sandbox <name> [deps]", "Switch to existing profile (deps = use system tools)"),
-                        ("sandbox delete <name|--all>", "Delete a profile or all profiles (GUI)"),
-                        ("innertube", "Toggle fake Push failure (GUI)"),
+                        ("sandbox delete <name|--all>", "Delete a profile or all profiles"),
+                        ("innertube", "Toggle fake Push failure"),
                     ],
                     34,
                     color,
@@ -608,6 +615,7 @@ pub fn format_help(topic: Option<&str>, color: bool) -> String {
             ("console", "Open interactive console with live output"),
             ("install", "Install missing dependencies"),
             ("check", "Verify yt-dlp, ffmpeg, Firefox, and JS runtime"),
+            ("licenses", "Print license and third-party notices"),
             ("gui", "Open the native desktop interface"),
             ("help", "Show this help (or `ypm help <command>`)"),
         ],
@@ -616,6 +624,27 @@ pub fn format_help(topic: Option<&str>, color: bool) -> String {
     );
     let _ = writeln!(out, "\n{}", style_hdr("Options:", color));
     write_entries(&mut out, &[("-h, --help", "Print help")], 12, color);
+    out
+}
+
+/// Returns bundled license and third-party notice texts compiled directly into the binary.
+pub fn format_licenses() -> String {
+    let sections = [
+        ("LICENSE", include_str!("../LICENSE")),
+        ("THIRD-PARTY-NOTICES.md", include_str!("../THIRD-PARTY-NOTICES.md")),
+        ("assets/icons/LICENSE-TABLER", include_str!("../assets/icons/LICENSE-TABLER")),
+        ("assets/icons/LICENSE-LUCIDE", include_str!("../assets/icons/LICENSE-LUCIDE")),
+        ("assets/icons/LICENSE-BOOTSTRAP", include_str!("../assets/icons/LICENSE-BOOTSTRAP")),
+    ];
+    let mut out = String::new();
+    for (i, (title, body)) in sections.iter().enumerate() {
+        if i > 0 {
+            out.push_str("\n---\n\n");
+        }
+        let _ = writeln!(out, "=== {title} ===\n");
+        out.push_str(body.trim_end());
+        out.push('\n');
+    }
     out
 }
 
@@ -639,6 +668,10 @@ mod tests {
             Command::Help(Some("push".to_string()))
         );
         assert_eq!(parse_args(&vec_args(&["ypm", "check"])).unwrap(), Command::Check);
+        assert_eq!(parse_args(&vec_args(&["ypm", "licenses"])).unwrap(), Command::Licenses);
+        assert!(format_licenses().contains("Paweł Kuna"));
+        assert!(format_licenses().contains("Lucide Icons"));
+        assert!(format_licenses().contains("The Bootstrap Authors"));
         assert_eq!(parse_args(&vec_args(&["ypm", "gui"])).unwrap(), Command::Gui);
         assert_eq!(parse_args(&vec_args(&["ypm", "daemon"])).unwrap(), Command::Daemon);
         assert_eq!(parse_args(&vec_args(&["ypm", "pause"])).unwrap(), Command::Pause);

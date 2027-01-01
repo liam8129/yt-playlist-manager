@@ -25,6 +25,7 @@ pub fn run(
             Ok(text.lines().map(str::to_string).collect())
         }
         Command::Check => Ok(tools::format_report(home, cfg)),
+        Command::Licenses => Ok(cli::format_licenses().lines().map(str::to_string).collect()),
         Command::Open { target } => {
             let dir = match target.as_deref() {
                 Some("library") => config::resolve_path(home, &cfg.library_dir),
@@ -390,15 +391,105 @@ pub fn run(
                     path.display()
                 )])
             }
-            Some("sandbox" | "innertube") => {
-                Err("This /dev subcommand is only available in the GUI console.".to_string())
+            Some("sandbox") => run_cli_sandbox(home, param.as_deref()),
+            Some("innertube") => {
+                let enabled = push::toggle_simulated_failure(home)?;
+                let msg = if enabled {
+                    "Simulated InnerTube failure ENABLED (/dev innertube to restore)"
+                } else {
+                    "Simulated InnerTube failure DISABLED"
+                };
+                Ok(vec![msg.to_string()])
             }
-            _ => Ok(crate::cli::format_help(Some("/dev"), false)
+            _ => Ok(crate::cli::format_help(Some("/dev"), color)
                 .lines()
                 .map(str::to_string)
                 .collect()),
         },
     }
+}
+
+fn run_cli_sandbox(real_home: &Path, param: Option<&str>) -> Result<Vec<String>, String> {
+    let arg = param.map(str::trim).unwrap_or("");
+    if arg.eq_ignore_ascii_case("list") {
+        let profiles = config::list_sandbox_profiles(real_home);
+        if profiles.is_empty() {
+            return Ok(vec![
+                "No sandbox profiles yet. Run `/dev sandbox create <name> [deps]`.".to_string(),
+            ]);
+        }
+        let mut lines = vec!["Sandbox profiles:".to_string()];
+        for name in profiles {
+            lines.push(format!("  {name}"));
+        }
+        return Ok(lines);
+    }
+
+    let (first, rest) = arg
+        .split_once(char::is_whitespace)
+        .map(|(a, b)| (a, b.trim()))
+        .unwrap_or((arg, ""));
+
+    if first.eq_ignore_ascii_case("delete") || first.eq_ignore_ascii_case("rm") {
+        if rest.is_empty() {
+            return Err("Usage: /dev sandbox delete <name|--all>".to_string());
+        }
+        if rest.eq_ignore_ascii_case("--all") {
+            let root = config::sandboxes_root(real_home);
+            return match std::fs::remove_dir_all(&root) {
+                Ok(()) => Ok(vec![format!(
+                    "Deleted all sandbox profiles ({}).",
+                    root.display()
+                )]),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Ok(vec!["No sandbox profiles exist.".to_string()])
+                }
+                Err(e) => Err(format!("Failed deleting sandboxes: {e}")),
+            };
+        }
+        let safe = config::sanitize_name(rest);
+        let target_dir = config::sandbox_profile_home(real_home, &safe);
+        return match std::fs::remove_dir_all(&target_dir) {
+            Ok(()) => Ok(vec![format!(
+                "Deleted sandbox profile '{safe}' ({}).",
+                target_dir.display()
+            )]),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok(vec![format!("Sandbox profile '{safe}' does not exist.")])
+            }
+            Err(e) => Err(format!("Failed deleting sandbox '{safe}': {e}")),
+        };
+    }
+
+    if first.eq_ignore_ascii_case("create") {
+        let (name, _) = config::parse_sandbox_name_and_deps(rest);
+        if name.is_empty() {
+            return Err("Usage: /dev sandbox create <name> [deps]".to_string());
+        }
+        let dir = config::sandbox_profile_home(real_home, &name);
+        config::load_or_create(&dir)?;
+        return Ok(vec![
+            format!("Created sandbox profile '{name}' ({}).", dir.display()),
+            format!("Use it inside `ypm console` (`/dev sandbox {name}`) or set YPM_HOME=\"{}\".", dir.display()),
+        ]);
+    }
+
+    let (profile_name, _) = config::parse_sandbox_name_and_deps(arg);
+    let target = if profile_name.is_empty() {
+        "default"
+    } else {
+        profile_name.as_str()
+    };
+    let dir = config::sandbox_profile_home(real_home, target);
+    if !dir.join("config.toml").is_file() {
+        return Err(format!(
+            "Sandbox profile '{target}' not found. Run `/dev sandbox create {target} [deps]`."
+        ));
+    }
+    Ok(vec![format!(
+        "Switch interactively inside `ypm console` (`/dev sandbox {target}`) or set YPM_HOME=\"{}\".",
+        dir.display()
+    )])
 }
 
 fn split_playlist_and_scope(

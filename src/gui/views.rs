@@ -379,20 +379,9 @@ fn view_rail(state: &AppState, p: style::Palette, win_id: window::Id) -> Element
     let brand = mouse_area(
         container(
             row![
-                container(
-                    image(state.logo_handle.clone())
-                        .width(20)
-                        .height(20)
-                        .content_fit(ContentFit::Cover),
-                )
-                .style(|_| container::Style {
-                    border: Border {
-                        radius: Radius::from(5.0),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .clip(true),
+                iced::widget::svg(state.logo_handle.clone())
+                    .width(20)
+                    .height(20),
                 row![
                     text("ypm")
                         .size(13.5)
@@ -1206,7 +1195,7 @@ fn docked_console_buttons<'a>(state: &'a AppState, p: style::Palette) -> Element
         }
     });
     let close_btn = button(
-        container(super::tint_svg(&state.icons.x, 9.0, p.muted))
+        container(super::tint_svg(&state.icons.x, 16.0, p.muted))
             .width(Length::Fill)
             .height(Length::Fill)
             .center_x(Length::Fill)
@@ -1252,7 +1241,7 @@ fn window_caption_buttons<'a>(
     });
 
     let close_btn = button(
-        container(super::tint_svg(&state.icons.x, 9.0, p.muted))
+        container(super::tint_svg(&state.icons.x, 16.0, p.muted))
             .width(Length::Fill)
             .height(Length::Fill)
             .center_x(Length::Fill)

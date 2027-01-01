@@ -18,6 +18,10 @@ fn main() {
         cli::print_help(topic.as_deref());
         return;
     }
+    if command == Command::Licenses {
+        print!("{}", cli::format_licenses());
+        return;
+    }
 
     let home = config::default_home_dir();
     let mut cfg = match config::load_or_create(&home) {

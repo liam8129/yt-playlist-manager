@@ -321,6 +321,44 @@ pub fn sanitize_name(name: &str) -> String {
     }
 }
 
+/// Root folder for named dev sandboxes (`<parent>/.ypm-dev-sandbox`), sibling to the real `~/.ypm` dir.
+pub fn sandboxes_root(real_home: &Path) -> PathBuf {
+    real_home.with_file_name(".ypm-dev-sandbox")
+}
+
+/// Home directory for a named dev sandbox profile.
+pub fn sandbox_profile_home(real_home: &Path, name: &str) -> PathBuf {
+    sandboxes_root(real_home).join(sanitize_name(name))
+}
+
+/// Lists existing dev sandbox profile names (folders containing `config.toml`), sorted alphabetically.
+pub fn list_sandbox_profiles(real_home: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(sandboxes_root(real_home)) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir() && e.path().join("config.toml").is_file())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Splits `<name> [deps]` sandbox args into `(name, use_system_deps)`.
+pub fn parse_sandbox_name_and_deps(raw: &str) -> (String, bool) {
+    let mut use_system_deps = false;
+    let mut parts = Vec::new();
+    for tok in raw.split_whitespace() {
+        if tok.eq_ignore_ascii_case("deps") {
+            use_system_deps = true;
+        } else {
+            parts.push(tok);
+        }
+    }
+    (parts.join(" "), use_system_deps)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,5 +486,13 @@ mod tests {
         assert!(find_playlist(&cfg, "Sample").is_none());
         assert!(resolve_playlist(&cfg, "   ").is_err());
         assert!(resolve_playlist(&cfg, "Missing").is_err());
+    }
+
+    #[test]
+    fn parses_sandbox_args() {
+        assert_eq!(parse_sandbox_name_and_deps("main"), ("main".to_string(), false));
+        assert_eq!(parse_sandbox_name_and_deps("main deps"), ("main".to_string(), true));
+        assert_eq!(parse_sandbox_name_and_deps("deps test mix"), ("test mix".to_string(), true));
+        assert_eq!(parse_sandbox_name_and_deps("   "), (String::new(), false));
     }
 }

@@ -388,12 +388,45 @@ fn save_push_snapshot(
     let _ = crate::cache::save_track_cache(home, target, &tc);
 }
 
+pub const SIMULATED_FAILURE_ERR: &str =
+    "InnerTube edit_playlist status=STATUS_FAILED (simulated by /dev innertube)";
+
+fn simulated_failure_path(home: &Path) -> PathBuf {
+    home.join("cache").join("dev_break_innertube")
+}
+
+/// Returns true when `/dev innertube` has armed a simulated push failure for `home`.
+pub fn is_simulated_failure_enabled(home: &Path) -> bool {
+    simulated_failure_path(home).is_file()
+}
+
+/// Toggles the `/dev innertube` simulated failure marker for `home` and returns the new enabled state.
+pub fn toggle_simulated_failure(home: &Path) -> Result<bool, String> {
+    let path = simulated_failure_path(home);
+    if path.is_file() {
+        fs::remove_file(&path)
+            .map_err(|e| format!("Failed disabling simulated InnerTube failure: {e}"))?;
+        Ok(false)
+    } else {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
+        }
+        fs::write(&path, "1")
+            .map_err(|e| format!("Failed enabling simulated InnerTube failure: {e}"))?;
+        Ok(true)
+    }
+}
+
 fn prepare_context(
     home: &Path,
     cfg: &Config,
     target: &str,
     log_tx: Option<&Sender<String>>,
 ) -> Result<PushContext, String> {
+    if is_simulated_failure_enabled(home) {
+        return Err(SIMULATED_FAILURE_ERR.to_string());
+    }
     let pl = config::resolve_playlist(cfg, target)?;
     let playlist_id = markdown::extract_playlist_id(&pl.url)
         .ok_or_else(|| format!("Could not extract playlist ID from '{}'", pl.url))?;
@@ -2085,6 +2118,23 @@ mod tests {
         assert_eq!(editors[1].name, "Sample Collab");
         assert!(!editors[1].is_owner);
         assert_eq!(editors[1].avatar_url, "https://example.com/a2.jpg");
+    }
+
+    #[test]
+    fn toggles_simulated_failure_marker() {
+        let dir = std::env::temp_dir().join(format!(
+            "ypm_sim_fail_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        assert!(!is_simulated_failure_enabled(&dir));
+        assert!(toggle_simulated_failure(&dir).unwrap());
+        assert!(is_simulated_failure_enabled(&dir));
+        assert!(!toggle_simulated_failure(&dir).unwrap());
+        assert!(!is_simulated_failure_enabled(&dir));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

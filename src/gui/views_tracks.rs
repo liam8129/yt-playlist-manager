@@ -117,24 +117,33 @@ fn view_sections_pane<'a>(
     let inner_w = (sections_w - 24.0).max(150.0);
 
     let pl_settings_active = state.is_active_pl_settings_open();
-    let settings_fg = if pl_settings_active { p.text } else { p.muted };
-    let settings_btn = button(
-        Row::new()
-            .push(super::tint_svg(&state.icons.settings, 13.0, settings_fg))
-            .push(text("Settings").size(11.5))
-            .spacing(5)
-            .align_y(Vertical::Center),
+    let settings_fg = if pl_settings_active || state.hovered_pl_settings {
+        p.text
+    } else {
+        p.muted
+    };
+    let settings_btn: Element<'_, Message> = mouse_area(
+        button(
+            Row::new()
+                .push(super::tint_svg(&state.icons.settings, 13.0, settings_fg))
+                .push(text("Settings").size(11.5))
+                .spacing(5)
+                .align_y(Vertical::Center),
+        )
+        .padding([2, 2])
+        .on_press(Message::TogglePlaylistSettings)
+        .style(move |_, s| {
+            let hov = matches!(s, button::Status::Hovered);
+            if pl_settings_active {
+                style::tray_nav_button(p, true, hov)
+            } else {
+                style::flat_link_button(p, hov)
+            }
+        }),
     )
-    .padding([2, 2])
-    .on_press(Message::TogglePlaylistSettings)
-    .style(move |_, s| {
-        let hov = matches!(s, button::Status::Hovered);
-        if pl_settings_active {
-            style::tray_nav_button(p, true, hov)
-        } else {
-            style::flat_link_button(p, hov)
-        }
-    });
+    .on_enter(Message::HoverPlaylistSettings(true))
+    .on_exit(Message::HoverPlaylistSettings(false))
+    .into();
 
     let updated_label = if pl.last_synced_at_epoch == 0 {
         "Not updated yet".to_string()
@@ -147,11 +156,11 @@ fn view_sections_pane<'a>(
     let meta_row = Row::new()
         .push(settings_btn)
         .push(text("|").size(11.5).color(p.dim))
-        .push(text(updated_label).size(11.5).color(p.muted))
+        .push(text(updated_label).size(11.5).color(p.muted).wrapping(text::Wrapping::None))
         .spacing(6)
         .align_y(Vertical::Center);
 
-    let owner_clean = pl.owner_name.trim();
+    let owner_clean = pl.clean_owner_name();
     let owner_line: Option<Element<'_, Message>> = if !state.gui_cfg.show_playlist_owner {
         None
     } else if !pl.editors.is_empty() {
@@ -273,8 +282,13 @@ fn view_sections_pane<'a>(
     let mut title_inner = column![title_box, meta_row]
         .spacing(3)
         .width(Length::Fill);
-    if let Some(owner_el) = owner_line {
-        title_inner = title_inner.push(owner_el);
+    if state.gui_cfg.show_playlist_owner {
+        // Reserve fixed height so switching between playlists with/without editors or avatars never shifts rows below.
+        let owner_slot: Element<'_, Message> = match owner_line {
+            Some(el) => container(el).height(20).align_y(Vertical::Center).into(),
+            None => container(space()).height(20).into(),
+        };
+        title_inner = title_inner.push(owner_slot);
     }
     let title_col = container(title_inner)
     .width(Length::Fill)
@@ -2738,45 +2752,15 @@ pub fn push_status_pill<'a>(state: &'a AppState, p: style::Palette) -> Element<'
                 .wrapping(text::Wrapping::None),
         );
     } else if let Some(pr) = &preview_opt {
-        let mut parts: Vec<(String, Color)> = Vec::new();
-        if !pr.to_add.is_empty() {
-            parts.push((format!("+{}", pr.to_add.len()), p.green_text));
-        }
-        if !pr.to_delete.is_empty() {
-            parts.push((format!("-{}", pr.to_delete.len()), p.red_text));
-        }
-        if pr.reorder_moves > 0 {
-            parts.push((format!("~{}", pr.reorder_moves), p.yellow_text));
-        }
-        if parts.is_empty() {
-            content_row = content_row.push(
-                text("Synced")
-                    .size(11.5)
-                    .color(p.text)
-                    .wrapping(text::Wrapping::None),
-            );
-        } else {
-            let mut sym_row = Row::new().spacing(0).align_y(Vertical::Center);
-            for (idx, (tok, col)) in parts.into_iter().enumerate() {
-                if idx > 0 {
-                    sym_row = sym_row.push(
-                        text(",")
-                            .size(11.5)
-                            .font(state.mono_font)
-                            .color(p.dim)
-                            .wrapping(text::Wrapping::None),
-                    );
-                }
-                sym_row = sym_row.push(
-                    text(tok)
-                        .size(11.5)
-                        .font(state.mono_font)
-                        .color(col)
-                        .wrapping(text::Wrapping::None),
-                );
-            }
-            content_row = content_row.push(sym_row);
-        }
+        let has_changes =
+            !pr.to_add.is_empty() || !pr.to_delete.is_empty() || pr.reorder_moves > 0;
+        let label = if has_changes { "Push" } else { "Synced" };
+        content_row = content_row.push(
+            text(label)
+                .size(11.5)
+                .color(p.text)
+                .wrapping(text::Wrapping::None),
+        );
     } else if state.push_warning.is_some() {
         content_row = content_row.push(
             text("Push issue")

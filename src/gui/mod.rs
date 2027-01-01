@@ -312,7 +312,7 @@ fn boot(
     focus_requested: Arc<AtomicBool>,
     quit_requested: Arc<AtomicBool>,
 ) -> (AppState, Task<Message>) {
-    let logo_handle = image::Handle::from_bytes(include_bytes!("../../assets/logos/ypm-logo.png").to_vec());
+    let logo_handle = svg::Handle::from_memory(include_bytes!("../../assets/logos/ypm.svg").as_slice());
     let icons = Icons::load();
     let saved = persist::load(&home);
     let gui_cfg = persist::load_gui_config(&home);
@@ -448,7 +448,6 @@ fn boot(
         real_home,
         dev_sandbox: false,
         dev_sandbox_hide_tools: false,
-        dev_break_innertube: false,
         next_sync_at: Instant::now() + Duration::from_secs(interval_mins * 60),
         next_ytdlp_check_at: Instant::now() + tools::YTDLP_UPDATE_INTERVAL,
         cfg,
@@ -480,6 +479,7 @@ fn boot(
         selected_failure_id: None,
         failure_input_id: Id::unique(),
         hovered_playlist: None,
+        hovered_pl_settings: false,
         add_song_modal: None,
         push_modal: None,
         context_menu: None,

@@ -236,10 +236,21 @@ fn view_home_playlist_card<'a>(
         )
         .spacing(4);
 
-    let owner_clean = pl.owner_name.trim();
-    if state.gui_cfg.show_playlist_owner && !owner_clean.is_empty() {
-        let mut owner_row = Row::new().spacing(6).align_y(Vertical::Center);
-        if let Some(av) = &pl.avatar_handle {
+    let editors_text = pl.editors_label();
+    if state.gui_cfg.show_playlist_owner && !editors_text.is_empty() {
+        let mut owner_row = Row::new().spacing(4).align_y(Vertical::Center);
+        if !pl.editors.is_empty() {
+            for ed in &pl.editors {
+                if let Some(av) = &ed.avatar_handle {
+                    owner_row = owner_row.push(
+                        image(av.clone())
+                            .width(14)
+                            .height(14)
+                            .content_fit(ContentFit::Contain),
+                    );
+                }
+            }
+        } else if let Some(av) = &pl.avatar_handle {
             owner_row = owner_row.push(
                 image(av.clone())
                     .width(14)
@@ -248,7 +259,7 @@ fn view_home_playlist_card<'a>(
             );
         }
         owner_row = owner_row.push(
-            container(super::views_tracks::ellipsis_text(owner_clean, 11.0, p.dim))
+            container(super::views_tracks::ellipsis_text(editors_text, 11.0, p.dim))
                 .width(Length::Fill)
                 .clip(true),
         );

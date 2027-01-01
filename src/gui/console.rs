@@ -530,24 +530,15 @@ pub(super) fn run_console_command(state: &mut AppState, raw: &str) -> Task<Messa
 }
 
 fn sandboxes_root(real_home: &Path) -> PathBuf {
-    real_home.with_file_name(".ypm-dev-sandbox")
+    config::sandboxes_root(real_home)
 }
 
 fn sandbox_profile_home(real_home: &Path, name: &str) -> PathBuf {
-    sandboxes_root(real_home).join(config::sanitize_name(name))
+    config::sandbox_profile_home(real_home, name)
 }
 
 fn list_sandbox_profiles(real_home: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(sandboxes_root(real_home)) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries
-        .flatten()
-        .filter(|e| e.path().is_dir() && e.path().join("config.toml").is_file())
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect();
-    names.sort();
-    names
+    config::list_sandbox_profiles(real_home)
 }
 
 fn reload_config_and_state(state: &mut AppState) -> Task<Message> {
@@ -651,16 +642,7 @@ fn switch_profile(
 }
 
 fn parse_sandbox_name_and_deps(raw: &str) -> (String, bool) {
-    let mut use_system_deps = false;
-    let mut parts = Vec::new();
-    for tok in raw.split_whitespace() {
-        if tok.eq_ignore_ascii_case("deps") {
-            use_system_deps = true;
-        } else {
-            parts.push(tok);
-        }
-    }
-    (parts.join(" "), use_system_deps)
+    config::parse_sandbox_name_and_deps(raw)
 }
 
 fn run_dev_command(state: &mut AppState, sub: Option<&str>, param: Option<&str>) -> Task<Message> {
@@ -780,19 +762,20 @@ fn run_dev_command(state: &mut AppState, sub: Option<&str>, param: Option<&str>)
                 }
             }
         }
-        Some("innertube") => {
-            state.dev_break_innertube = !state.dev_break_innertube;
-            if state.dev_break_innertube {
+        Some("innertube") => match crate::push::toggle_simulated_failure(&state.home) {
+            Ok(true) => {
                 state.push_warning = Some(
                     "InnerTube rejected the edit (STATUS_FAILED) - check Firefox sign-in or YouTube availability."
                         .to_string(),
                 );
                 push_err(state, "Simulated InnerTube failure ENABLED (/dev innertube to restore)")
-            } else {
+            }
+            Ok(false) => {
                 state.push_warning = None;
                 push_highlight(state, "Simulated InnerTube failure DISABLED")
             }
-        }
+            Err(err) => push_err(state, err),
+        },
         Some(cmd_name @ ("dump-ytdlp" | "dump-innertube")) => {
             let cmd = Command::Dev {
                 sub: Some(cmd_name.to_string()),

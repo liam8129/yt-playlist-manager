@@ -33,7 +33,7 @@ thread_local! {
 static TRAY_RX: Mutex<Option<Receiver<(TrayAction, Instant)>>> = Mutex::new(None);
 
 fn load_tray_icon() -> Option<Icon> {
-    let bytes = include_bytes!("../../assets/logos/ypm-logo.png");
+    let bytes = include_bytes!("../../assets/logos/ypm.png");
     let img = image::load_from_memory(bytes).ok()?;
     let small = img
         .resize_exact(32, 32, image::imageops::FilterType::Lanczos3)

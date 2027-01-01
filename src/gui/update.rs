@@ -24,6 +24,7 @@ pub(super) fn update(state: &mut AppState, msg: Message) -> Task<Message> {
         | Message::SelectSection(..)
         | Message::SelectStatusFilter(..)
         | Message::TogglePlaylistSettings
+        | Message::HoverPlaylistSettings(_)
         | Message::NavBack
         | Message::NavForward
         | Message::FocusSearch
