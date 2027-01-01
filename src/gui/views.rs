@@ -927,18 +927,18 @@ fn view_delete_playlist_modal<'a>(
     p: style::Palette,
     modal: &'a super::DeletePlaylistModal,
 ) -> Element<'a, Message> {
+    let info = crate::sync::DeletePlaylistInfo {
+        name: modal.name.clone(),
+        md_path: std::path::PathBuf::from(&modal.md_path),
+        md_exists: modal.md_exists,
+        downloads_dir: std::path::PathBuf::from(&modal.downloads_dir),
+        external_md: modal.external_md,
+    };
     let bullet = |line: String| text(format!("• {line}")).size(12).color(p.muted);
     let mut items = column![].spacing(4);
-    if modal.md_exists && (!modal.external_md || modal.delete_external_md) {
-        items = items.push(bullet(format!("Markdown file: {}", modal.md_path)));
+    for line in info.summary_lines(modal.delete_external_md) {
+        items = items.push(bullet(line));
     }
-    items = items
-        .push(bullet(format!("Playlist .m3u8 folder: {}", modal.downloads_dir)))
-        .push(bullet("Unshared downloaded media files in library/downloads".to_string()))
-        .push(bullet(
-            "Track metadata cache, cover art, and unshared thumbnails".to_string(),
-        ))
-        .push(bullet("Playlist entry in config.toml".to_string()));
 
     let mut content = column![
         text("Delete Playlist")

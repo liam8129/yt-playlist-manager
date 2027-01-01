@@ -223,6 +223,15 @@ pub(super) fn load_workspace_data(
                 pl.name.clone()
             };
         let (cover_handle, cover_size) = read_cached_image(home, &tc.cover_file, (320, 180));
+        let editors = tc
+            .editors
+            .into_iter()
+            .map(|ed| super::state::LoadedEditor {
+                name: ed.name,
+                url: ed.url,
+                avatar_handle: read_cached_avatar(home, &ed.avatar_file, 64),
+            })
+            .collect();
         playlists.push(LoadedPlaylist {
             name: pl.name.clone(),
             display_title,
@@ -232,9 +241,11 @@ pub(super) fn load_workspace_data(
             owner_name: tc.owner_name,
             owner_url: tc.owner_url,
             avatar_handle: read_cached_avatar(home, &tc.avatar_file, 64),
+            editors,
             cover_handle,
             cover_size,
             remote_count: tc.remote_count,
+            last_synced_at_epoch: tc.last_synced_at_epoch,
             doc,
             raw_md,
             durations,

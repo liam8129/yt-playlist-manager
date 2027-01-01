@@ -117,41 +117,84 @@ fn view_sections_pane<'a>(
     let inner_w = (sections_w - 24.0).max(150.0);
 
     let pl_settings_active = state.is_active_pl_settings_open();
-    let settings_icon_btn = button(
-        container(super::tint_svg(
-            &state.icons.settings,
-            14.0,
-            if pl_settings_active { p.text } else { p.muted },
-        ))
-        .center_x(24)
-        .center_y(24),
+    let settings_fg = if pl_settings_active { p.text } else { p.muted };
+    let settings_btn = button(
+        Row::new()
+            .push(super::tint_svg(&state.icons.settings, 13.0, settings_fg))
+            .push(text("Settings").size(11.5))
+            .spacing(5)
+            .align_y(Vertical::Center),
     )
-    .width(24)
-    .height(24)
-    .padding(0)
+    .padding([2, 2])
     .on_press(Message::TogglePlaylistSettings)
     .style(move |_, s| {
         let hov = matches!(s, button::Status::Hovered);
         if pl_settings_active {
             style::tray_nav_button(p, true, hov)
         } else {
-            style::soft_button(p, hov)
+            style::flat_link_button(p, hov)
         }
     });
 
-    let mut meta_row = Row::new()
-        .push(settings_icon_btn)
+    let updated_label = if pl.last_synced_at_epoch == 0 {
+        "Not updated yet".to_string()
+    } else {
+        format!(
+            "Updated {}",
+            crate::cache::format_relative_age(pl.last_synced_at_epoch, crate::cache::now_epoch())
+        )
+    };
+    let meta_row = Row::new()
+        .push(settings_btn)
+        .push(text("|").size(11.5).color(p.dim))
+        .push(text(updated_label).size(11.5).color(p.muted))
         .spacing(6)
         .align_y(Vertical::Center);
 
     let owner_clean = pl.owner_name.trim();
-    if state.gui_cfg.show_playlist_owner && !owner_clean.is_empty() {
+    let owner_line: Option<Element<'_, Message>> = if !state.gui_cfg.show_playlist_owner {
+        None
+    } else if !pl.editors.is_empty() {
+        let mut editors_row = Row::new().spacing(4).align_y(Vertical::Center);
+        for ed in &pl.editors {
+            if let Some(av) = &ed.avatar_handle {
+                editors_row = editors_row.push(
+                    image(av.clone())
+                        .width(16)
+                        .height(16)
+                        .content_fit(ContentFit::Contain),
+                );
+            }
+        }
+        editors_row = editors_row.push(text("Editors:").size(11.5).color(p.muted));
+        for (i, ed) in pl.editors.iter().enumerate() {
+            let label = if i + 1 < pl.editors.len() {
+                format!("{},", ed.name)
+            } else {
+                ed.name.clone()
+            };
+            let target_url = if !ed.url.trim().is_empty() {
+                ed.url.trim().to_string()
+            } else {
+                channel_search_url(&ed.name)
+            };
+            editors_row = editors_row.push(
+                button(text(label).size(11.5))
+                    .padding([1, 0])
+                    .on_press(Message::OpenUrl(target_url))
+                    .style(move |_, s| {
+                        style::flat_link_button(p, matches!(s, button::Status::Hovered))
+                    }),
+            );
+        }
+        Some(editors_row.into())
+    } else if !owner_clean.is_empty() {
         let mut owner_row = Row::new().spacing(6).align_y(Vertical::Center);
         if let Some(av) = &pl.avatar_handle {
             owner_row = owner_row.push(
                 image(av.clone())
-                    .width(18)
-                    .height(18)
+                    .width(16)
+                    .height(16)
                     .content_fit(ContentFit::Contain),
             );
         }
@@ -160,15 +203,20 @@ fn view_sections_pane<'a>(
         } else {
             channel_search_url(owner_clean)
         };
-        owner_row = owner_row.push(text(owner_clean).size(12));
+        owner_row = owner_row.push(text(format!("Editors: {owner_clean}")).size(11.5));
 
-        let owner_el: Element<'_, Message> = button(owner_row)
-            .padding([2, 0])
-            .on_press(Message::OpenUrl(target_url))
-            .style(move |_, s| style::flat_link_button(p, matches!(s, button::Status::Hovered)))
-            .into();
-        meta_row = meta_row.push(owner_el);
-    }
+        Some(
+            button(owner_row)
+                .padding([1, 0])
+                .on_press(Message::OpenUrl(target_url))
+                .style(move |_, s| {
+                    style::flat_link_button(p, matches!(s, button::Status::Hovered))
+                })
+                .into(),
+        )
+    } else {
+        None
+    };
 
     let title_w = (sections_w - 38.0).max(120.0);
     let est_units = pl
@@ -222,11 +270,13 @@ fn view_sections_pane<'a>(
         .align_y(Vertical::Bottom)
         .clip(true);
 
-    let title_col = container(
-        column![title_box, meta_row]
-            .spacing(4)
-            .width(Length::Fill),
-    )
+    let mut title_inner = column![title_box, meta_row]
+        .spacing(3)
+        .width(Length::Fill);
+    if let Some(owner_el) = owner_line {
+        title_inner = title_inner.push(owner_el);
+    }
+    let title_col = container(title_inner)
     .width(Length::Fill)
     .padding(Padding {
         top: 4.0,

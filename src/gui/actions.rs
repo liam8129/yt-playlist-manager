@@ -997,7 +997,17 @@ pub(super) fn reload_playlist_meta(state: &mut AppState) {
         pl.owner_name = tc.owner_name;
         pl.owner_url = tc.owner_url;
         pl.remote_count = tc.remote_count;
+        pl.last_synced_at_epoch = tc.last_synced_at_epoch;
         pl.avatar_handle = read_cached_avatar(&state.home, &tc.avatar_file, 64);
+        pl.editors = tc
+            .editors
+            .into_iter()
+            .map(|ed| super::state::LoadedEditor {
+                name: ed.name,
+                url: ed.url,
+                avatar_handle: read_cached_avatar(&state.home, &ed.avatar_file, 64),
+            })
+            .collect();
         let (cover_h, cover_sz) = read_cached_image(&state.home, &tc.cover_file, (320, 180));
         pl.cover_handle = cover_h;
         pl.cover_size = cover_sz;

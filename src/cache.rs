@@ -22,6 +22,17 @@ pub struct Manifest {
     pub failed: HashMap<String, String>,
 }
 
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq)]
+pub struct PlaylistEditor {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub avatar_file: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_owner: bool,
+}
+
 /// Compact per-playlist metadata store (one entry per track in remote order; each video ID stored once).
 #[derive(Debug, Deserialize, Serialize, Default, PartialEq, Eq)]
 pub struct TrackCache {
@@ -43,6 +54,10 @@ pub struct TrackCache {
     pub remote_count: Option<usize>,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub push_checked_at_epoch: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub last_synced_at_epoch: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub editors: Vec<PlaylistEditor>,
     #[serde(default)]
     pub tracks: Vec<CachedTrack>,
 }
@@ -171,6 +186,12 @@ fn format_track_cache_json(cache: &TrackCache) -> Result<String, serde_json::Err
     if cache.push_checked_at_epoch != 0 {
         push_field("push_checked_at_epoch", cache.push_checked_at_epoch.to_string());
     }
+    if cache.last_synced_at_epoch != 0 {
+        push_field("last_synced_at_epoch", cache.last_synced_at_epoch.to_string());
+    }
+    if !cache.editors.is_empty() {
+        push_field("editors", serde_json::to_string(&cache.editors)?);
+    }
     out.push_str("  \"tracks\": [");
     if !cache.tracks.is_empty() {
         out.push('\n');
@@ -275,6 +296,35 @@ pub fn append_history(home: &Path, line: impl AsRef<str>) {
     let stamp = format_utc_timestamp(epoch);
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "{stamp}  {text}");
+    }
+}
+
+/// Returns the current Unix timestamp in seconds.
+pub fn now_epoch() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Formats a past Unix epoch as a compact relative age (e.g. `12s ago`, `5m ago`, `2h ago`, `3d ago`, `2w ago`, `4mo ago`).
+pub fn format_relative_age(epoch: u64, now_epoch: u64) -> String {
+    if epoch == 0 {
+        return "Never".to_string();
+    }
+    let delta = now_epoch.saturating_sub(epoch);
+    if delta < 60 {
+        format!("{delta}s ago")
+    } else if delta < 3_600 {
+        format!("{}m ago", delta / 60)
+    } else if delta < 86_400 {
+        format!("{}h ago", delta / 3_600)
+    } else if delta < 604_800 {
+        format!("{}d ago", delta / 86_400)
+    } else if delta < 2_592_000 {
+        format!("{}w ago", delta / 604_800)
+    } else {
+        format!("{}mo ago", delta / 2_592_000)
     }
 }
 
@@ -666,5 +716,17 @@ mod tests {
         assert!(lines[1].ends_with("  Second operation"));
 
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn formats_relative_age_buckets() {
+        let base = 10_000_000u64;
+        assert_eq!(format_relative_age(0, base), "Never");
+        assert_eq!(format_relative_age(base - 42, base), "42s ago");
+        assert_eq!(format_relative_age(base - 125, base), "2m ago");
+        assert_eq!(format_relative_age(base - 7_200, base), "2h ago");
+        assert_eq!(format_relative_age(base - 3 * 86_400, base), "3d ago");
+        assert_eq!(format_relative_age(base - 14 * 86_400, base), "2w ago");
+        assert_eq!(format_relative_age(base - 65 * 86_400, base), "2mo ago");
     }
 }

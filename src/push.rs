@@ -382,10 +382,9 @@ fn save_push_snapshot(
         }
     }
     tc.remote_count = Some(tc.tracks.iter().filter(|t| t.on_remote).count());
-    tc.push_checked_at_epoch = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let now = crate::cache::now_epoch();
+    tc.push_checked_at_epoch = now;
+    tc.last_synced_at_epoch = now;
     let _ = crate::cache::save_track_cache(home, target, &tc);
 }
 
@@ -1213,6 +1212,129 @@ fn fetch_remote_items(
     Ok((all_items, is_editable, can_reorder))
 }
 
+/// Raw playlist editor entry fetched from InnerTube's `PAplaylist_collaborate` panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteEditor {
+    pub name: String,
+    pub url: String,
+    pub avatar_url: String,
+    pub is_owner: bool,
+}
+
+/// Fetches playlist editors (owner + collaborators) via InnerTube when a playlist exposes a collaborate panel.
+/// Returns `Ok(Vec::new())` for single-owner playlists without calling `get_panel`.
+pub fn fetch_playlist_editors(
+    home: &Path,
+    cfg: &Config,
+    playlist_id: &str,
+) -> Result<Vec<RemoteEditor>, String> {
+    let session = init_session(home, cfg, playlist_id)?;
+    let payload = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": session.client_ver
+            }
+        },
+        "browseId": format!("VL{playlist_id}"),
+        "params": "wgYCCAA="
+    });
+    let initial = innertube_post(&session, "browse", &payload)?;
+    let Some(params) = extract_collaborate_params(&initial) else {
+        return Ok(Vec::new());
+    };
+    let panel_payload = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": session.client_ver
+            }
+        },
+        "panelId": "PAplaylist_collaborate",
+        "params": params
+    });
+    let panel = innertube_post(&session, "get_panel", &panel_payload)?;
+    Ok(parse_collaborators_panel(&panel))
+}
+
+fn extract_collaborate_params(initial: &Value) -> Option<String> {
+    let rows = initial
+        .pointer("/header/pageHeaderRenderer/content/pageHeaderViewModel/metadata/contentMetadataViewModel/metadataRows")?
+        .as_array()?;
+    for row in rows {
+        let Some(parts) = row.get("metadataParts").and_then(Value::as_array) else {
+            continue;
+        };
+        for part in parts {
+            let Some(av) = part.pointer("/avatarStack/avatarStackViewModel") else {
+                continue;
+            };
+            let count = av.get("avatars").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+            if count <= 1 {
+                continue;
+            }
+            if let Some(params) = av
+                .pointer("/rendererContext/commandContext/onTap/innertubeCommand/showEngagementPanelEndpoint/globalConfiguration/params")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(params.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_collaborators_panel(panel: &Value) -> Vec<RemoteEditor> {
+    let Some(items) = panel
+        .pointer("/content/engagementPanelSectionListRenderer/content/playlistCollaborationViewModel/playlistCollaborators")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(vm) = item.get("contentListItemViewModel") else {
+            continue;
+        };
+        let name = vm
+            .pointer("/title/content")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let avatar_url = vm
+            .pointer("/avatar/avatarViewModel/image/sources/0/url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let channel_id = vm
+            .pointer("/rendererContext/commandContext/onTap/innertubeCommand/browseEndpoint/browseId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let url = channel_id
+            .map(|cid| format!("https://www.youtube.com/channel/{cid}"))
+            .unwrap_or_default();
+        let is_owner = vm
+            .pointer("/metadata/contentMetadataViewModel/metadataRows/0/metadataParts/0/text/content")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("Owner"));
+        out.push(RemoteEditor {
+            name,
+            url,
+            avatar_url,
+            is_owner,
+        });
+    }
+    out
+}
+
 /// Fetches raw InnerTube `browse` JSON (plus continuation pages) and writes it to `cache/logs/dump_innertube_<label>.json`.
 pub fn dump_innertube_playlist_json(
     home: &Path,
@@ -1849,6 +1971,120 @@ mod tests {
         let dead_kept = after.find("v_dead_kept").unwrap();
         assert!(dead_kept.on_remote);
         assert!(dead_kept.unavailable);
+    }
+
+    #[test]
+    fn parses_collaborate_params_and_editor_panel() {
+        let initial = json!({
+            "header": {
+                "pageHeaderRenderer": {
+                    "content": {
+                        "pageHeaderViewModel": {
+                            "metadata": {
+                                "contentMetadataViewModel": {
+                                    "metadataRows": [{
+                                        "metadataParts": [{
+                                            "avatarStack": {
+                                                "avatarStackViewModel": {
+                                                    "avatars": [{}, {}],
+                                                    "rendererContext": {
+                                                        "commandContext": {
+                                                            "onTap": {
+                                                                "innertubeCommand": {
+                                                                    "showEngagementPanelEndpoint": {
+                                                                        "globalConfiguration": {
+                                                                            "params": "TEST_PARAMS"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }]
+                                    }]
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        assert_eq!(
+            extract_collaborate_params(&initial).as_deref(),
+            Some("TEST_PARAMS")
+        );
+
+        let panel = json!({
+            "content": {
+                "engagementPanelSectionListRenderer": {
+                    "content": {
+                        "playlistCollaborationViewModel": {
+                            "playlistCollaborators": [
+                                {
+                                    "contentListItemViewModel": {
+                                        "title": { "content": "Sample Owner " },
+                                        "metadata": {
+                                            "contentMetadataViewModel": {
+                                                "metadataRows": [{
+                                                    "metadataParts": [{ "text": { "content": "Owner" } }]
+                                                }]
+                                            }
+                                        },
+                                        "avatar": {
+                                            "avatarViewModel": {
+                                                "image": {
+                                                    "sources": [{ "url": "https://example.com/a1.jpg" }]
+                                                }
+                                            }
+                                        },
+                                        "rendererContext": {
+                                            "commandContext": {
+                                                "onTap": {
+                                                    "innertubeCommand": {
+                                                        "browseEndpoint": { "browseId": "UC_TEST_1" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                {
+                                    "contentListItemViewModel": {
+                                        "title": { "content": "Sample Collab" },
+                                        "avatar": {
+                                            "avatarViewModel": {
+                                                "image": {
+                                                    "sources": [{ "url": "https://example.com/a2.jpg" }]
+                                                }
+                                            }
+                                        },
+                                        "rendererContext": {
+                                            "commandContext": {
+                                                "onTap": {
+                                                    "innertubeCommand": {
+                                                        "browseEndpoint": { "browseId": "UC_TEST_2" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+        let editors = parse_collaborators_panel(&panel);
+        assert_eq!(editors.len(), 2);
+        assert_eq!(editors[0].name, "Sample Owner");
+        assert!(editors[0].is_owner);
+        assert_eq!(editors[0].url, "https://www.youtube.com/channel/UC_TEST_1");
+        assert_eq!(editors[1].name, "Sample Collab");
+        assert!(!editors[1].is_owner);
+        assert_eq!(editors[1].avatar_url, "https://example.com/a2.jpg");
     }
 
     #[test]

@@ -202,6 +202,13 @@ pub struct DragPlaylist {
 }
 
 #[derive(Debug, Clone)]
+pub struct LoadedEditor {
+    pub name: String,
+    pub url: String,
+    pub avatar_handle: Option<image::Handle>,
+}
+
+#[derive(Debug, Clone)]
 pub struct LoadedPlaylist {
     pub name: String,
     pub display_title: String,
@@ -211,10 +218,12 @@ pub struct LoadedPlaylist {
     pub owner_name: String,
     pub owner_url: String,
     pub avatar_handle: Option<image::Handle>,
+    pub editors: Vec<LoadedEditor>,
     pub cover_handle: Option<image::Handle>,
     #[allow(dead_code)]
     pub cover_size: Option<(u32, u32)>,
     pub remote_count: Option<usize>,
+    pub last_synced_at_epoch: u64,
     pub doc: PlaylistDoc,
     pub raw_md: String,
     pub durations: HashMap<String, Option<u64>>,

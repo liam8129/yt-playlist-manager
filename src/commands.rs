@@ -8,7 +8,6 @@ use crate::markdown;
 use crate::push;
 use crate::sync;
 use crate::tools;
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
@@ -279,31 +278,28 @@ pub fn run(
             yes,
         } => {
             let idx = find_playlist_idx(cfg, &target)?;
-            let name = cfg.playlists[idx].name.clone();
-            let md_path = config::resolve_playlist_md_path(home, cfg, &cfg.playlists[idx]);
-            let is_external = sync::is_external_md(home, cfg, &md_path);
-            let delete_md = !is_external || delete_ext_flag;
+            let info = sync::delete_playlist_info(home, cfg, idx)?;
+            let delete_md = !info.external_md || delete_ext_flag;
             if !yes {
-                if !interactive_stdin {
-                    return Err("Pass --yes when running `delete` inside console.".to_string());
+                let mut preview = format!(
+                    "Deleting '{}' will remove the following:\n",
+                    info.name
+                );
+                for line in info.summary_lines(delete_ext_flag) {
+                    preview.push_str(&format!("  • {line}\n"));
                 }
-                print!("Delete '{name}' and its cached/downloaded data");
-                if delete_md {
-                    print!(" (including .md file)");
+                if info.external_md && info.md_exists && !delete_ext_flag {
+                    preview.push_str(&format!(
+                        "Note: external .md file will be kept ({}). Pass --delete-md to also delete it.\n",
+                        info.md_path.display()
+                    ));
+                }
+                let hint = if info.external_md && info.md_exists && !delete_ext_flag {
+                    "Run `delete <playlist> --yes` (or add `--delete-md`) to confirm."
                 } else {
-                    print!(" (keeping external .md file)");
-                }
-                print!("? [y/N]: ");
-                io::stdout()
-                    .flush()
-                    .map_err(|e| format!("stdout error: {e}"))?;
-                let mut answer = String::new();
-                io::stdin()
-                    .read_line(&mut answer)
-                    .map_err(|e| format!("stdin error: {e}"))?;
-                if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
-                    return Ok(vec!["Cancelled.".to_string()]);
-                }
+                    "Run `delete <playlist> --yes` to confirm."
+                };
+                return Err(format!("{preview}{hint}"));
             }
             Ok(vec![sync::delete_playlist_data(home, cfg, idx, delete_md)?])
         }

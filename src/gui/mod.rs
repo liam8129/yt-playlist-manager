@@ -740,9 +740,11 @@ mod tests {
             owner_name: "Tester".to_string(),
             owner_url: String::new(),
             avatar_handle: None,
+            editors: Vec::new(),
             cover_handle: None,
             cover_size: None,
             remote_count: Some(0),
+            last_synced_at_epoch: 0,
             doc: crate::markdown::PlaylistDoc {
                 title: "Test".to_string(),
                 url: "https://example.com/playlist?list=TEST".to_string(),

@@ -683,6 +683,56 @@ pub fn reset_playlist_downloads(
     ))
 }
 
+/// Summary of local files and entries affected by deleting a playlist.
+pub struct DeletePlaylistInfo {
+    pub name: String,
+    pub md_path: PathBuf,
+    pub md_exists: bool,
+    pub downloads_dir: PathBuf,
+    pub external_md: bool,
+}
+
+impl DeletePlaylistInfo {
+    /// Returns the bullet lines shown in both the GUI modal and CLI confirmation prompt.
+    pub fn summary_lines(&self, delete_external_md: bool) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.md_exists && (!self.external_md || delete_external_md) {
+            lines.push(format!("Markdown file: {}", self.md_path.display()));
+        }
+        lines.push(format!(
+            "Playlist .m3u8 folder: {}",
+            self.downloads_dir.display()
+        ));
+        lines.push("Unshared downloaded media files in library/downloads".to_string());
+        lines.push("Track metadata cache, cover art, and unshared thumbnails".to_string());
+        lines.push("Playlist entry in config.toml".to_string());
+        lines
+    }
+}
+
+/// Collects the paths and external-`.md` status needed to preview playlist deletion.
+pub fn delete_playlist_info(
+    home: &Path,
+    cfg: &Config,
+    playlist_idx: usize,
+) -> Result<DeletePlaylistInfo, String> {
+    let pl = cfg
+        .playlists
+        .get(playlist_idx)
+        .ok_or_else(|| "Playlist no longer exists.".to_string())?;
+    let md_path = config::resolve_playlist_md_path(home, cfg, pl);
+    let md_exists = md_path.is_file();
+    let downloads_dir = config::resolve_playlist_library_dir(home, cfg, pl);
+    let external_md = is_external_md(home, cfg, &md_path);
+    Ok(DeletePlaylistInfo {
+        name: pl.name.clone(),
+        md_path,
+        md_exists,
+        downloads_dir,
+        external_md,
+    })
+}
+
 /// Removes a playlist from `config.toml` and deletes its downloads, cached metadata, artwork, unshared thumbnails, and optional `.md` file.
 pub fn delete_playlist_data(
     home: &Path,
@@ -704,6 +754,11 @@ pub fn delete_playlist_data(
         let other_tc = cache::load_track_cache(home, &other.name);
         if !other_tc.avatar_file.trim().is_empty() {
             still_used_avatars.insert(other_tc.avatar_file.clone());
+        }
+        for ed in &other_tc.editors {
+            if !ed.avatar_file.trim().is_empty() {
+                still_used_avatars.insert(ed.avatar_file.clone());
+            }
         }
         if !other_tc.cover_file.trim().is_empty() {
             still_used_covers.insert(other_tc.cover_file.clone());
@@ -734,6 +789,11 @@ pub fn delete_playlist_data(
     }
     if !tc.avatar_file.trim().is_empty() && !still_used_avatars.contains(&tc.avatar_file) {
         let _ = fs::remove_file(cache_dir.join(&tc.avatar_file));
+    }
+    for ed in &tc.editors {
+        if !ed.avatar_file.trim().is_empty() && !still_used_avatars.contains(&ed.avatar_file) {
+            let _ = fs::remove_file(cache_dir.join(&ed.avatar_file));
+        }
     }
     remove_unshared_media(home, cfg, &doomed_ids, None);
 
@@ -1223,6 +1283,7 @@ fn prepare_remote_sync(
         }
     }
 
+    let prev_owner_name = track_cache.owner_name.clone();
     track_cache.playlist_id = remote.id;
     track_cache.title = remote.title;
     track_cache.owner_name = remote.owner_name;
@@ -1278,6 +1339,12 @@ fn prepare_remote_sync(
         &remote.cover_url,
         &mut track_cache,
     );
+    let needs_editors = track_cache.editors.is_empty()
+        || track_cache.owner_name != prev_owner_name
+        || (track_cache.owner_name.starts_with("by ") && track_cache.editors.len() <= 1);
+    if needs_editors {
+        refresh_playlist_editors(home, cfg, &pl.url, &mut track_cache);
+    }
     if !removed_ids.is_empty() {
         track_cache.tracks.retain(|t| !removed_ids.contains(&t.id));
     }
@@ -1343,6 +1410,7 @@ pub fn rebuild_playlist_md(
         sections: Vec::new(),
     };
 
+    let prev_owner_name = track_cache.owner_name.clone();
     track_cache.playlist_id = remote.id;
     track_cache.title = remote.title;
     track_cache.owner_name = remote.owner_name;
@@ -1384,6 +1452,12 @@ pub fn rebuild_playlist_md(
         &remote.cover_url,
         &mut track_cache,
     );
+    let needs_editors = track_cache.editors.is_empty()
+        || track_cache.owner_name != prev_owner_name
+        || (track_cache.owner_name.starts_with("by ") && track_cache.editors.len() <= 1);
+    if needs_editors {
+        refresh_playlist_editors(home, cfg, &pl.url, &mut track_cache);
+    }
     cache::save_track_cache(home, &pl.name, &track_cache)?;
 
     cfg.playlists[playlist_idx].md_file.clear();
@@ -1509,6 +1583,7 @@ fn finalize_downloads_and_m3u8(
         cancel,
     );
     cache::save_manifest(home, &manifest)?;
+    track_cache.last_synced_at_epoch = cache::now_epoch();
     let _ = cache::save_track_cache(home, &pl.name, track_cache);
 
     let m3u8_count = if matches!(pass, DownloadPass::FailedOnly) && newly_downloaded == 0 {
@@ -3094,7 +3169,55 @@ pub fn refresh_playlist_images(home: &Path, cfg: &Config, pl: &PlaylistConfig) -
         &remote.cover_url,
         &mut track_cache,
     );
+    refresh_playlist_editors(home, cfg, &url, &mut track_cache);
     cache::save_track_cache(home, &pl.name, &track_cache)
+}
+
+/// Fetches owner + collaborator names/avatars via InnerTube and caches their PFPs under `cache/avatars/`.
+fn refresh_playlist_editors(
+    home: &Path,
+    cfg: &Config,
+    playlist_url: &str,
+    track_cache: &mut TrackCache,
+) {
+    let Some(playlist_id) = markdown::extract_playlist_id(playlist_url) else {
+        return;
+    };
+    let Ok(remote_editors) = crate::push::fetch_playlist_editors(home, cfg, &playlist_id) else {
+        return;
+    };
+    if remote_editors.is_empty() {
+        if !track_cache.owner_name.trim().is_empty() {
+            track_cache.editors = vec![cache::PlaylistEditor {
+                name: track_cache.owner_name.trim().to_string(),
+                url: track_cache.owner_url.clone(),
+                avatar_file: track_cache.avatar_file.clone(),
+                is_owner: true,
+            }];
+        }
+        return;
+    }
+
+    let avatars_dir = home.join("cache").join("avatars");
+    let _ = fs::create_dir_all(&avatars_dir);
+    let mut cached = Vec::with_capacity(remote_editors.len());
+    for ed in remote_editors {
+        let mut avatar_file = String::new();
+        if !ed.avatar_url.is_empty() {
+            let fname = format!("{}.jpg", sanitize_name(&ed.name));
+            let path = avatars_dir.join(&fname);
+            if path.is_file() || download_image_to(&ed.avatar_url, &path) {
+                avatar_file = format!("avatars/{fname}");
+            }
+        }
+        cached.push(cache::PlaylistEditor {
+            name: ed.name,
+            url: ed.url,
+            avatar_file,
+            is_owner: ed.is_owner,
+        });
+    }
+    track_cache.editors = cached;
 }
 
 /// Fetches title, uploader, and duration for a single video ID via `yt-dlp`.
